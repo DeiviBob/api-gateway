@@ -156,6 +156,106 @@ func (r *Registry) CreateRoute(ctx context.Context, in RouteInput, actor, reques
 	return route, auditID, nil
 }
 
+// editableRouteFields are the columns PATCH /gateway/routes/{id} may change (CA-18.4); anything else is
+// refused (CA-18.5), including the upstream fields, which have their own endpoints (HU-19).
+var editableRouteFields = []string{
+	"path_pattern", "allowed_methods", "strip_prefix", "auth_type", "auth_scopes", "rate_limit_rpm", "timeout_ms",
+	"retry_count", "filters", "weight",
+}
+
+const updateRoute = `
+UPDATE routes SET path_pattern = $2, allowed_methods = $3, strip_prefix = $4, auth_type = $5, auth_scopes = $6,
+       rate_limit_rpm = $7, timeout_ms = $8, retry_count = $9, filters = $10, weight = $11,
+       pinned_fields = CASE WHEN source = 'openapi'
+                            THEN (SELECT coalesce(array_agg(DISTINCT f ORDER BY f), '{}') FROM unnest(pinned_fields || $12::text[]) f)
+                            ELSE pinned_fields END
+ WHERE id = $1
+RETURNING to_jsonb(routes.*)`
+
+// UpdateRoute applies the sent fields over the stored route, validates the result like a create and, for a
+// discovered route, pins the sent fields so the next register keeps them (CA-18.4, CA-17.7). It returns the
+// route and the id of its audit row.
+func (r *Registry) UpdateRoute(ctx context.Context, id string, patch map[string]json.RawMessage, actor, requestID string) (Route, string, error) {
+	for field := range patch {
+		if !slices.Contains(editableRouteFields, field) {
+			return Route{}, "", validationError(fmt.Sprintf("field %q is not editable", field)) // CA-18.5
+		}
+	}
+	var route Route
+	var auditID string
+	err := db.InTx(ctx, r.DB, func(tx pgx.Tx) error {
+		// Same lock order as CreateRoute (service, then route) so the RN-27 check sees a stable catalog.
+		var serviceID string
+		err := tx.QueryRow(ctx, `SELECT service_id FROM routes WHERE id = $1`, id).Scan(&serviceID)
+		if err == nil {
+			_, err = tx.Exec(ctx, `SELECT 1 FROM services WHERE id = $1 FOR UPDATE`, serviceID)
+		}
+		var before []byte
+		if err == nil {
+			err = tx.QueryRow(ctx, `SELECT to_jsonb(routes.*) FROM routes WHERE id = $1 FOR UPDATE`, id).Scan(&before)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFoundError("route not found")
+		}
+		if err != nil {
+			return fmt.Errorf("catalog: lock route: %w", err)
+		}
+		cur, err := routeByID(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		in := RouteInput{
+			ServiceName: cur.ServiceName, PathPattern: cur.PathPattern, AllowedMethods: cur.AllowedMethods,
+			StripPrefix: cur.StripPrefix, AuthType: cur.AuthType, AuthScopes: cur.AuthScopes, RateLimitRPM: cur.RateLimitRPM,
+			TimeoutMS: cur.TimeoutMS, RetryCount: cur.RetryCount, Weight: cur.Weight,
+		}
+		if err := json.Unmarshal(cur.Filters, &in.Filters); err != nil {
+			return fmt.Errorf("catalog: decode filters of route %s: %w", id, err)
+		}
+		body, err := json.Marshal(patch)
+		if err == nil {
+			err = json.Unmarshal(body, &in)
+		}
+		if err != nil {
+			return validationError("invalid request body")
+		}
+		if err := in.validate(); err != nil {
+			return err
+		}
+		pinned := make([]string, 0, len(patch))
+		for field := range patch {
+			pinned = append(pinned, field)
+		}
+		var after []byte
+		err = tx.QueryRow(ctx, updateRoute, id, in.PathPattern, in.AllowedMethods, in.StripPrefix, in.AuthType, in.AuthScopes,
+			in.RateLimitRPM, in.TimeoutMS, in.RetryCount, in.Filters, in.Weight, pinned).Scan(&after)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation {
+			return conflictError("route already exists")
+		}
+		if err != nil {
+			return fmt.Errorf("catalog: update route: %w", err)
+		}
+		if _, err := bumpVersion(ctx, tx); err != nil {
+			return err
+		}
+		if err := checkPrefixConflicts(ctx, tx, serviceID); err != nil {
+			return err
+		}
+		if route, err = routeByID(ctx, tx, id); err != nil {
+			return err
+		}
+		auditID, err = audit.Write(ctx, tx, audit.Entry{
+			Actor: actor, Action: "route.update", Target: id, Result: audit.ResultOK, RequestID: requestID, Before: before, After: after,
+		})
+		return err
+	})
+	if err != nil {
+		return Route{}, "", err
+	}
+	return route, auditID, nil
+}
+
 // DeleteRoute removes a route of any source and returns the id of its audit row (CA-18.6).
 // A discovered one comes back on the next register while the spec still declares it.
 func (r *Registry) DeleteRoute(ctx context.Context, id, actor, requestID string) (string, error) {

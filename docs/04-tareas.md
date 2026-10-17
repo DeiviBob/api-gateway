@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 29 / 79 tareas
+**Progreso:** 30 / 79 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -219,12 +219,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: Fase 1
   - Nota: `catalog/routes.go`: `RouteInput` (`NewRouteInput` trae los defaults, el JSON solo pisa lo enviado; `validate` normaliza métodos a mayúsculas, sin repetidos y ordenados), `CreateRoute` (lock del servicio, 23505 → 409 `route already exists`, `bumpVersion`, `checkPrefixConflicts`, auditoría `route.create`), `DeleteRoute` (`route.delete`, `before` = fila), `MarkAuditError`; `ErrNotFound` → 404. `catalog.Route` suma los campos de ruta y de servicio del GET con tags JSON; `routeView` es el único mapeo y `LoadActive` lo lee con `json_agg` (fechas en UTC). `audit.Write` devuelve el id y `audit.MarkError` lo pasa a `error`. `admin.written` es el helper común (400/404/409/502/500 + recarga antes de responder + auditoría `error` si falla la recarga); lo usa también `register` (se quitó el atajo de T-13). Ids con `uuid.Parse` de la stdlib. Supuestos: `path_pattern` empieza con `/`; métodos solo letras; `timeout_ms` 0 vale (⇒ 5 s), negativo 400; un `DELETE` no corre el chequeo de RN-27 (CA-18.10 solo habla de alta y edición). `host`, `canary_match`, `ip_*` y `cache_enabled` quedan para T-49 y siguientes (sin columnas todavía); auditar los 400 es de T-44. Atajo `shortcut:` en `routes.go`: `auth_type` contra el set fijo `jwt`/`apikey`/`none` hasta que exista el registro de proveedores (T-25).
 
-- [ ] **T-17** — Rutas: edición parcial · S
+- [x] **T-17** — Rutas: edición parcial · S
   - Qué: `PATCH /gateway/routes/{id}` con `map[string]json.RawMessage`, campos no editables, `pinned_fields` en rutas descubiertas, 409 si queda igual a otra.
   - Cubre: HU-18 (CA-18.3 en edición, CA-18.4, CA-18.5, CA-18.10 al editar `path_pattern` · C-04)
   - Archivos: `internal/catalog/routes.go`, `internal/admin/routes.go`, tests
   - Hecho cuando: tests de subconjunto de campos, cada campo no editable y `pinned_fields`.
   - Depende de: T-16
+  - Nota: `catalog.UpdateRoute` (`route.update`, `before`/`after`): rechaza antes de abrir la transacción cualquier campo fuera de los 10 editables (`path_pattern`, `allowed_methods`, `strip_prefix`, `auth_type`, `auth_scopes`, `rate_limit_rpm`, `timeout_ms`, `retry_count`, `filters`, `weight`) con 400 `field "<campo>" is not editable` (CA-18.5; también `service_name`/`upstream_*`, que no se editan acá). Lee la ruta, le aplica el parche con `json.Unmarshal` sobre un `RouteInput`, reusa `validate`, 23505 → 409 y `checkPrefixConflicts`; bloquea servicio y luego ruta (mismo orden que `CreateRoute`). En `source = openapi` agrega a `pinned_fields` las claves enviadas (supuesto: se fijan las enviadas, hayan cambiado o no; `{}` es un parche válido que igual sube la versión). Un `null` vacía las listas y no toca los escalares. `admin`: helper `pathRouteID` compartido con `DELETE`. El test de pines convierte una ruta en `openapi` por SQL porque las descubiertas llegan con T-21.
 
 - [ ] **T-18** — Peso, rate limit y upstreams en caliente · S
   - Qué: `PATCH …/weight`, `PATCH …/rate-limit`, `PUT …/upstreams` con sus validaciones, `pinned_fields` y auditoría.

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"uuid"
 
@@ -25,14 +26,39 @@ func (s *server) createRoute(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// deleteRoute handles DELETE /gateway/routes/{id}; a malformed id is just a missing route (CA-18.8).
-func (s *server) deleteRoute(w http.ResponseWriter, r *http.Request) {
+// pathRouteID parses the {id} of the path; a malformed one is just a missing route (CA-18.8).
+func pathRouteID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		httpx.Error(w, r, http.StatusNotFound, "route not found")
+		return "", false
+	}
+	return id.String(), true
+}
+
+// updateRoute handles PATCH /gateway/routes/{id}: only the sent fields change (CA-18.4).
+func (s *server) updateRoute(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathRouteID(w, r)
+	if !ok {
 		return
 	}
-	auditID, err := s.Registry.DeleteRoute(r.Context(), id.String(), string(roleFrom(r)), httpx.RequestID(r.Context()))
+	var patch map[string]json.RawMessage
+	if !s.decode(w, r, &patch) {
+		return
+	}
+	route, auditID, err := s.Registry.UpdateRoute(r.Context(), id, patch, string(roleFrom(r)), httpx.RequestID(r.Context()))
+	if s.written(w, r, "update route", auditID, err) {
+		httpx.WriteJSON(w, http.StatusOK, route)
+	}
+}
+
+// deleteRoute handles DELETE /gateway/routes/{id} (CA-18.6).
+func (s *server) deleteRoute(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathRouteID(w, r)
+	if !ok {
+		return
+	}
+	auditID, err := s.Registry.DeleteRoute(r.Context(), id, string(roleFrom(r)), httpx.RequestID(r.Context()))
 	if s.written(w, r, "delete route", auditID, err) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 	}

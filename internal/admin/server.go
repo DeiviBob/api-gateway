@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 type Registrar interface {
 	Register(ctx context.Context, in catalog.RegisterInput, actor, requestID string) (catalog.RegisterResult, error)
 	CreateRoute(ctx context.Context, in catalog.RouteInput, actor, requestID string) (catalog.Route, string, error)
+	UpdateRoute(ctx context.Context, id string, patch map[string]json.RawMessage, actor, requestID string) (catalog.Route, string, error)
 	DeleteRoute(ctx context.Context, id, actor, requestID string) (string, error)
 	MarkAuditError(ctx context.Context, auditID string) error
 }
@@ -52,6 +54,7 @@ func NewHandler(d Deps) http.Handler {
 	api.HandleFunc("POST "+registerPath, s.register)
 	api.HandleFunc("GET /gateway/routes", s.listRoutes)
 	api.HandleFunc("POST /gateway/routes", s.createRoute)
+	api.HandleFunc("PATCH /gateway/routes/{id}", s.updateRoute)
 	api.HandleFunc("DELETE /gateway/routes/{id}", s.deleteRoute)
 
 	mux := http.NewServeMux()

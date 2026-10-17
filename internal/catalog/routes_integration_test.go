@@ -168,3 +168,176 @@ func TestCA_18_9_MarkAuditError(t *testing.T) {
 		t.Errorf("result = %q, %v", result, err)
 	}
 }
+
+func patch(t *testing.T, r *catalog.Registry, id, body string) (catalog.Route, error) {
+	t.Helper()
+	route, _, err := patchAudited(t, r, id, body)
+	return route, err
+}
+
+func patchAudited(t *testing.T, r *catalog.Registry, id, body string) (catalog.Route, string, error) {
+	t.Helper()
+	var p map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &p); err != nil {
+		t.Fatal(err)
+	}
+	return r.UpdateRoute(context.Background(), id, p, "admin", "req-u")
+}
+
+func TestCA_18_4_PatchSubsetChangesOnlyThose(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
+	r := catalog.NewRegistry(pool, 1<<20)
+	in := newRoute("orders", "/orders", "GET")
+	in.AuthScopes, in.RateLimitRPM = []string{"read:orders"}, 60
+	created, _, err := r.CreateRoute(ctx, in, "admin", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := counts(t, pool)
+
+	got, auditID, err := patchAudited(t, r, created.ID, `{"timeout_ms":1000,"allowed_methods":["post","get"],"filters":[{"name":"AddRequestHeader","args":{"X":"1"}}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TimeoutMS != 1000 || !slices.Equal(got.AllowedMethods, []string{"GET", "POST"}) || got.RateLimitRPM != 60 ||
+		!slices.Equal(got.AuthScopes, []string{"read:orders"}) || got.AuthType != catalog.AuthJWT || got.Weight != 100 ||
+		got.ID != created.ID || !got.CreatedAt.Equal(created.CreatedAt) || len(got.PinnedFields) != 0 {
+		t.Errorf("route = %+v", got)
+	}
+	if after := counts(t, pool); after != [3]int64{before[0], before[1] + 1, before[2] + 1} {
+		t.Errorf("counts %v → %v", before, after)
+	}
+	var action string
+	var prev, next json.RawMessage
+	if err := pool.QueryRow(ctx, `SELECT action, before, after FROM audit_log WHERE id = $1`, auditID).Scan(&action, &prev, &next); err != nil ||
+		action != "route.update" || len(prev) == 0 || len(next) == 0 {
+		t.Errorf("audit: %s %s %s %v", action, prev, next, err)
+	}
+
+	// A null on a list empties it; a null on a scalar leaves it.
+	if got, err = patch(t, r, created.ID, `{"auth_scopes":null,"weight":null}`); err != nil || len(got.AuthScopes) != 0 || got.Weight != 100 {
+		t.Errorf("null: %+v, %v", got, err)
+	}
+}
+
+func TestCA_18_5_PatchRefusesNonEditableFields(t *testing.T) {
+	pool := dbtest.Start(t)
+	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
+	r := catalog.NewRegistry(pool, 1<<20)
+	created, _, err := r.CreateRoute(context.Background(), newRoute("orders", "/orders"), "admin", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := counts(t, pool)
+	for _, field := range []string{"id", "service_id", "source", "pinned_fields", "created_at"} {
+		_, err := patch(t, r, created.ID, `{"weight":5,"`+field+`":"x"}`)
+		if !errors.Is(err, catalog.ErrInvalid) || err.Error() != `field "`+field+`" is not editable` {
+			t.Errorf("%s: err = %v", field, err)
+		}
+	}
+	if after := counts(t, pool); after != before {
+		t.Errorf("changed: %v → %v", before, after)
+	}
+}
+
+func TestCA_18_2_PatchValidatesTheResult(t *testing.T) {
+	pool := dbtest.Start(t)
+	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
+	r := catalog.NewRegistry(pool, 1<<20)
+	created, _, err := r.CreateRoute(context.Background(), newRoute("orders", "/orders"), "admin", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := counts(t, pool)
+	for body, msg := range map[string]string{
+		`{"weight":101}`: "invalid weight", `{"auth_type":"basic"}`: "invalid auth_type", `{"timeout_ms":-1}`: "invalid timeout_ms",
+		`{"path_pattern":"x"}`: "invalid path_pattern", `{"weight":"x"}`: "invalid request body",
+	} {
+		if _, err := patch(t, r, created.ID, body); !errors.Is(err, catalog.ErrInvalid) || err.Error() != msg {
+			t.Errorf("%s: err = %v", body, err)
+		}
+	}
+	if after := counts(t, pool); after != before {
+		t.Errorf("changed: %v → %v", before, after)
+	}
+}
+
+func TestCA_18_4_PatchOfDiscoveredRoutePinsTheChangedFields(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
+	r := catalog.NewRegistry(pool, 1<<20)
+	created, _, err := r.CreateRoute(ctx, newRoute("orders", "/orders"), "admin", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// T-21 is the one that creates discovered routes; until then, turn this one into one.
+	if _, err := pool.Exec(ctx, `UPDATE routes SET source = 'openapi' WHERE id = $1`, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = patch(t, r, created.ID, `{"weight":5,"timeout_ms":900}`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := patch(t, r, created.ID, `{"weight":7,"auth_type":"none"}`)
+	if err != nil || !slices.Equal(got.PinnedFields, []string{"auth_type", "timeout_ms", "weight"}) || got.Weight != 7 {
+		t.Errorf("pinned = %v, %+v, %v", got.PinnedFields, got, err)
+	}
+}
+
+func TestCA_18_3_PatchToAnExistingRouteIsConflict(t *testing.T) {
+	pool := dbtest.Start(t)
+	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
+	r := catalog.NewRegistry(pool, 1<<20)
+	ctx := context.Background()
+	if _, _, err := r.CreateRoute(ctx, newRoute("orders", "/orders", "GET", "POST"), "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := r.CreateRoute(ctx, newRoute("orders", "/orders", "GET"), "admin", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := counts(t, pool)
+	if _, err := patch(t, r, other.ID, `{"allowed_methods":["post","get"]}`); !errors.Is(err, catalog.ErrConflict) || err.Error() != "route already exists" {
+		t.Errorf("err = %v", err)
+	}
+	if after := counts(t, pool); after != before {
+		t.Errorf("changed: %v → %v", before, after)
+	}
+}
+
+func TestCA_18_10_PatchNestedInAnotherServiceChangesNothing(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
+	register(t, pool, catalog.RegisterInput{Name: "admin", UpstreamURL: "http://admin:8000"})
+	r := catalog.NewRegistry(pool, 1<<20)
+	if _, _, err := r.CreateRoute(ctx, newRoute("orders", "/api/orders/{id}"), "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	mine, _, err := r.CreateRoute(ctx, newRoute("admin", "/api/admin"), "admin", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := counts(t, pool)
+	if _, err := patch(t, r, mine.ID, `{"path_pattern":"/api/orders/admin"}`); !errors.Is(err, catalog.ErrConflict) ||
+		err.Error() != `route conflicts with service "orders"` {
+		t.Errorf("err = %v", err)
+	}
+	if after := counts(t, pool); after != before {
+		t.Errorf("changed: %v → %v", before, after)
+	}
+	var pattern string
+	if err := pool.QueryRow(ctx, `SELECT path_pattern FROM routes WHERE id = $1`, mine.ID).Scan(&pattern); err != nil || pattern != "/api/admin" {
+		t.Errorf("pattern = %q, %v", pattern, err)
+	}
+}
+
+func TestCA_18_8_PatchUnknownRouteIsNotFound(t *testing.T) {
+	pool := dbtest.Start(t)
+	_, err := patch(t, catalog.NewRegistry(pool, 1<<20), "7f1d4fae-7dec-11d0-a765-00a0c91e6bf6", `{"weight":1}`)
+	if !errors.Is(err, catalog.ErrNotFound) || err.Error() != "route not found" {
+		t.Errorf("err = %v", err)
+	}
+}

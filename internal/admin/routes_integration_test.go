@@ -148,3 +148,35 @@ func TestCA_18_9_RebuildFailureKeepsChangeAndAuditsError(t *testing.T) {
 		t.Errorf("routes=%d result=%q err=%v", routes, result, err)
 	}
 }
+
+func TestCA_18_4_5_Patch(t *testing.T) {
+	h, _, rl := routesEnv(t, false)
+	w := do(h, "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/orders","allowed_methods":["GET"]}`)
+	var created map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := created["id"].(string)
+
+	w = do(h, "PATCH", "/gateway/routes/"+id, `{"auth_type":"none","weight":0}`)
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 || got["auth_type"] != "none" || got["weight"] != 0.0 ||
+		got["path_pattern"] != "/orders" || got["id"] != id {
+		t.Fatalf("patch: %d %q %v", w.Code, w.Body.String(), err)
+	}
+	// CA-25.2: the table already has the change.
+	if route, ok := rl.Current().Lookup("GET", "", "/orders"); !ok || route.AuthType != catalog.AuthNone || route.Weight != 0 {
+		t.Errorf("table: %+v %v", route, ok)
+	}
+
+	for body, want := range map[string]string{
+		`{"source":"openapi"}`: "field \"source\" is not editable\n", `{"weight":101}`: "invalid weight\n", `{`: "invalid request body\n",
+	} {
+		if w := do(h, "PATCH", "/gateway/routes/"+id, body); w.Code != 400 || w.Body.String() != want {
+			t.Errorf("%s: %d %q", body, w.Code, w.Body.String())
+		}
+	}
+	if w := do(h, "PATCH", "/gateway/routes/7f1d4fae-7dec-11d0-a765-00a0c91e6bf6", `{}`); w.Code != 404 || w.Body.String() != "route not found\n" {
+		t.Errorf("missing: %d %q", w.Code, w.Body.String())
+	}
+}

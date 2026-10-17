@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -38,6 +39,12 @@ func (f *fakeRegistry) CreateRoute(_ context.Context, in catalog.RouteInput, act
 	f.actor = actor
 	f.calls++
 	return catalog.Route{ID: "r1", PathPattern: in.PathPattern}, "audit-r1", f.err
+}
+
+func (f *fakeRegistry) UpdateRoute(_ context.Context, id string, _ map[string]json.RawMessage, actor, _ string) (catalog.Route, string, error) {
+	f.actor = actor
+	f.calls++
+	return catalog.Route{ID: id}, "audit-u1", f.err
 }
 
 func (f *fakeRegistry) DeleteRoute(_ context.Context, _, actor, _ string) (string, error) {
@@ -311,6 +318,9 @@ func TestCA_18_RouteWriteErrors(t *testing.T) {
 		{"duplicate", "POST", "/gateway/routes", sentinelErr{"route already exists", catalog.ErrConflict}, 409, "route already exists\n"},
 		{"invalid", "POST", "/gateway/routes", validationErr("invalid weight"), 400, "invalid weight\n"},
 		{"db", "POST", "/gateway/routes", errors.New("connection refused"), 500, "internal error\n"},
+		{"patch not editable", "PATCH", "/gateway/routes/" + routeID, validationErr(`field "id" is not editable`), 400, "field \"id\" is not editable\n"},
+		{"patch conflict", "PATCH", "/gateway/routes/" + routeID, sentinelErr{"route already exists", catalog.ErrConflict}, 409, "route already exists\n"},
+		{"patch not found", "PATCH", "/gateway/routes/" + routeID, sentinelErr{"route not found", catalog.ErrNotFound}, 404, "route not found\n"},
 		{"route not found", "DELETE", "/gateway/routes/" + routeID, sentinelErr{"route not found", catalog.ErrNotFound}, 404, "route not found\n"},
 		{"db on delete", "DELETE", "/gateway/routes/" + routeID, errors.New("connection refused"), 500, "internal error\n"},
 	}
@@ -328,9 +338,11 @@ const routeID = "7f1d4fae-7dec-11d0-a765-00a0c91e6bf6"
 
 func TestCA_18_8_MalformedIDIsNotFound(t *testing.T) {
 	e := newEnv(t, allTokens, true)
-	w := call(e.h, "DELETE", "/gateway/routes/nope", "Bearer "+adminTok, "")
-	if w.Code != 404 || w.Body.String() != "route not found\n" || e.reg.calls != 0 {
-		t.Errorf("%d %q (calls %d)", w.Code, w.Body.String(), e.reg.calls)
+	for _, method := range []string{"DELETE", "PATCH"} {
+		w := call(e.h, method, "/gateway/routes/nope", "Bearer "+adminTok, "{}")
+		if w.Code != 404 || w.Body.String() != "route not found\n" || e.reg.calls != 0 {
+			t.Errorf("%s: %d %q (calls %d)", method, w.Code, w.Body.String(), e.reg.calls)
+		}
 	}
 }
 
