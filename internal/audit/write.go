@@ -22,12 +22,22 @@ type Entry struct {
 }
 
 // Write inserts e inside the caller's transaction, so a change is never saved without its audit row (D-15).
-func Write(ctx context.Context, tx pgx.Tx, e Entry) error {
-	_, err := tx.Exec(ctx, `INSERT INTO audit_log (actor, action, target, before, after, result, request_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		e.Actor, e.Action, e.Target, e.Before, e.After, e.Result, e.RequestID)
+// It returns the row id, which MarkError needs if the table rebuild fails after the commit.
+func Write(ctx context.Context, tx pgx.Tx, e Entry) (string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `INSERT INTO audit_log (actor, action, target, before, after, result, request_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+		e.Actor, e.Action, e.Target, e.Before, e.After, e.Result, e.RequestID).Scan(&id)
 	if err != nil {
-		return fmt.Errorf("audit: write %s: %w", e.Action, err)
+		return "", fmt.Errorf("audit: write %s: %w", e.Action, err)
+	}
+	return id, nil
+}
+
+// MarkError turns a committed row to result=error: the change was saved but the table rebuild failed (S-04).
+func MarkError(ctx context.Context, tx pgx.Tx, id string) error {
+	if _, err := tx.Exec(ctx, `UPDATE audit_log SET result = $2 WHERE id = $1`, id, ResultError); err != nil {
+		return fmt.Errorf("audit: mark error: %w", err)
 	}
 	return nil
 }

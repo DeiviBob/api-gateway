@@ -1,0 +1,150 @@
+//go:build integration
+
+package admin_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/deivi/api-gateway/internal/admin"
+	"github.com/deivi/api-gateway/internal/catalog"
+	"github.com/deivi/api-gateway/internal/platform/db/dbtest"
+	"github.com/deivi/api-gateway/internal/routing"
+)
+
+const adminAuth = "Bearer admin-token-0123456789abcdef"
+
+// brokenReload keeps the real table but fails every rebuild, like a database that dies after the commit.
+type brokenReload struct{ *routing.Reloader }
+
+func (brokenReload) Reload(context.Context) error { return errors.New("db down") }
+
+func routesEnv(t *testing.T, broken bool) (http.Handler, *pgxpool.Pool, *routing.Reloader) {
+	t.Helper()
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	reg := catalog.NewRegistry(pool, 1<<20)
+	f := false
+	if _, err := reg.Register(ctx, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000", AutoDiscover: &f}, "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	rl := routing.NewReloader(func(ctx context.Context) (int64, []catalog.Route, error) { return catalog.LoadActive(ctx, pool) })
+	if err := rl.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var tables admin.Tables = rl
+	if broken {
+		tables = brokenReload{rl}
+	}
+	h := admin.NewHandler(admin.Deps{
+		Tokens: admin.Tokens{Admin: "admin-token-0123456789abcdef"}, Registry: reg, Tables: tables, DB: pool,
+		MaxBodyBytes: 1 << 20, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	return h, pool, rl
+}
+
+func do(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequestWithContext(context.Background(), method, path, strings.NewReader(body))
+	r.Header.Set("Authorization", adminAuth)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestCA_18_1_6_7_CreateListDelete(t *testing.T) {
+	h, _, rl := routesEnv(t, false)
+
+	if w := do(h, "GET", "/gateway/routes", ""); w.Code != 200 || w.Body.String() != "[]\n" {
+		t.Errorf("empty list: %d %q", w.Code, w.Body.String())
+	}
+
+	w := do(h, "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/orders/{id}","allowed_methods":["get"],"auth_type":"none","timeout_ms":3000}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %q", w.Code, w.Body.String())
+	}
+	var created map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := created["id"].(string)
+	if id == "" || created["created_at"] == nil || created["source"] != "manual" || created["auth_type"] != "none" ||
+		created["timeout_ms"] != 3000.0 || created["service_name"] != "orders" {
+		t.Errorf("created = %v", created)
+	}
+	// CA-25.2: the next request on this instance already sees the route.
+	if route, ok := rl.Current().Lookup("GET", "", "/orders/1"); !ok || route.ID != id {
+		t.Errorf("table: %+v %v", route, ok)
+	}
+
+	w = do(h, "GET", "/gateway/routes", "")
+	var list []map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || w.Code != 200 || len(list) != 1 {
+		t.Fatalf("list: %d %q %v", w.Code, w.Body.String(), err)
+	}
+	for _, field := range []string{
+		"id", "service_id", "service_name", "source", "path_pattern", "upstream_url", "upstream_urls", "allowed_methods",
+		"strip_prefix", "auth_type", "auth_scopes", "rate_limit_rpm", "timeout_ms", "retry_count", "filters", "weight",
+		"pinned_fields", "created_at", "cb_max_failures", "cb_cooldown_seconds", "health_fail_threshold", "api_version",
+	} {
+		if _, ok := list[0][field]; !ok {
+			t.Errorf("list item without %q: %v", field, list[0])
+		}
+	}
+
+	if w := do(h, "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/orders/{id}","allowed_methods":["GET"]}`); w.Code != 409 || w.Body.String() != "route already exists\n" {
+		t.Errorf("duplicate: %d %q", w.Code, w.Body.String())
+	}
+
+	if w := do(h, "DELETE", "/gateway/routes/"+id, ""); w.Code != 200 || w.Body.String() != `{"status":"deleted"}`+"\n" {
+		t.Errorf("delete: %d %q", w.Code, w.Body.String())
+	}
+	if _, ok := rl.Current().Lookup("GET", "", "/orders/1"); ok {
+		t.Error("deleted route still in the table")
+	}
+}
+
+func TestCA_18_8_NotFoundAndBadBody(t *testing.T) {
+	h, _, _ := routesEnv(t, false)
+	cases := []struct {
+		method, path, body string
+		code               int
+		msg                string
+	}{
+		{"DELETE", "/gateway/routes/not-a-uuid", "", 404, "route not found\n"},
+		{"DELETE", "/gateway/routes/7f1d4fae-7dec-11d0-a765-00a0c91e6bf6", "", 404, "route not found\n"},
+		{"POST", "/gateway/routes", `{"service_name":`, 400, "invalid request body\n"},
+		{"POST", "/gateway/routes", `{"service_name":"orders"}`, 400, "invalid request body\n"},
+		{"POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/x","weight":101}`, 400, "invalid weight\n"},
+		{"POST", "/gateway/routes", `{"service_name":"ghost","path_pattern":"/x"}`, 404, "service \"ghost\" not found\n"},
+	}
+	for _, c := range cases {
+		if w := do(h, c.method, c.path, c.body); w.Code != c.code || w.Body.String() != c.msg {
+			t.Errorf("%s %s %s: %d %q", c.method, c.path, c.body, w.Code, w.Body.String())
+		}
+	}
+}
+
+// CA-18.9 (S-04): the change stays saved, the response is 500 and the audit row says error.
+func TestCA_18_9_RebuildFailureKeepsChangeAndAuditsError(t *testing.T) {
+	h, pool, _ := routesEnv(t, true)
+	w := do(h, "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/orders"}`)
+	if w.Code != 500 || w.Body.String() != "table rebuild failed\n" {
+		t.Fatalf("%d %q", w.Code, w.Body.String())
+	}
+	var routes int
+	var result string
+	err := pool.QueryRow(context.Background(), `SELECT (SELECT count(*) FROM routes),
+		(SELECT result FROM audit_log WHERE action = 'route.create')`).Scan(&routes, &result)
+	if err != nil || routes != 1 || result != "error" {
+		t.Errorf("routes=%d result=%q err=%v", routes, result, err)
+	}
+}

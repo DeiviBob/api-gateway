@@ -39,10 +39,11 @@ type RegisterInput struct {
 	AutoDiscover        *bool   `json:"auto_discover"` // absent = true
 }
 
-// RegisterResult carries N of CA-16.1 and the config version this write produced.
+// RegisterResult carries N of CA-16.1, the config version this write produced and its audit row.
 type RegisterResult struct {
 	Routes  int
 	Version int64
+	AuditID string
 }
 
 func (in *RegisterInput) validate() error {
@@ -158,10 +159,11 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 		if err := checkPrefixConflicts(ctx, tx, id); err != nil {
 			return err
 		}
-		return audit.Write(ctx, tx, audit.Entry{
+		res.AuditID, err = audit.Write(ctx, tx, audit.Entry{
 			Actor: actor, Action: "service.register", Target: in.Name, Result: audit.ResultOK,
 			RequestID: requestID, Before: before, After: after,
 		})
+		return err
 	})
 	if err != nil {
 		return RegisterResult{}, err

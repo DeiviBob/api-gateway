@@ -257,7 +257,7 @@ Las respuestas de error son texto plano (RN-21). Errores comunes: 401 (CA-24.1),
 |---|---|---|---|---|---|
 | POST | `/gateway/register` | `name`, `upstream_url` + opcionales de CA-16.3 | 201 `{status, routes}` | 400 campos; 409 `route conflicts with service "<nombre>"` (RN-27); 502 `registration failed: …` | 16, 17 |
 | GET | `/gateway/routes` | — | 200 `[ruta]` (desde la tabla en memoria) | — | 18 |
-| POST | `/gateway/routes` | `service_name`, `path_pattern` + campos de ruta | 201 ruta | 400 campo; 409 `route already exists`; 409 `route conflicts with service "<nombre>"` (RN-27); 404 servicio | 18 |
+| POST | `/gateway/routes` | `service_name`, `path_pattern` + campos de ruta | 201 ruta | 400 campo; 409 `route already exists`; 409 `route conflicts with service "<nombre>"` (RN-27); 404 `service "<nombre>" not found` | 18 |
 | PATCH | `/gateway/routes/{id}` | subconjunto de campos | 200 ruta | 400 `field "<campo>" is not editable`; 404; 409 | 18 |
 | DELETE | `/gateway/routes/{id}` | — | 200 `{status:"deleted"}` | 404 | 18 |
 | PATCH | `/gateway/routes/{id}/weight` | `{weight}` | 200 `{status, weight}` | 400 rango; 404 | 19 |
@@ -551,3 +551,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.2 | 2026-10-17 | Detalle (B-14): `routing` (sin sus `_test`) tampoco puede importar `platform/db` ni `pgx`: regla `depguard` `hot-path-routing` (RNF-01). |
 | 1.3 | 2026-10-17 | C-03: referencia a la spec v1.3; §9 suma `;`/`\` crudos, `%5C` y `%00` al 400 de path. |
 | 1.4 | 2026-10-17 | C-04: referencia a la spec v1.4; §9 suma el chequeo de prefijos entre servicios (`catalog.ErrConflict`, 409) y su riesgo aceptado; la tabla de API suma el 409 en `register` y rutas. |
+| 1.4 | 2026-10-17 | Detalle (T-16): texto del 404 de `POST /gateway/routes` (`service "<nombre>" not found`); la ruta de `GET /gateway/routes` es `catalog.Route` (campos de la fuente §8 más `public_prefix`) y `LoadActive` la lee con `json_agg` sobre una sola vista SQL. |

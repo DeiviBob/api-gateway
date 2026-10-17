@@ -36,3 +36,12 @@ func (t *Table) Lookup(method, _, path string) (*Route, bool) {
 	}
 	return nil, false
 }
+
+// Routes returns the routes in the table, longest prefix first; never nil (RN-21).
+func (t *Table) Routes() []catalog.Route {
+	out := make([]catalog.Route, len(t.routes))
+	for i := range t.routes {
+		out[i] = t.routes[i].Route
+	}
+	return out
+}

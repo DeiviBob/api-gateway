@@ -22,6 +22,7 @@ type fakeRegistry struct {
 	err        error
 	calls      int
 	afterSaved func() // runs once the change is "committed"
+	marked     string // audit id passed to MarkAuditError
 }
 
 func (f *fakeRegistry) Register(_ context.Context, in catalog.RegisterInput, actor, _ string) (catalog.RegisterResult, error) {
@@ -31,6 +32,23 @@ func (f *fakeRegistry) Register(_ context.Context, in catalog.RegisterInput, act
 		f.afterSaved()
 	}
 	return f.res, f.err
+}
+
+func (f *fakeRegistry) CreateRoute(_ context.Context, in catalog.RouteInput, actor, _ string) (catalog.Route, string, error) {
+	f.actor = actor
+	f.calls++
+	return catalog.Route{ID: "r1", PathPattern: in.PathPattern}, "audit-r1", f.err
+}
+
+func (f *fakeRegistry) DeleteRoute(_ context.Context, _, actor, _ string) (string, error) {
+	f.actor = actor
+	f.calls++
+	return "audit-d1", f.err
+}
+
+func (f *fakeRegistry) MarkAuditError(_ context.Context, auditID string) error {
+	f.marked = auditID
+	return nil
 }
 
 type fakeTables struct {
@@ -81,7 +99,7 @@ func newEnv(t *testing.T, tokens Tokens, loaded bool) env {
 	if loaded {
 		tables.cur = routing.NewTable(1, nil)
 	}
-	reg := &fakeRegistry{res: catalog.RegisterResult{Routes: 3}}
+	reg := &fakeRegistry{res: catalog.RegisterResult{Routes: 3, AuditID: "audit-1"}}
 	h := NewHandler(Deps{
 		Tokens: tokens, Registry: reg, Tables: tables, DB: fakeDB{}, MaxBodyBytes: 64,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -276,6 +294,67 @@ func TestRegisterErrors(t *testing.T) {
 	e.tables.err = errors.New("db down")
 	if w := call(e.h, "POST", "/gateway/register", "Bearer "+adminTok, validBody); w.Code != 500 || w.Body.String() != "table rebuild failed\n" {
 		t.Errorf("reload failure: %d %q", w.Code, w.Body.String())
+	}
+	if e.reg.marked != "audit-1" {
+		t.Errorf("audit row not marked as error: %q", e.reg.marked)
+	}
+}
+
+func TestCA_18_RouteWriteErrors(t *testing.T) {
+	cases := []struct {
+		name, method, path string
+		err                error
+		code               int
+		msg                string
+	}{
+		{"service not found", "POST", "/gateway/routes", sentinelErr{`service "x" not found`, catalog.ErrNotFound}, 404, "service \"x\" not found\n"},
+		{"duplicate", "POST", "/gateway/routes", sentinelErr{"route already exists", catalog.ErrConflict}, 409, "route already exists\n"},
+		{"invalid", "POST", "/gateway/routes", validationErr("invalid weight"), 400, "invalid weight\n"},
+		{"db", "POST", "/gateway/routes", errors.New("connection refused"), 500, "internal error\n"},
+		{"route not found", "DELETE", "/gateway/routes/" + routeID, sentinelErr{"route not found", catalog.ErrNotFound}, 404, "route not found\n"},
+		{"db on delete", "DELETE", "/gateway/routes/" + routeID, errors.New("connection refused"), 500, "internal error\n"},
+	}
+	for _, c := range cases {
+		e := newEnv(t, allTokens, true)
+		e.reg.err = c.err
+		w := call(e.h, c.method, c.path, "Bearer "+adminTok, `{"service_name":"x","path_pattern":"/x"}`)
+		if w.Code != c.code || w.Body.String() != c.msg || e.tables.reloads != 0 {
+			t.Errorf("%s: %d %q (reloads %d)", c.name, w.Code, w.Body.String(), e.tables.reloads)
+		}
+	}
+}
+
+const routeID = "7f1d4fae-7dec-11d0-a765-00a0c91e6bf6"
+
+func TestCA_18_8_MalformedIDIsNotFound(t *testing.T) {
+	e := newEnv(t, allTokens, true)
+	w := call(e.h, "DELETE", "/gateway/routes/nope", "Bearer "+adminTok, "")
+	if w.Code != 404 || w.Body.String() != "route not found\n" || e.reg.calls != 0 {
+		t.Errorf("%d %q (calls %d)", w.Code, w.Body.String(), e.reg.calls)
+	}
+}
+
+func TestCA_18_6_And_18_9_RouteWritesReload(t *testing.T) {
+	e := newEnv(t, allTokens, true)
+	if w := call(e.h, "DELETE", "/gateway/routes/"+routeID, "Bearer "+adminTok, ""); w.Code != 200 || w.Body.String() != `{"status":"deleted"}`+"\n" {
+		t.Errorf("delete: %d %q", w.Code, w.Body.String())
+	}
+	if e.tables.reloads != 1 || e.reg.actor != "admin" {
+		t.Errorf("reloads=%d actor=%q", e.tables.reloads, e.reg.actor)
+	}
+	e.tables.err = errors.New("db down")
+	if w := call(e.h, "POST", "/gateway/routes", "Bearer "+adminTok, `{"service_name":"x","path_pattern":"/x"}`); w.Code != 500 || w.Body.String() != "table rebuild failed\n" {
+		t.Errorf("rebuild failure: %d %q", w.Code, w.Body.String())
+	}
+	if e.reg.marked != "audit-r1" {
+		t.Errorf("audit row not marked as error: %q", e.reg.marked)
+	}
+}
+
+func TestCA_18_7_EmptyListIsAnArray(t *testing.T) {
+	e := newEnv(t, allTokens, true)
+	if w := call(e.h, "GET", "/gateway/routes", "Bearer "+readonlyTok, ""); w.Code != 200 || w.Body.String() != "[]\n" {
+		t.Errorf("%d %q", w.Code, w.Body.String())
 	}
 }
 

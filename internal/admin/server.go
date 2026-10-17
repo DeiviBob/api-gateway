@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/platform/httpx"
@@ -14,6 +15,9 @@ import (
 // Registrar is satisfied by *catalog.Registry.
 type Registrar interface {
 	Register(ctx context.Context, in catalog.RegisterInput, actor, requestID string) (catalog.RegisterResult, error)
+	CreateRoute(ctx context.Context, in catalog.RouteInput, actor, requestID string) (catalog.Route, string, error)
+	DeleteRoute(ctx context.Context, id, actor, requestID string) (string, error)
+	MarkAuditError(ctx context.Context, auditID string) error
 }
 
 // Tables is satisfied by *routing.Reloader.
@@ -46,6 +50,9 @@ func NewHandler(d Deps) http.Handler {
 	s := &server{d}
 	api := http.NewServeMux()
 	api.HandleFunc("POST "+registerPath, s.register)
+	api.HandleFunc("GET /gateway/routes", s.listRoutes)
+	api.HandleFunc("POST /gateway/routes", s.createRoute)
+	api.HandleFunc("DELETE /gateway/routes/{id}", s.deleteRoute)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
@@ -78,6 +85,44 @@ func (s *server) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 		return true
 	}
 	return false
+}
+
+// reloadTimeout bounds the table rebuild that follows a write.
+const reloadTimeout = 5 * time.Second
+
+// written answers the outcome of a catalog write and reports whether the caller may send its success
+// response. Errors map to their status; once committed, the table is rebuilt before answering (CA-16.8,
+// CA-25.2). If that fails the change stays saved and notified, the backup reload retries, and the audit
+// row turns to error (CA-18.9, S-04).
+func (s *server) written(w http.ResponseWriter, r *http.Request, op, auditID string, err error) bool {
+	switch {
+	case errors.Is(err, catalog.ErrInvalid):
+		httpx.Error(w, r, http.StatusBadRequest, err.Error())
+	case errors.Is(err, catalog.ErrNotFound):
+		httpx.Error(w, r, http.StatusNotFound, err.Error())
+	case errors.Is(err, catalog.ErrConflict):
+		httpx.Error(w, r, http.StatusConflict, err.Error())
+	case errors.Is(err, catalog.ErrDiscovery):
+		httpx.Error(w, r, http.StatusBadGateway, err.Error())
+	case err != nil:
+		s.internalError(w, r, op, err)
+	}
+	if err != nil {
+		return false
+	}
+	// The change is committed: a client that hangs up must not leave the table stale (CA-25.2).
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), reloadTimeout)
+	defer cancel()
+	if err := s.Tables.Reload(ctx); err != nil {
+		reqID := httpx.RequestID(r.Context())
+		s.Log.Error(op+": table rebuild failed", "request_id", reqID, "error", err)
+		if err := s.Registry.MarkAuditError(ctx, auditID); err != nil {
+			s.Log.Error(op+": audit result not updated", "request_id", reqID, "audit_id", auditID, "error", err)
+		}
+		httpx.Error(w, r, http.StatusInternalServerError, "table rebuild failed")
+		return false
+	}
+	return true
 }
 
 // internalError logs the cause and answers a generic 500 (no internals to the client).

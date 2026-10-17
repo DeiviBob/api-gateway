@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 28 / 79 tareas
+**Progreso:** 29 / 79 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -211,12 +211,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Hecho cuando: 10 000 sorteos con semilla dentro de ±2 puntos; tests de peso 0, suma 0 y método.
   - Depende de: Fase 1
 
-- [ ] **T-16** — Rutas manuales: crear, listar y borrar · M · [P]
+- [x] **T-16** — Rutas manuales: crear, listar y borrar · M · [P]
   - Qué: `POST/GET/DELETE /gateway/routes`, validación de campos, métodos normalizados, 409 por índice único, 404 por id inválido, auditoría; helper común de escritura (500 `internal error` / `table rebuild failed` con auditoría `error`).
   - Cubre: HU-18 (CA-18.1, CA-18.2, CA-18.3, CA-18.6, CA-18.7, CA-18.8, CA-18.9, CA-18.10 en el alta con el chequeo de T-73 · C-04)
   - Archivos: `internal/catalog/routes.go`, `internal/admin/routes.go`, tests de integración
   - Hecho cuando: tests de integración por cada CA, incluido el fallo de reconstrucción simulado.
   - Depende de: Fase 1
+  - Nota: `catalog/routes.go`: `RouteInput` (`NewRouteInput` trae los defaults, el JSON solo pisa lo enviado; `validate` normaliza métodos a mayúsculas, sin repetidos y ordenados), `CreateRoute` (lock del servicio, 23505 → 409 `route already exists`, `bumpVersion`, `checkPrefixConflicts`, auditoría `route.create`), `DeleteRoute` (`route.delete`, `before` = fila), `MarkAuditError`; `ErrNotFound` → 404. `catalog.Route` suma los campos de ruta y de servicio del GET con tags JSON; `routeView` es el único mapeo y `LoadActive` lo lee con `json_agg` (fechas en UTC). `audit.Write` devuelve el id y `audit.MarkError` lo pasa a `error`. `admin.written` es el helper común (400/404/409/502/500 + recarga antes de responder + auditoría `error` si falla la recarga); lo usa también `register` (se quitó el atajo de T-13). Ids con `uuid.Parse` de la stdlib. Supuestos: `path_pattern` empieza con `/`; métodos solo letras; `timeout_ms` 0 vale (⇒ 5 s), negativo 400; un `DELETE` no corre el chequeo de RN-27 (CA-18.10 solo habla de alta y edición). `host`, `canary_match`, `ip_*` y `cache_enabled` quedan para T-49 y siguientes (sin columnas todavía); auditar los 400 es de T-44. Atajo `shortcut:` en `routes.go`: `auth_type` contra el set fijo `jwt`/`apikey`/`none` hasta que exista el registro de proveedores (T-25).
 
 - [ ] **T-17** — Rutas: edición parcial · S
   - Qué: `PATCH /gateway/routes/{id}` con `map[string]json.RawMessage`, campos no editables, `pinned_fields` en rutas descubiertas, 409 si queda igual a otra.
