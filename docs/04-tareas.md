@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 21 / 77 tareas
+**Progreso:** 22 / 77 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -147,12 +147,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-01
   - Nota: `routing.NewTable` (solo rutas con `ServiceActive`, orden estable por largo de prefijo), `Lookup(method, host, path)` con recorrido lineal (el host se ignora hasta HU-35), `Normalize` (`path.Clean` sobre el path escapado, conserva `/` final; `%2F`/`%2E` → `ErrInvalidPath`). `Route` solo trae los campos de enrutamiento; las demás tareas agregan los suyos. Benchmark: ~2 µs/lookup con 1 000 rutas. Atajo `ponytail:` (comentario `shortcut:` en `Lookup`): búsqueda lineal, pasar a trie de segmentos con >10 000 rutas.
 
-- [ ] **T-09** — Registro de servicios (sin descubrimiento) · M
+- [x] **T-09** — Registro de servicios (sin descubrimiento) · M
   - Qué: `catalog`: modelos y repos de servicios y rutas (SQL a mano), `Register` con validación, defaults, `/` final del prefijo, upsert `ON CONFLICT (name)` con `FOR UPDATE`, reactivación, `version + 1`, `pg_notify` y fila de auditoría en la misma transacción.
   - Cubre: HU-16 (CA-16.1 a CA-16.6), HU-23 (CA-23.1, escrituras de registro)
   - Archivos: `internal/catalog/{service.go,route.go,repo.go,register.go}`, `internal/audit/write.go`, tests de integración
   - Hecho cuando: tests de integración de alta, re-registro, reactivación (`manual` y `health`), validaciones 400 y auditoría escrita en la transacción.
   - Depende de: T-06
+  - Nota: `catalog.Register(ctx, db.Beginner, RegisterInput, actor, requestID)` → `RegisterResult{Routes, Version}`; `ErrInvalid` (400) con el texto exacto de CA-16.2. Una sola tx: `SELECT … FOR UPDATE` (para `before`), upsert `ON CONFLICT (name)` con `COALESCE` (solo se actualiza lo enviado; los defaults aplican al insertar), `config_state.version + 1`, `pg_notify('gateway_config')` y `audit.Write`. `auto_discover` se acepta pero no hace nada hasta T-10; `validate_requests`/`tls_profile` quedan para HU-34+ (no están en el esquema). Nuevo `platform/db/dbtest.Start` (Postgres de testcontainers ya migrado). Supuestos: `upstream_url` solo `http`/`https` con host; un `public_prefix` `/` queda como `''`. Sin `catalog/route.go`: los modelos de ruta llegan con T-10/T-11. Sin atajos `ponytail:`.
 
 - [ ] **T-10** — Descubrimiento OpenAPI básico · M
   - Qué: descarga `<upstream_url>/openapi.json` (timeout 10 s, tope `MAX_BODY_BYTES`), una ruta por operación con defaults (`source = openapi`, `strip_prefix = true`, método en mayúsculas), ignora claves no-método, versión body vs `info.version`, errores 502 `registration failed: <motivo>` sin cambios.

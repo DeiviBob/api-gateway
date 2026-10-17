@@ -1,0 +1,58 @@
+package catalog
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func ptr[T any](v T) *T { return &v }
+
+func TestCA_16_2_NameAndUpstreamRequired(t *testing.T) {
+	for _, in := range []RegisterInput{{}, {Name: "a"}, {UpstreamURL: "http://a:1"}, {Name: " ", UpstreamURL: "http://a:1"}} {
+		err := in.validate()
+		if err == nil || err.Error() != "name and upstream_url are required" || !errors.Is(err, ErrInvalid) {
+			t.Errorf("%+v: err = %v", in, err)
+		}
+	}
+}
+
+func TestCA_16_4_InvalidFields(t *testing.T) {
+	cases := []struct {
+		field  string
+		mutate func(*RegisterInput)
+	}{
+		{"public_prefix", func(in *RegisterInput) { in.PublicPrefix = ptr("api") }},
+		{"initial_weight", func(in *RegisterInput) { in.InitialWeight = ptr(101) }},
+		{"initial_weight", func(in *RegisterInput) { in.InitialWeight = ptr(-1) }},
+		{"cb_max_failures", func(in *RegisterInput) { in.CBMaxFailures = ptr(-1) }},
+		{"cb_cooldown_seconds", func(in *RegisterInput) { in.CBCooldownSeconds = ptr(-1) }},
+		{"health_fail_threshold", func(in *RegisterInput) { in.HealthFailThreshold = ptr(-1) }},
+		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "ftp://a" }},
+		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "not a url" }},
+	}
+	for _, c := range cases {
+		in := RegisterInput{Name: "a", UpstreamURL: "http://a:1"}
+		c.mutate(&in)
+		err := in.validate()
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), c.field) {
+			t.Errorf("%s: err = %v", c.field, err)
+		}
+	}
+	ok := RegisterInput{Name: "a", UpstreamURL: "http://a:1"}
+	if err := ok.validate(); err != nil {
+		t.Errorf("valid input: %v", err)
+	}
+}
+
+func TestCA_16_4_TrailingSlashStripped(t *testing.T) {
+	for in, want := range map[string]string{"/api/": "/api", "/api": "/api", "/": ""} {
+		r := RegisterInput{Name: "a", UpstreamURL: "http://a:1", PublicPrefix: ptr(in)}
+		if err := r.validate(); err != nil {
+			t.Fatal(err)
+		}
+		if got := *r.PublicPrefix; got != want {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}
