@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -135,6 +136,10 @@ func TestCA_27_2_InvalidFormat(t *testing.T) {
 		{"TRUSTED_PROXIES", "10.0.0.0/8,::/0"},    // H-13
 		{"CORS_ORIGINS", "https://app.example.com/path"},
 		{"CORS_ORIGINS", "app.example.com"},
+		{"POSTGRES_DSN", "gateway:pw@postgres:5432/gateway"},                // B-08: no scheme
+		{"POSTGRES_DSN", "postgres:/u:pw@h/db"},                             // B-08: no host
+		{"JWT_JWKS_URL", "https://u:pw@idp.example.com/jwks"},               // B-08
+		{"OTEL_EXPORTER_OTLP_ENDPOINT", "https://u:pw@otel-collector:4318"}, // B-08
 	}
 	for _, tt := range tests {
 		t.Run(tt.variable+"="+tt.value, func(t *testing.T) {
@@ -584,7 +589,10 @@ func TestConfig_DoesNotLeakSecrets(t *testing.T) {
 		"%+v":  fmt.Sprintf("%+v", cfg),
 		"%v":   fmt.Sprintf("%v", cfg),
 		"%#v":  fmt.Sprintf("%#v", cfg),
+		"%d":   fmt.Sprintf("%d", cfg),
+		"%t":   fmt.Sprintf("%t", cfg),
 		"%s":   cfg.String(),
+		"json": mustJSON(t, cfg),
 		"slog": buf.String(),
 	}
 	for name, out := range outs {
@@ -597,4 +605,42 @@ func TestConfig_DoesNotLeakSecrets(t *testing.T) {
 			t.Errorf("%s lost the non-secret part of the DSN: %s", name, out)
 		}
 	}
+}
+
+// B-08: whatever shape a DSN or URL has, the redacted output keeps no credential.
+func TestConfig_RedactsCredentialsInEveryURLShape(t *testing.T) {
+	const leak = "4242" // digits, so a password that url.Parse takes for a port shows up too
+	tests := map[string]Config{
+		"DSN without scheme":             {PostgresDSN: "gateway:" + leak + "@postgres:5432/gateway"},
+		"DSN with one slash":             {PostgresDSN: "postgres:/u:" + leak + "@h/db"},
+		"DSN password with digits and /": {PostgresDSN: "postgres://u:" + leak + "/x@h/db"},
+		"DSN password with digits and ?": {PostgresDSN: "postgres://u:" + leak + "?x@h/db"},
+		"DSN inline sslkey":              {PostgresDSN: "postgres://h/db?sslinline=true&sslkey=" + leak},
+		"DSN userinfo":                   {PostgresDSN: "postgres://u:" + leak + "@h:5432/db"},
+		"JWKS query":                     {JWTJWKSURL: "https://idp.example.com/jwks?token=" + leak},
+		"JWKS userinfo":                  {JWTJWKSURL: "https://u:" + leak + "@idp.example.com/jwks"},
+		"OTLP userinfo and query":        {OTLPEndpoint: "https://u:" + leak + "@otel:4318/v1?key=" + leak},
+	}
+	for name, cfg := range tests {
+		t.Run(name, func(t *testing.T) {
+			for _, out := range []string{cfg.String(), fmt.Sprintf("%#v", cfg), mustJSON(t, cfg)} {
+				if strings.Contains(out, leak) {
+					t.Fatalf("leaks %q: %s", leak, out)
+				}
+			}
+		})
+	}
+	cfg := Config{PostgresDSN: "postgres://u:" + leak + "@h:5432/db?sslmode=require", OTLPEndpoint: "https://otel:4318/v1?key=" + leak}
+	if out := cfg.String(); !strings.Contains(out, "postgres://h:5432/db?[REDACTED]") || !strings.Contains(out, "https://otel:4318/v1?[REDACTED]") {
+		t.Fatalf("String() = %s, want scheme, host and path kept", out)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

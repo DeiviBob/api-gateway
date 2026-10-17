@@ -1,8 +1,10 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"math"
@@ -82,9 +84,8 @@ type Config struct {
 // plain has Config's fields but not its methods, so formatting it cannot recurse into String.
 type plain Config
 
-// redacted returns a copy that is safe to print: secrets replaced, DSN password hidden.
+// redacted returns a copy that is safe to print: secrets replaced, URL credentials hidden.
 func (c Config) redacted() plain {
-	const hidden = "[REDACTED]"
 	mask := func(s string) string {
 		if s == "" {
 			return ""
@@ -98,24 +99,44 @@ func (c Config) redacted() plain {
 	if len(c.JWTSecret) > 0 {
 		c.JWTSecret = []byte(hidden)
 	}
-	u, err := url.Parse(c.PostgresDSN)
-	if err != nil || u.Scheme == "" {
-		c.PostgresDSN = hidden // key=value DSNs and unparsable ones: hide it all
-		return plain(c)
+	dsn := c.PostgresDSN
+	c.PostgresDSN = hidden // key=value DSNs and odd URLs: hide it all
+	// An unescaped password with digits, '/' or '?' moves into the port, path or query (H-03).
+	if u, ok := parseURL(dsn, "postgres", "postgresql"); ok &&
+		!strings.ContainsAny(strings.TrimPrefix(u.Path, "/"), "/@") && !strings.Contains(u.RawQuery+u.Fragment, "@") {
+		c.PostgresDSN = hostAndPath(dsn)
 	}
-	q := u.Query()
-	q.Del("password")
-	q.Del("sslpassword")
-	u.RawQuery = q.Encode()
-	c.PostgresDSN = u.Redacted()
+	c.JWTJWKSURL = hostAndPath(c.JWTJWKSURL)
+	c.OTLPEndpoint = hostAndPath(c.OTLPEndpoint)
 	return plain(c)
 }
 
-// String implements fmt.Stringer so %v, %+v and %s never print secrets (RNF-07).
+const hidden = "[REDACTED]"
+
+// hostAndPath keeps scheme, host and path; userinfo, query and fragment may hold credentials.
+func hostAndPath(s string) string {
+	u, err := url.Parse(s)
+	switch {
+	case s == "":
+		return ""
+	case err != nil || u.Opaque != "":
+		return hidden
+	}
+	out := (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		out += "?" + hidden
+	}
+	return out
+}
+
+// String implements fmt.Stringer; Format and LogValue print the same.
 func (c Config) String() string { return fmt.Sprintf("%+v", c.redacted()) }
 
-// GoString implements fmt.GoStringer so %#v never prints secrets either (RNF-07).
-func (c Config) GoString() string { return c.String() }
+// Format implements fmt.Formatter so no verb (%v, %#v, %d, %t…) prints secrets (RNF-07).
+func (c Config) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
+
+// MarshalJSON keeps secrets out of json.Marshal too (RNF-07).
+func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.redacted()) }
 
 // LogValue implements slog.LogValuer so logging a Config never prints secrets (RNF-07).
 func (c Config) LogValue() slog.Value { return slog.AnyValue(c.redacted()) }
@@ -152,7 +173,7 @@ func load(envFile string, lookupEnv func(string) (string, bool)) (Config, error)
 func parse(lookup func(string) (string, bool)) (Config, error) {
 	r := reader{lookup: lookup}
 	c := Config{
-		PostgresDSN:        r.required("POSTGRES_DSN"),
+		PostgresDSN:        r.dsn("POSTGRES_DSN"),
 		AdminToken:         r.token("ADMIN_TOKEN", true),
 		AdminReadonlyToken: r.token("ADMIN_READONLY_TOKEN", false),
 		RegisterToken:      r.token("REGISTER_TOKEN", false),
@@ -308,6 +329,19 @@ func (r *reader) hostPort(name, def string) string {
 	return v
 }
 
+// dsn accepts key=value DSNs and postgres(ql):// URLs with a host; any other URL
+// (a missing scheme or slash) would reach pgx and the logs half-parsed (H-03).
+func (r *reader) dsn(name string) string {
+	v := r.required(name)
+	// A URL has its scheme's ':' before any '=' or blank; a key=value DSN does not.
+	if i := strings.IndexAny(v, ":= "); i >= 0 && v[i] == ':' {
+		if _, ok := parseURL(v, "postgres", "postgresql"); !ok {
+			r.fail(name, ErrInvalid, "must be key=value or a postgres:// URL with a host")
+		}
+	}
+	return v
+}
+
 // webURL with only "https" keeps keys fetched over the network away from tampering (CA-27.8).
 func (r *reader) webURL(name string, schemes ...string) string {
 	v := r.get(name)
@@ -349,9 +383,15 @@ func (r *reader) prefixes(name string) []netip.Prefix {
 	return out
 }
 
-func parseWebURL(s string, schemes ...string) (*url.URL, bool) {
+func parseURL(s string, schemes ...string) (*url.URL, bool) {
 	u, err := url.Parse(s)
 	return u, err == nil && slices.Contains(schemes, u.Scheme) && u.Hostname() != ""
+}
+
+// parseWebURL rejects userinfo: credentials go in headers, never in a URL that gets logged (H-06).
+func parseWebURL(s string, schemes ...string) (*url.URL, bool) {
+	u, ok := parseURL(s, schemes...)
+	return u, ok && u.User == nil
 }
 
 // list splits a comma-separated value, trimming blanks and dropping empties.
