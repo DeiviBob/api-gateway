@@ -16,6 +16,7 @@ type matchKey struct{}
 type match struct {
 	route *routing.Route
 	path  string // normalized and decoded (routing.Normalize)
+	raw   string // the same path escaped, for the upstream
 }
 
 // routeMatch normalizes the path and resolves the route: 400 `invalid path` (CA-01.8)
@@ -23,7 +24,7 @@ type match struct {
 func routeMatch(tables Tables, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// RawPath is the path as sent; EscapedPath drops it (and re-escapes a decoded %2F) when it holds a raw `{`, `"`… (H-25).
-		path, err := routing.Normalize(cmp.Or(r.URL.RawPath, r.URL.EscapedPath()))
+		path, raw, err := routing.Normalize(cmp.Or(r.URL.RawPath, r.URL.EscapedPath()))
 		if errors.Is(err, routing.ErrInvalidPath) {
 			httpx.Error(w, r, http.StatusBadRequest, "invalid path")
 			return
@@ -38,6 +39,6 @@ func routeMatch(tables Tables, next http.Handler) http.Handler {
 			httpx.Error(w, r, http.StatusNotFound, "route not found")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), matchKey{}, match{route, path})))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), matchKey{}, match{route, path, raw})))
 	})
 }

@@ -94,7 +94,7 @@ func TestCA_01_7_Normalize(t *testing.T) {
 		"/a/b/":                   "/a/b/",
 		"/a/..":                   "/",
 	} {
-		got, err := Normalize(in)
+		got, _, err := Normalize(in)
 		if err != nil || got != want {
 			t.Errorf("Normalize(%q) = %q, %v; want %q", in, got, err, want)
 		}
@@ -103,16 +103,18 @@ func TestCA_01_7_Normalize(t *testing.T) {
 
 func TestCA_01_8_EncodedSlashAndDotRejected(t *testing.T) {
 	for _, in := range []string{"/a%2Fb", "/a%2fb", "/a/%2E%2E/b", "/a/%2e/b"} {
-		if _, err := Normalize(in); !errors.Is(err, ErrInvalidPath) {
+		if _, _, err := Normalize(in); !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("Normalize(%q) err = %v", in, err)
 		}
 	}
 	for in, want := range map[string]string{"/a%20b": "/a b", "/orders/%61dmin": "/orders/admin", "/a%252Fb": "/a%2Fb"} {
-		if got, err := Normalize(in); err != nil || got != want {
+		if got, _, err := Normalize(in); err != nil || got != want {
 			t.Errorf("other escapes are decoded: Normalize(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	if _, err := Normalize("/a%zz"); !errors.Is(err, ErrInvalidPath) {
-		t.Errorf("bad escape: err = %v", err)
+	for _, in := range []string{"/a%zz", "/a%4", "/a%"} {
+		if _, _, err := Normalize(in); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("bad escape %q: err = %v", in, err)
+		}
 	}
 }

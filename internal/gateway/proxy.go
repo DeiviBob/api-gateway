@@ -33,9 +33,8 @@ func newProxy(trusted []netip.Prefix, log *slog.Logger) http.Handler {
 			if err != nil { // validated at register; an unparsable one ends in ErrorHandler
 				target = &url.URL{Scheme: "invalid"}
 			}
-			// m.path is decoded; clearing RawPath lets net/url re-escape it canonically.
-			pr.Out.URL.Path = upstreamPath(m.path, m.route.PublicPrefix, m.route.StripPrefix)
-			pr.Out.URL.RawPath = ""
+			// RawPath keeps reserved escapes like %3B, which net/url would send decoded (H-26).
+			pr.Out.URL.Path, pr.Out.URL.RawPath = upstreamPath(m.path, m.raw, m.route.PublicPrefix, m.route.StripPrefix)
 			pr.SetURL(target)
 			setForwarded(pr, trusted)
 		},
@@ -54,19 +53,22 @@ func newProxy(trusted []netip.Prefix, log *slog.Logger) http.Handler {
 	}
 }
 
-// upstreamPath strips the service prefix on a segment boundary (CA-04.1 to CA-04.4).
-func upstreamPath(path, prefix string, strip bool) string {
+// upstreamPath strips the service prefix on a segment boundary (CA-04.1 to CA-04.4), from both
+// the decoded path and its escaped form; they have the same segments (routing.Normalize).
+func upstreamPath(path, raw, prefix string, strip bool) (string, string) {
 	if !strip || prefix == "" {
-		return path
+		return path, raw
 	}
 	rest, ok := strings.CutPrefix(path, prefix)
 	if !ok || (rest != "" && rest[0] != '/') {
-		return path
+		return path, raw
 	}
-	if rest == "" {
-		return "/"
+	n := strings.Count(prefix, "/")
+	segs := strings.SplitN(raw, "/", n+2)
+	if rest == "" || len(segs) < n+2 {
+		return "/", "/"
 	}
-	return rest
+	return rest, "/" + segs[n+1]
 }
 
 // setForwarded appends the peer to X-Forwarded-For and sets Host and Proto (CA-04.5, CA-04.6).

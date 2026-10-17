@@ -638,6 +638,8 @@ Bugs `B-xx` registrados por `/arreglar`.
 
 - [x] **B-15** — Una clave de `paths` sin `/` en el `openapi.json` cruzaba el límite de segmento del prefijo (`/api` + `x` = `/apix`) · causa: `discover` concatenaba `public_prefix` + clave sin exigir el `/` inicial que pide OpenAPI, así que un servicio podía crear rutas fuera de su prefijo (parte bug de H-01 de la sexta verificación, CA-17.1) · arreglo: clave sin `/` → 502 `registration failed: invalid path "<clave>"` (CA-17.5) · test: `internal/catalog/discovery_test.go` (`TestCA_17_5_DownloadFailures`, caso `path without slash`)
 
+- [x] **B-16** — El upstream recibía los reservados codificados como literales (`/files/a%3Bb` → `/files/a;b`, `%2B` → `+`, `%40` → `@`), que según RFC 3986 no son equivalentes · causa: desde B-10 `Normalize` devolvía solo el path decodificado y el proxy lo re-escapaba con `net/url`, que deja literales los sub-delims; al decodificar se perdía qué venía escapado (H-26 de la sexta verificación, regresión de B-10, RN-25) · arreglo: `Normalize` devuelve además la forma escapada canónica (RFC 3986 §6.2.2: decodifica los no reservados, hex en mayúsculas, escapa los bytes crudos que no son de path); se enruta con la decodificada y el proxy manda la escapada como `RawPath`; el strip de prefijo corta por cantidad de segmentos · test: `internal/gateway/gateway_test.go` (`TestRN_25_UpstreamKeepsReservedEscapes`), `internal/routing/table_test.go` (`TestCA_01_8_…`)
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |

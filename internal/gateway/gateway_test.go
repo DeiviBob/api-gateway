@@ -293,3 +293,30 @@ func TestCA_01_1_EscapedCharactersRouteLikeTheirDecodedForm(t *testing.T) {
 		t.Errorf("upstream got %q, want the space re-escaped", got.URI)
 	}
 }
+
+// H-26: reserved escapes are not equivalent to their literal (RFC 3986 §2.2), so the upstream
+// gets them as sent; only unreserved escapes are decoded and hex is upper-cased (§6.2.2).
+func TestRN_25_UpstreamKeepsReservedEscapes(t *testing.T) {
+	url, got := upstream(t)
+	h, _ := newHandler(t, nil,
+		catalog.Route{ID: "p", PathPattern: "/p", UpstreamURL: url},
+		catalog.Route{ID: "o", PublicPrefix: "/api/v1/orders", PathPattern: "/api/v1/orders", UpstreamURL: url, StripPrefix: true})
+	for in, want := range map[string]string{
+		"/p/a%3Bb":                  "/p/a%3Bb",
+		"/p/a%2Bb":                  "/p/a%2Bb",
+		"/p/x%40y":                  "/p/x%40y",
+		"/p/%25":                    "/p/%25",
+		"/p/%3f":                    "/p/%3F",
+		"/p/%c3%a9":                 "/p/%C3%A9",
+		"/p/%61dmin":                "/p/admin",
+		"/p/a%20b":                  "/p/a%20b",
+		"/p/a{":                     "/p/a%7B",
+		"/p/x/../a%3Bb/":            "/p/a%3Bb/",
+		"/api/v1/orders/a%3Bb/c%2B": "/a%3Bb/c%2B",
+		"/api/v1/orders":            "/",
+	} {
+		if w := do(h, "GET", in); w.Code != http.StatusTeapot || got.URI != want {
+			t.Errorf("%s: status %d, upstream got %q, want %q", in, w.Code, got.URI, want)
+		}
+	}
+}
