@@ -51,7 +51,8 @@ func (in *RegisterInput) validate() error {
 	if in.Name == "" || in.UpstreamURL == "" {
 		return validationError("name and upstream_url are required")
 	}
-	if u, err := url.Parse(in.UpstreamURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	// No userinfo: the URL is copied to routes and to audit_log, which must hold no secrets (RNF-07).
+	if u, err := url.Parse(in.UpstreamURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return validationError("invalid upstream_url")
 	}
 	if p := in.PublicPrefix; p != nil {

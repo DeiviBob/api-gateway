@@ -30,6 +30,9 @@ func TestCA_16_4_InvalidFields(t *testing.T) {
 		{"health_fail_threshold", func(in *RegisterInput) { in.HealthFailThreshold = ptr(-1) }},
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "ftp://a" }},
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "not a url" }},
+		// B-11: credentials would end up in audit_log.after and in routes (RNF-07, CA-23.1).
+		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "http://user:pass@svc:1" }},
+		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "https://token@svc" }},
 	}
 	for _, c := range cases {
 		in := RegisterInput{Name: "a", UpstreamURL: "http://a:1"}

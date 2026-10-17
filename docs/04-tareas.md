@@ -628,6 +628,8 @@ Bugs `B-xx` registrados por `/arreglar`.
 
 - [x] **B-10** — La ruta se elegía con el path escapado y el upstream lo decodificaba (`/api/v1/orders/%61dmin` caía en `/api/v1/orders`) · causa: `routing.Normalize` limpiaba el path sin decodificar y la tabla lo comparaba contra `path_pattern`, guardado decodificado; el proxy mandaba ese `RawPath` al upstream, que lo lee como `admin` (H-01 de la quinta verificación, RN-25) · arreglo: `Normalize` rechaza `%2F`/`%2E`, decodifica (escape inválido → 400) y limpia; tabla y proxy usan el path decodificado y `net/url` lo re-escapa · test: `internal/gateway/gateway_test.go` (`TestCA_01_1_EscapedCharactersRouteLikeTheirDecodedForm`), `internal/routing/table_test.go` (`TestCA_01_8_…`)
 
+- [x] **B-11** — `register` aceptaba credenciales en `upstream_url` (`http://user:pass@svc`) y quedaban en `audit_log.after` y en `routes` · causa: `validate` exigía esquema y host pero no rechazaba el userinfo, como sí hace `config.parseWebURL` desde B-08 (H-02 de la quinta verificación, RNF-07, CA-23.1) · arreglo: `u.User != nil` → 400 `invalid upstream_url` · test: `internal/catalog/register_test.go` (`TestCA_16_4_InvalidFields`)
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |
