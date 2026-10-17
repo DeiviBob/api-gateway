@@ -113,6 +113,9 @@ func (c Config) redacted() plain {
 // String implements fmt.Stringer so %v, %+v and %s never print secrets (RNF-07).
 func (c Config) String() string { return fmt.Sprintf("%+v", c.redacted()) }
 
+// GoString implements fmt.GoStringer so %#v never prints secrets either (RNF-07).
+func (c Config) GoString() string { return c.String() }
+
 // LogValue implements slog.LogValuer so logging a Config never prints secrets (RNF-07).
 func (c Config) LogValue() slog.Value { return slog.AnyValue(c.redacted()) }
 

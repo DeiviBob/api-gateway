@@ -582,6 +582,7 @@ func TestConfig_DoesNotLeakSecrets(t *testing.T) {
 	outs := map[string]string{
 		"%+v":  fmt.Sprintf("%+v", cfg),
 		"%v":   fmt.Sprintf("%v", cfg),
+		"%#v":  fmt.Sprintf("%#v", cfg),
 		"%s":   cfg.String(),
 		"slog": buf.String(),
 	}

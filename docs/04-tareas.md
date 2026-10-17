@@ -580,7 +580,8 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Hecho cuando: cambiar `len([]rune(v))` por `len(v)` hace fallar un test; un `httpsURL` que informe con otro nombre hace fallar `TestCA_27_2_*`; sin cambios en `config.go`.
   - Depende de: T-02
 
-- [ ] **B-06** — Config: `%#v` imprime los secretos · S · causa: T-68 implementó `String()` y `LogValue()`, pero `%#v` usa `GoString` · test: `internal/config/config_test.go` (`TestConfig_DoesNotLeakSecrets`)
+- [x] **B-06** — Config: `%#v` imprime los secretos · S · causa: T-68 implementó `String()` y `LogValue()`, pero `%#v` usa `GoString` · test: `internal/config/config_test.go` (`TestConfig_DoesNotLeakSecrets`)
+  - Nota: `GoString()` delega en `String()`; caso `%#v` en el test de fugas. Sin `GoString`, el test falla por los 3 tokens, `REDIS_PASS` y la contraseña del DSN.
   - Qué: `func (c Config) GoString() string { return c.String() }` y `%#v` en el test de fugas (H-01 de `05-verificacion.md`, hallazgo 1 de `/ponytail-review` de T-65 a T-69). `json.Marshal` queda fuera: hoy nadie serializa `Config`.
   - Cubre: RNF-07
   - Archivos: `internal/config/config.go`, `config_test.go`
