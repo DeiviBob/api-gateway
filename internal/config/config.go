@@ -1,0 +1,288 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/joho/godotenv"
+)
+
+// Fixed values from the source spec §10. Tests shorten them through
+// constructor options, never through the environment (S-01).
+const (
+	AdminPort                   = 9090
+	HealthPollInterval          = 30 * time.Second
+	HealthCheckTimeout          = 5 * time.Second
+	APIKeyCacheTTL              = 60 * time.Second
+	RateLimitWindow             = 60 * time.Second
+	CORSMaxAge                  = 3600 * time.Second
+	ShutdownGrace               = 15 * time.Second
+	UpstreamMaxIdleConns        = 200
+	UpstreamMaxIdleConnsPerHost = 20
+	UpstreamIdleConnTimeout     = 90 * time.Second
+)
+
+const (
+	minTokenChars   = 32
+	minSecretBytes  = 32
+	defaultPort     = 8080
+	defaultRedis    = "localhost:6379"
+	defaultMaxBody  = 10 << 20
+	defaultDeadline = 15000 * time.Millisecond
+	defaultSampling = 0.1
+)
+
+// Sentinel errors; every returned error also names the variable.
+var (
+	ErrMissing   = errors.New("missing required variable")
+	ErrInvalid   = errors.New("invalid value")
+	ErrTooShort  = errors.New("value too short")
+	ErrDuplicate = errors.New("token reused from another variable")
+)
+
+// Config is the validated process configuration.
+type Config struct {
+	PostgresDSN        string
+	AdminToken         string
+	AdminReadonlyToken string // empty = role disabled
+	RegisterToken      string // empty = role disabled
+
+	JWTSecret   []byte // nil when JWTJWKSURL is set (CA-27.4)
+	JWTJWKSURL  string
+	JWTIssuer   string
+	JWTAudience string
+
+	Port      int
+	RedisAddr string
+	RedisPass string
+
+	CORSOrigins      []string // "*" = any origin, without credentials
+	CORSAllowHeaders []string
+	MaxBodyBytes     int64
+	RequestDeadline  time.Duration
+	TrustedProxies   []netip.Prefix
+
+	OTLPEndpoint     string // empty = tracing disabled
+	TraceSampleRatio float64
+}
+
+// Load reads envFile (if it exists) and the process environment, where real
+// variables win (CA-27.5), and validates the result.
+func Load(envFile string) (Config, error) {
+	fileEnv, err := godotenv.Read(envFile)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return Config{}, fmt.Errorf("read %s: %w", envFile, err)
+	}
+	return parse(func(k string) (string, bool) {
+		if v, ok := os.LookupEnv(k); ok {
+			return v, true
+		}
+		v, ok := fileEnv[k]
+		return v, ok
+	})
+}
+
+func parse(lookup func(string) (string, bool)) (Config, error) {
+	r := reader{lookup: lookup}
+	c := Config{
+		PostgresDSN:        r.required("POSTGRES_DSN"),
+		AdminToken:         r.token("ADMIN_TOKEN", true),
+		AdminReadonlyToken: r.token("ADMIN_READONLY_TOKEN", false),
+		RegisterToken:      r.token("REGISTER_TOKEN", false),
+		JWTJWKSURL:         r.httpURL("JWT_JWKS_URL"),
+		JWTIssuer:          r.get("JWT_ISSUER"),
+		JWTAudience:        r.get("JWT_AUDIENCE"),
+		Port:               r.port("PORT"),
+		RedisAddr:          r.hostPort("REDIS_ADDR", defaultRedis),
+		RedisPass:          r.get("REDIS_PASS"),
+		CORSOrigins:        r.origins("CORS_ORIGINS"),
+		CORSAllowHeaders:   list(r.get("CORS_ALLOW_HEADERS")),
+		MaxBodyBytes:       r.positiveInt("MAX_BODY_BYTES", defaultMaxBody),
+		RequestDeadline:    time.Duration(r.positiveInt("REQUEST_DEADLINE_MS", defaultDeadline.Milliseconds())) * time.Millisecond,
+		TrustedProxies:     r.prefixes("TRUSTED_PROXIES"),
+		OTLPEndpoint:       r.httpURL("OTEL_EXPORTER_OTLP_ENDPOINT"),
+		TraceSampleRatio:   r.ratio("OTEL_TRACES_SAMPLER_ARG", defaultSampling),
+	}
+
+	secret := r.get("JWT_SECRET")
+	switch {
+	case c.JWTJWKSURL != "":
+		// JWKS wins; the secret is ignored (CA-27.4).
+	case secret == "":
+		r.fail("JWT_SECRET or JWT_JWKS_URL", ErrMissing, "set one of them")
+	case len(secret) < minSecretBytes:
+		r.fail("JWT_SECRET", ErrTooShort, fmt.Sprintf("needs at least %d bytes", minSecretBytes))
+	default:
+		c.JWTSecret = []byte(secret)
+	}
+
+	r.distinct(
+		[2]string{"ADMIN_TOKEN", c.AdminToken},
+		[2]string{"ADMIN_READONLY_TOKEN", c.AdminReadonlyToken},
+		[2]string{"REGISTER_TOKEN", c.RegisterToken},
+	)
+
+	if err := errors.Join(r.errs...); err != nil {
+		return Config{}, fmt.Errorf("config: %w", err)
+	}
+	return c, nil
+}
+
+// reader collects every validation error so one start-up shows them all.
+type reader struct {
+	lookup func(string) (string, bool)
+	errs   []error
+}
+
+func (r *reader) fail(name string, sentinel error, detail string) {
+	r.errs = append(r.errs, fmt.Errorf("%s: %w: %s", name, sentinel, detail))
+}
+
+func (r *reader) get(name string) string {
+	v, _ := r.lookup(name)
+	return v
+}
+
+func (r *reader) required(name string) string {
+	v := r.get(name)
+	if v == "" {
+		r.fail(name, ErrMissing, "must be set")
+	}
+	return v
+}
+
+func (r *reader) token(name string, required bool) string {
+	v := r.get(name)
+	switch {
+	case v == "" && required:
+		r.fail(name, ErrMissing, "must be set")
+	case v != "" && len([]rune(v)) < minTokenChars:
+		r.fail(name, ErrTooShort, fmt.Sprintf("needs at least %d characters", minTokenChars))
+	}
+	return v
+}
+
+func (r *reader) distinct(tokens ...[2]string) {
+	seen := map[string]string{}
+	for _, t := range tokens {
+		name, value := t[0], t[1]
+		if value == "" {
+			continue
+		}
+		if other, ok := seen[value]; ok {
+			r.fail(name, ErrDuplicate, "must differ from "+other)
+			continue
+		}
+		seen[value] = name
+	}
+}
+
+func (r *reader) port(name string) int {
+	v := r.get(name)
+	if v == "" {
+		return defaultPort
+	}
+	p, err := strconv.Atoi(v)
+	if err != nil || p < 1 || p > 65535 {
+		r.fail(name, ErrInvalid, "must be an integer between 1 and 65535")
+		return 0
+	}
+	return p
+}
+
+func (r *reader) positiveInt(name string, def int64) int64 {
+	v := r.get(name)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		r.fail(name, ErrInvalid, "must be a positive integer")
+		return 0
+	}
+	return n
+}
+
+func (r *reader) ratio(name string, def float64) float64 {
+	v := r.get(name)
+	if v == "" {
+		return def
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f < 0 || f > 1 {
+		r.fail(name, ErrInvalid, "must be a number between 0 and 1")
+		return 0
+	}
+	return f
+}
+
+func (r *reader) hostPort(name, def string) string {
+	v := r.get(name)
+	if v == "" {
+		return def
+	}
+	if _, _, err := net.SplitHostPort(v); err != nil {
+		r.fail(name, ErrInvalid, "must be host:port")
+	}
+	return v
+}
+
+func (r *reader) httpURL(name string) string {
+	v := r.get(name)
+	if v != "" && !isHTTPURL(v) {
+		r.fail(name, ErrInvalid, "must be an absolute http(s) URL")
+	}
+	return v
+}
+
+func (r *reader) origins(name string) []string {
+	origins := list(r.get(name))
+	for _, o := range origins {
+		if o == "*" {
+			continue
+		}
+		u, err := url.Parse(o)
+		if err != nil || !isHTTPURL(o) || u.Path != "" || u.RawQuery != "" {
+			r.fail(name, ErrInvalid, "each origin must be * or scheme://host[:port]")
+			break
+		}
+	}
+	return origins
+}
+
+func (r *reader) prefixes(name string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range list(r.get(name)) {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			r.fail(name, ErrInvalid, "each entry must be a CIDR such as 10.0.0.0/8")
+			return nil
+		}
+		out = append(out, p.Masked())
+	}
+	return out
+}
+
+func isHTTPURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// list splits a comma-separated value, trimming blanks and dropping empties.
+func list(v string) []string {
+	var out []string
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}

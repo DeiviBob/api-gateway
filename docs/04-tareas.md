@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.0 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.1 · 03-arquitectura.md v1.1
 
-**Progreso:** 1 / 63 tareas
+**Progreso:** 2 / 63 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -23,12 +23,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Depende de: —
   - Nota: módulo `github.com/deivi/api-gateway` (supuesto: ajustar si el repo de GitHub es otro), `go 1.27.2`, golangci-lint v2.15 con depguard en 4 reglas (platform, domain, hot-path, admin); se probó que `gateway → platform/db` falla. `make rules` sale con error hasta T-48.
 
-- [ ] **T-02** — Configuración validada al arrancar · M
+- [x] **T-02** — Configuración validada al arrancar · M
   - Qué: `internal/config`: lee env + `.env` (godotenv sin pisar reales), valida formatos, largos mínimos y tokens distintos, defaults de fuente §10, constantes con nombre (puerto 9090, intervalos, TTL, pool). `.env.example` completo.
   - Cubre: HU-27 (CA-27.1 a CA-27.7)
   - Archivos: `internal/config/config.go`, `config_test.go`, `.env.example`
   - Hecho cuando: tests de tabla por cada variable obligatoria, formato inválido, largo mínimo, tokens repetidos, JWKS + secreto, precedencia de variables reales; el error nombra la variable.
   - Depende de: T-01
+  - Nota: `config.Load(envFile)` usa `godotenv.Read` (v1.5.1) + `os.LookupEnv` primero: las reales ganan sin mutar el entorno. Errores acumulados con `errors.Join`, `VAR: <centinela>: detalle`, sin mostrar valores. Supuestos: `POSTGRES_DSN` no se valida en formato (lo hace pgx al conectar, T-06); con JWKS el secreto se ignora; `TLS_PROFILES_DIR` queda para HU-38.
 
 - [ ] **T-03** — Imagen `scratch` y chequeo de tamaño · S · [P]
   - Qué: Dockerfile multi-stage (`CGO_ENABLED=0`, `-trimpath -ldflags "-s -w"`, CA certs, `USER 65532`); flag `-healthcheck` (GET `localhost:9090/healthz`); `make build` falla si la imagen pesa ≥ 20 MB.

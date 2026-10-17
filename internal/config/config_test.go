@@ -1,0 +1,297 @@
+package config
+
+import (
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/joho/godotenv"
+)
+
+var (
+	tokenA = strings.Repeat("a", 32)
+	tokenB = strings.Repeat("b", 32)
+	tokenC = strings.Repeat("c", 32)
+	secret = strings.Repeat("s", 32)
+)
+
+// validEnv returns the smallest environment that parses.
+func validEnv() map[string]string {
+	return map[string]string{
+		"POSTGRES_DSN": "postgres://localhost:5432/db",
+		"ADMIN_TOKEN":  tokenA,
+		"JWT_SECRET":   secret,
+	}
+}
+
+func with(env map[string]string, kv ...string) map[string]string {
+	for i := 0; i+1 < len(kv); i += 2 {
+		env[kv[i]] = kv[i+1]
+	}
+	return env
+}
+
+func without(env map[string]string, keys ...string) map[string]string {
+	for _, k := range keys {
+		delete(env, k)
+	}
+	return env
+}
+
+func lookupFrom(env map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) {
+		v, ok := env[k]
+		return v, ok
+	}
+}
+
+func assertRejected(t *testing.T, env map[string]string, variable string, want error) {
+	t.Helper()
+	_, err := parse(lookupFrom(env))
+	if !errors.Is(err, want) {
+		t.Fatalf("parse() error = %v, want %v", err, want)
+	}
+	if !strings.Contains(err.Error(), variable) {
+		t.Fatalf("parse() error = %q, want it to name %s", err, variable)
+	}
+}
+
+func TestCA_27_1_MissingRequired(t *testing.T) {
+	tests := []struct {
+		name     string
+		env      map[string]string
+		variable string
+	}{
+		{"postgres dsn", without(validEnv(), "POSTGRES_DSN"), "POSTGRES_DSN"},
+		{"admin token", without(validEnv(), "ADMIN_TOKEN"), "ADMIN_TOKEN"},
+		{"empty admin token", with(validEnv(), "ADMIN_TOKEN", ""), "ADMIN_TOKEN"},
+		{"jwt secret and jwks", without(validEnv(), "JWT_SECRET"), "JWT_SECRET"},
+		{"jwt jwks named too", without(validEnv(), "JWT_SECRET"), "JWT_JWKS_URL"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertRejected(t, tt.env, tt.variable, ErrMissing)
+		})
+	}
+}
+
+func TestCA_27_1_ReportsEveryMissingVariable(t *testing.T) {
+	_, err := parse(lookupFrom(map[string]string{}))
+	for _, v := range []string{"POSTGRES_DSN", "ADMIN_TOKEN", "JWT_SECRET"} {
+		if err == nil || !strings.Contains(err.Error(), v) {
+			t.Errorf("parse() error = %v, want it to name %s", err, v)
+		}
+	}
+}
+
+func TestCA_27_2_InvalidFormat(t *testing.T) {
+	tests := []struct {
+		variable, value string
+	}{
+		{"PORT", "80a"},
+		{"PORT", "0"},
+		{"PORT", "65536"},
+		{"MAX_BODY_BYTES", "ten"},
+		{"MAX_BODY_BYTES", "0"},
+		{"REQUEST_DEADLINE_MS", "1.5"},
+		{"REQUEST_DEADLINE_MS", "-1"},
+		{"OTEL_TRACES_SAMPLER_ARG", "abc"},
+		{"OTEL_TRACES_SAMPLER_ARG", "1.5"},
+		{"TRUSTED_PROXIES", "10.0.0.0/8,not-a-cidr"},
+		{"TRUSTED_PROXIES", "10.0.0.1"},
+		{"JWT_JWKS_URL", "idp.example.com/jwks"},
+		{"JWT_JWKS_URL", "ftp://idp.example.com/jwks"},
+		{"OTEL_EXPORTER_OTLP_ENDPOINT", "otel-collector:4318"},
+		{"REDIS_ADDR", "redis"},
+		{"CORS_ORIGINS", "https://app.example.com/path"},
+		{"CORS_ORIGINS", "app.example.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.variable+"="+tt.value, func(t *testing.T) {
+			assertRejected(t, with(validEnv(), tt.variable, tt.value), tt.variable, ErrInvalid)
+		})
+	}
+}
+
+func TestCA_27_3_MinimumLength(t *testing.T) {
+	short := strings.Repeat("x", 31)
+	tests := []struct {
+		variable string
+		env      map[string]string
+	}{
+		{"JWT_SECRET", with(validEnv(), "JWT_SECRET", short)},
+		{"ADMIN_TOKEN", with(validEnv(), "ADMIN_TOKEN", short)},
+		{"ADMIN_READONLY_TOKEN", with(validEnv(), "ADMIN_READONLY_TOKEN", short)},
+		{"REGISTER_TOKEN", with(validEnv(), "REGISTER_TOKEN", short)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.variable, func(t *testing.T) {
+			assertRejected(t, tt.env, tt.variable, ErrTooShort)
+		})
+	}
+}
+
+func TestCA_27_3_JWTSecretCountsBytes(t *testing.T) {
+	// 11 three-byte runes: 11 characters but 33 bytes.
+	env := with(validEnv(), "JWT_SECRET", strings.Repeat("€", 11))
+	if _, err := parse(lookupFrom(env)); err != nil {
+		t.Fatalf("parse() error = %v, want nil", err)
+	}
+}
+
+func TestCA_27_3_DuplicateTokens(t *testing.T) {
+	tests := []struct {
+		variable string
+		env      map[string]string
+	}{
+		{"ADMIN_READONLY_TOKEN", with(validEnv(), "ADMIN_READONLY_TOKEN", tokenA)},
+		{"REGISTER_TOKEN", with(validEnv(), "REGISTER_TOKEN", tokenA)},
+		{"REGISTER_TOKEN", with(validEnv(), "ADMIN_READONLY_TOKEN", tokenB, "REGISTER_TOKEN", tokenB)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.variable, func(t *testing.T) {
+			assertRejected(t, tt.env, tt.variable, ErrDuplicate)
+		})
+	}
+}
+
+func TestCA_27_4_JWKSWinsOverSecret(t *testing.T) {
+	env := with(validEnv(), "JWT_JWKS_URL", "https://idp.example.com/.well-known/jwks.json")
+	cfg, err := parse(lookupFrom(env))
+	if err != nil {
+		t.Fatalf("parse() error = %v", err)
+	}
+	if cfg.JWTJWKSURL != "https://idp.example.com/.well-known/jwks.json" {
+		t.Errorf("JWTJWKSURL = %q", cfg.JWTJWKSURL)
+	}
+	if cfg.JWTSecret != nil {
+		t.Errorf("JWTSecret = %q, want nil when JWKS is set", cfg.JWTSecret)
+	}
+}
+
+func TestCA_27_4_JWKSAlone(t *testing.T) {
+	env := with(without(validEnv(), "JWT_SECRET"), "JWT_JWKS_URL", "http://idp:8080/jwks")
+	if _, err := parse(lookupFrom(env)); err != nil {
+		t.Fatalf("parse() error = %v, want nil", err)
+	}
+}
+
+func TestCA_27_5_RealVariablesWinOverDotEnv(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	content := "POSTGRES_DSN=postgres://from-file/db\nADMIN_TOKEN=" + tokenA + "\nJWT_SECRET=" + secret + "\nPORT=7000\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POSTGRES_DSN", "postgres://from-env/db")
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.PostgresDSN != "postgres://from-env/db" {
+		t.Errorf("PostgresDSN = %q, want the real variable", cfg.PostgresDSN)
+	}
+	if cfg.Port != 7000 {
+		t.Errorf("Port = %d, want 7000 from .env", cfg.Port)
+	}
+}
+
+func TestCA_27_5_MissingDotEnvIsFine(t *testing.T) {
+	for k, v := range validEnv() {
+		t.Setenv(k, v)
+	}
+	if _, err := Load(filepath.Join(t.TempDir(), "absent.env")); err != nil {
+		t.Fatalf("Load() error = %v, want nil", err)
+	}
+}
+
+func TestCA_27_6_Defaults(t *testing.T) {
+	cfg, err := parse(lookupFrom(validEnv()))
+	if err != nil {
+		t.Fatalf("parse() error = %v", err)
+	}
+	checks := []struct {
+		name      string
+		got, want any
+	}{
+		{"Port", cfg.Port, 8080},
+		{"RedisAddr", cfg.RedisAddr, "localhost:6379"},
+		{"RedisPass", cfg.RedisPass, ""},
+		{"MaxBodyBytes", cfg.MaxBodyBytes, int64(10485760)},
+		{"RequestDeadline", cfg.RequestDeadline, 15 * time.Second},
+		{"TraceSampleRatio", cfg.TraceSampleRatio, 0.1},
+		{"OTLPEndpoint", cfg.OTLPEndpoint, ""},
+		{"RegisterToken", cfg.RegisterToken, ""},
+		{"AdminReadonlyToken", cfg.AdminReadonlyToken, ""},
+		{"JWTIssuer", cfg.JWTIssuer, ""},
+		{"JWTAudience", cfg.JWTAudience, ""},
+		{"len(CORSOrigins)", len(cfg.CORSOrigins), 0},
+		{"len(CORSAllowHeaders)", len(cfg.CORSAllowHeaders), 0},
+		{"len(TrustedProxies)", len(cfg.TrustedProxies), 0},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("%s = %v, want %v", c.name, c.got, c.want)
+		}
+	}
+}
+
+func TestParseLists(t *testing.T) {
+	env := with(validEnv(),
+		"CORS_ORIGINS", " https://a.example.com , http://localhost:3000,",
+		"CORS_ALLOW_HEADERS", "X-Tenant-Id, X-Other",
+		"TRUSTED_PROXIES", "10.0.0.0/8, fd00::/8",
+	)
+	cfg, err := parse(lookupFrom(env))
+	if err != nil {
+		t.Fatalf("parse() error = %v", err)
+	}
+	if got := strings.Join(cfg.CORSOrigins, "|"); got != "https://a.example.com|http://localhost:3000" {
+		t.Errorf("CORSOrigins = %q", got)
+	}
+	if got := strings.Join(cfg.CORSAllowHeaders, "|"); got != "X-Tenant-Id|X-Other" {
+		t.Errorf("CORSAllowHeaders = %q", got)
+	}
+	want := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fd00::/8")}
+	if len(cfg.TrustedProxies) != 2 || cfg.TrustedProxies[0] != want[0] || cfg.TrustedProxies[1] != want[1] {
+		t.Errorf("TrustedProxies = %v, want %v", cfg.TrustedProxies, want)
+	}
+}
+
+func TestCORSWildcard(t *testing.T) {
+	cfg, err := parse(lookupFrom(with(validEnv(), "CORS_ORIGINS", "*")))
+	if err != nil {
+		t.Fatalf("parse() error = %v", err)
+	}
+	if len(cfg.CORSOrigins) != 1 || cfg.CORSOrigins[0] != "*" {
+		t.Errorf("CORSOrigins = %v, want [*]", cfg.CORSOrigins)
+	}
+}
+
+func TestCA_27_7_EnvExampleListsEveryVariable(t *testing.T) {
+	example, err := godotenv.Read("../../.env.example")
+	if err != nil {
+		t.Fatalf("read .env.example: %v", err)
+	}
+
+	read := map[string]bool{}
+	_, _ = parse(func(k string) (string, bool) {
+		read[k] = true
+		return "", false
+	})
+	for k := range read {
+		if _, ok := example[k]; !ok {
+			t.Errorf(".env.example is missing %s", k)
+		}
+	}
+
+	for _, k := range []string{"ADMIN_TOKEN", "ADMIN_READONLY_TOKEN", "REGISTER_TOKEN", "JWT_SECRET", "REDIS_PASS"} {
+		if example[k] != "" {
+			t.Errorf(".env.example %s = %q, want empty (no real secrets)", k, example[k])
+		}
+	}
+}
