@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 12 / 74 tareas
+**Progreso:** 13 / 74 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -79,12 +79,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Depende de: T-02
   - Nota: `load` devuelve el `*fs.PathError` de godotenv (abrir o leer) envuelto con `config: %w`; el resto sigue como "malformed". El caso `0o000` se salta si corre como root.
 
-- [ ] **T-67** — depguard: una regla general para `platform` · S
+- [x] **T-67** — depguard: una regla general para `platform` · S
   - Qué: reemplazar la lista de 13 paquetes de la regla `platform` por `deny` de `github.com/deivi/api-gateway/internal` con `allow` de `$gostd` y `github.com/deivi/api-gateway/internal/platform`, para que un paquete nuevo quede cubierto. Hallazgo 3 de `/ponytail-review` de la Fase 0.
   - Cubre: — (reglas de dependencia de `docs/03-arquitectura.md` §3)
   - Archivos: `.golangci.yml`
   - Hecho cuando: `golangci-lint run ./...` en verde; un import de prueba `platform/db → config` falla con depguard y el import prohibido de T-01 (`gateway → platform/db`) sigue fallando (ambos se quitan); un import `platform/x → platform/y` no falla.
   - Depende de: T-01
+  - Nota: `list-mode: lax` con `deny` de `internal` y `allow` de `$gostd` + `internal/platform`; verificado con 3 imports de prueba (ya quitados). Sin atajos `ponytail:`.
 
 - [ ] **T-68** — Config: secretos redactados en logs · S
   - Qué: `Config.LogValue()` (slog) y `String()` que omitan `AdminToken`, `AdminReadonlyToken`, `RegisterToken`, `JWTSecret`, `RedisPass` y la contraseña de `PostgresDSN` (H-03 de `05-verificacion.md`).
