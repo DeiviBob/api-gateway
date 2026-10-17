@@ -90,7 +90,7 @@ func (s *server) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return false
 }
 
-// reloadTimeout bounds the table rebuild that follows a write.
+// reloadTimeout bounds the table rebuild that follows a write, and the audit update if that fails.
 const reloadTimeout = 5 * time.Second
 
 // written answers the outcome of a catalog write and reports whether the caller may send its success
@@ -119,7 +119,10 @@ func (s *server) written(w http.ResponseWriter, r *http.Request, op, auditID str
 	if err := s.Tables.Reload(ctx); err != nil {
 		reqID := httpx.RequestID(r.Context())
 		s.Log.Error(op+": table rebuild failed", "request_id", reqID, "error", err)
-		if err := s.Registry.MarkAuditError(ctx, auditID); err != nil {
+		// Its own deadline: the reload may have failed by using up ctx (B-18).
+		markCtx, cancelMark := context.WithTimeout(context.WithoutCancel(r.Context()), reloadTimeout)
+		defer cancelMark()
+		if err := s.Registry.MarkAuditError(markCtx, auditID); err != nil {
 			s.Log.Error(op+": audit result not updated", "request_id", reqID, "audit_id", auditID, "error", err)
 		}
 		httpx.Error(w, r, http.StatusInternalServerError, "table rebuild failed")

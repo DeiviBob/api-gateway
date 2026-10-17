@@ -53,7 +53,10 @@ func (f *fakeRegistry) DeleteRoute(_ context.Context, _, actor, _ string) (strin
 	return "audit-d1", f.err
 }
 
-func (f *fakeRegistry) MarkAuditError(_ context.Context, auditID string) error {
+func (f *fakeRegistry) MarkAuditError(ctx context.Context, auditID string) error {
+	if err := ctx.Err(); err != nil { // like a real transaction on an expired context
+		return err
+	}
 	f.marked = auditID
 	return nil
 }
@@ -62,12 +65,17 @@ type fakeTables struct {
 	cur     *routing.Table
 	reloads int
 	err     error
+	block   bool // Reload waits until its context ends, like a database that does not answer
 }
 
 func (f *fakeTables) Current() *routing.Table { return f.cur }
 
 func (f *fakeTables) Reload(ctx context.Context) error {
 	f.reloads++
+	if f.block {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if f.err != nil {
 		return f.err
 	}
@@ -305,6 +313,20 @@ func TestRegisterErrors(t *testing.T) {
 	if e.reg.marked != "audit-1" {
 		t.Errorf("audit row not marked as error: %q", e.reg.marked)
 	}
+}
+
+// B-18: a rebuild that runs out of its 5 s must still mark the audit row as error (CA-23.1).
+func TestCA_23_1_ReloadTimeoutStillMarksAuditError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, allTokens, true)
+		e.tables.block = true
+		if w := call(e.h, "POST", "/gateway/register", "Bearer "+adminTok, validBody); w.Code != 500 || w.Body.String() != "table rebuild failed\n" {
+			t.Errorf("reload timeout: %d %q", w.Code, w.Body.String())
+		}
+		if e.reg.marked != "audit-1" {
+			t.Errorf("audit row not marked as error: %q", e.reg.marked)
+		}
+	})
 }
 
 func TestCA_18_RouteWriteErrors(t *testing.T) {
