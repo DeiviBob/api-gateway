@@ -4,6 +4,9 @@ package catalog_test
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -17,7 +20,10 @@ func ptr[T any](v T) *T { return &v }
 
 func register(t *testing.T, pool *pgxpool.Pool, in catalog.RegisterInput) catalog.RegisterResult {
 	t.Helper()
-	res, err := catalog.Register(context.Background(), pool, in, "register", "req-1")
+	if in.AutoDiscover == nil { // these tests have no upstream serving an OpenAPI
+		in.AutoDiscover = ptr(false)
+	}
+	res, err := catalog.NewRegistry(pool, 1<<20).Register(context.Background(), in, "register", "req-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,5 +160,82 @@ func TestCA_16_8_And_23_1_VersionNotifyAndAuditInSameTx(t *testing.T) {
 	}
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("audit = %+v", got)
+	}
+}
+
+const spec = `{"info":{"version":"9.9"},"paths":{"/":{"get":{}},"/orders":{"get":{},"post":{}}}}`
+
+func openapiServer(t *testing.T, body string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestCA_17_1_RegisterCreatesRoutesWithDefaults(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	url := openapiServer(t, spec)
+	res, err := catalog.NewRegistry(pool, 1<<20).Register(ctx,
+		catalog.RegisterInput{Name: "orders", UpstreamURL: url, PublicPrefix: ptr("/api/v1/orders"), InitialWeight: ptr(40)}, "register", "r")
+	if err != nil || res.Routes != 3 {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	rows, err := pool.Query(ctx, `SELECT path_pattern, allowed_methods[1], source, strip_prefix, weight, upstream_urls[1] = $1, auth_type, retry_count
+		FROM routes ORDER BY path_pattern, allowed_methods`, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var pattern, method, source, auth string
+		var strip, sameURL bool
+		var weight, retry int
+		if err := rows.Scan(&pattern, &method, &source, &strip, &weight, &sameURL, &auth, &retry); err != nil {
+			t.Fatal(err)
+		}
+		if source != "openapi" || !strip || weight != 40 || !sameURL || auth != "jwt" || retry != 2 {
+			t.Errorf("%s %s: %s %v %d %v %s %d", method, pattern, source, strip, weight, sameURL, auth, retry)
+		}
+		got = append(got, method+" "+pattern)
+	}
+	want := []string{"GET /api/v1/orders", "GET /api/v1/orders/orders", "POST /api/v1/orders/orders"}
+	if len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Errorf("routes = %v", got)
+	}
+}
+
+func TestCA_16_7_BodyVersionWinsOverSpec(t *testing.T) {
+	pool := dbtest.Start(t)
+	url := openapiServer(t, spec)
+	r := catalog.NewRegistry(pool, 1<<20)
+	for name, body := range map[string]*string{"from-spec": nil, "from-body": ptr("1.0")} {
+		if _, err := r.Register(context.Background(), catalog.RegisterInput{Name: name, UpstreamURL: url, Version: body}, "register", "r"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range map[string]string{"from-spec": "9.9", "from-body": "1.0"} {
+		var v string
+		if err := pool.QueryRow(context.Background(), `SELECT version FROM services WHERE name = $1`, name).Scan(&v); err != nil || v != want {
+			t.Errorf("%s: version = %q, %v", name, v, err)
+		}
+	}
+}
+
+func TestCA_17_5_FailedDiscoveryChangesNothing(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	url := openapiServer(t, "{not json")
+	_, err := catalog.NewRegistry(pool, 1<<20).Register(ctx, catalog.RegisterInput{Name: "bad", UpstreamURL: url}, "register", "r")
+	if !errors.Is(err, catalog.ErrDiscovery) {
+		t.Fatalf("err = %v", err)
+	}
+	var services, audits int
+	var version int64
+	err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM services), (SELECT count(*) FROM audit_log), (SELECT version FROM config_state)`).
+		Scan(&services, &audits, &version)
+	if err != nil || services != 0 || audits != 0 || version != 0 {
+		t.Errorf("services=%d audits=%d version=%d, %v", services, audits, version, err)
 	}
 }

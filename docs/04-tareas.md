@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 22 / 77 tareas
+**Progreso:** 23 / 77 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -155,12 +155,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-06
   - Nota: `catalog.Register(ctx, db.Beginner, RegisterInput, actor, requestID)` → `RegisterResult{Routes, Version}`; `ErrInvalid` (400) con el texto exacto de CA-16.2. Una sola tx: `SELECT … FOR UPDATE` (para `before`), upsert `ON CONFLICT (name)` con `COALESCE` (solo se actualiza lo enviado; los defaults aplican al insertar), `config_state.version + 1`, `pg_notify('gateway_config')` y `audit.Write`. `auto_discover` se acepta pero no hace nada hasta T-10; `validate_requests`/`tls_profile` quedan para HU-34+ (no están en el esquema). Nuevo `platform/db/dbtest.Start` (Postgres de testcontainers ya migrado). Supuestos: `upstream_url` solo `http`/`https` con host; un `public_prefix` `/` queda como `''`. Sin `catalog/route.go`: los modelos de ruta llegan con T-10/T-11. Sin atajos `ponytail:`.
 
-- [ ] **T-10** — Descubrimiento OpenAPI básico · M
+- [x] **T-10** — Descubrimiento OpenAPI básico · M
   - Qué: descarga `<upstream_url>/openapi.json` (timeout 10 s, tope `MAX_BODY_BYTES`), una ruta por operación con defaults (`source = openapi`, `strip_prefix = true`, método en mayúsculas), ignora claves no-método, versión body vs `info.version`, errores 502 `registration failed: <motivo>` sin cambios.
   - Cubre: HU-17 (CA-17.1, CA-17.4, CA-17.5), HU-16 (CA-16.7)
   - Archivos: `internal/catalog/{discovery.go,openapi.go}`, tests con `httptest`
   - Hecho cuando: tests de armado de `path_pattern` (con y sin prefijo, path `/`), claves ignoradas, cada tipo de fallo de descarga sin cambios en la base.
   - Depende de: T-09
+  - Nota: `catalog.discover` (GET `<upstream>/openapi.json`, cliente con timeout 10 s, tope `MaxBodyBytes`, una ruta por operación, ignora claves no-método) y `ErrDiscovery` (`registration failed: <motivo>`, sin la URL del upstream). `Register` pasó a método de `catalog.Registry` (`NewRegistry(db, maxBody)`): descarga antes de abrir la tx y, si falla, no cambia nada; versión del body gana sobre `info.version`. Supuesto: `auto_discover` ausente = `true` (los tests de T-09 ahora mandan `false`). Atajo (`shortcut:` en `insertDiscovered`): solo inserta rutas nuevas con `ON CONFLICT DO NOTHING`; actualizar, borrar, `pinned_fields`, manuales y cambio de prefijo son de T-21. Extensiones `x-gateway-*` son de T-20.
 
 - [ ] **T-11** — Recarga atómica de la tabla · M
   - Qué: `routing.Reloader`: lee servicios activos y rutas de `catalog` + versión, construye y reemplaza con `atomic.Pointer` bajo mutex, descarta versiones ≤ a la cargada; `Current()`.
