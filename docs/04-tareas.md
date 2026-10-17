@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 10 / 71 tareas
+**Progreso:** 10 / 74 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -84,6 +84,20 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Hecho cuando: `golangci-lint run ./...` en verde; un import de prueba `platform/db → config` falla con depguard y el import prohibido de T-01 (`gateway → platform/db`) sigue fallando (ambos se quitan); un import `platform/x → platform/y` no falla.
   - Depende de: T-01
 
+- [ ] **T-68** — Config: secretos redactados en logs · S
+  - Qué: `Config.LogValue()` (slog) y `String()` que omitan `AdminToken`, `AdminReadonlyToken`, `RegisterToken`, `JWTSecret`, `RedisPass` y la contraseña de `PostgresDSN` (H-03 de `05-verificacion.md`).
+  - Cubre: — (RNF-07)
+  - Archivos: `internal/config/config.go`, `config_test.go`
+  - Hecho cuando: test: `fmt.Sprintf("%+v", cfg)` y un `slog` JSON de `cfg` no contienen ningún secreto ni la contraseña del DSN.
+  - Depende de: T-02
+
+- [ ] **T-69** — CI e imagen: dependencias fijadas y chequeos de imagen firmes · S
+  - Qué: actions por SHA con comentario de versión y Dependabot (`github-actions`, `docker`); `persist-credentials: false`, `branches: [main]`, `concurrency` (H-04, H-13); `golang:1.27.2@sha256:…`; `make build` mide un tamaño definido (sin comprimir, `docker save | wc -c`) y lo anota en arquitectura §13 (H-05); el chequeo de certificados cuenta `BEGIN CERTIFICATE` > 100 (H-08); `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*` en los ignores (H-24).
+  - Cubre: — (RNF-05, RNF-07, CA-33.1 parte de imagen)
+  - Archivos: `.github/workflows/ci.yml`, `.github/dependabot.yml`, `Dockerfile`, `Makefile`, `.gitignore`, `.dockerignore`, `docs/03-arquitectura.md`
+  - Hecho cuando: `actionlint` válido; `make build` en verde; un `ca-certificates.crt` vacío hace fallar `make build`; `git check-ignore x.pfx` lo ignora.
+  - Depende de: T-03, T-04
+
 ## Fase 1 · Esqueleto funcionando
 
 Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-registra desde su OpenAPI y una request por `:8080` llega a `echo` y responde 200.
@@ -148,7 +162,7 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Qué: `app`: orden de arranque D-16 (config → admin → base → migraciones → tabla → público), salida ≠ 0 con log ERROR. `compose.yaml` (Postgres, Redis, gateway, `echo`). `examples/echo` con `openapi.json`, `/health` y auto-registro con `REGISTER_TOKEN`. README inicial con `host.docker.internal`. Test e2e de punta a punta.
   - Cubre: HU-26 (CA-26.1), HU-25 (CA-25.1, puerto público cerrado), HU-33 (CA-33.1 llamada HTTPS, CA-33.2, CA-33.3)
   - Archivos: `internal/app/app.go`, `cmd/gateway/main.go`, `compose.yaml`, `examples/echo/*`, `test/e2e/smoke_test.go`, `README.md`
-  - Hecho cuando: `go test -tags e2e ./test/e2e/...` levanta el compose, `echo` queda registrado y la request responde 200; integración: base caída → código ≠ 0.
+  - Hecho cuando: `go test -tags e2e ./test/e2e/...` levanta el compose, `echo` queda registrado y la request responde 200; integración: base caída → código ≠ 0; config inválida (p. ej. sin `ADMIN_TOKEN`) → código ≠ 0 y el error nombra la variable (cierra el ⚠️ de CA-27.1/2/3/8/9); `TestRun` se reemplaza.
   - Depende de: T-12, T-13
 
 ## Fase 2 · Enrutamiento y administración de rutas
@@ -545,6 +559,13 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Hecho cuando: caso nuevo en `TestCA_27_5_*`: real `PORT=""` + `.env` `PORT=7000` → 7000; real `JWT_SECRET=""` + `.env` con secreto → arranca; real vacía sin `.env` → default.
   - Depende de: T-02
 
+- [ ] **B-05** — Tests de config que no prueban lo que dicen · S · causa: `assertRejected` busca el centinela y el nombre en errores distintos del `errors.Join`; faltan casos de caracteres vs bytes, de `.env.example` completo y de bordes · test: `internal/config/config_test.go`
+  - Qué: helper que exija un único error con `errors.Is` y prefijo `VAR:`, casos de JWKS de CA-27.2 sobre `jwksEnv()` (H-01); token de 16 `€` → `ErrTooShort` (H-06); CA-27.7 registra con `validEnv()` y `jwksEnv()` y comprueba ejemplo → `parse` (H-07); errores sin valores, bordes válidos, `Masked()`, opcionales vacías, `JWT_SECRET` inválido ignorado con JWKS (H-16) y renombre con id de CA (H-18).
+  - Cubre: CA-27.2, CA-27.3, CA-27.4, CA-27.6, CA-27.7, RNF-11 · `docs/05-verificacion.md`
+  - Archivos: `internal/config/config_test.go`
+  - Hecho cuando: cambiar `len([]rune(v))` por `len(v)` hace fallar un test; un `httpsURL` que informe con otro nombre hace fallar `TestCA_27_2_*`; sin cambios en `config.go`.
+  - Depende de: T-02
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |
@@ -639,3 +660,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.1 | 2026-10-17 | C-02: se agrega T-64 (Fase 0) y se ajustan T-27 y T-28; referencia a spec v1.2 y arquitectura v1.2. |
 | 1.1 | 2026-10-17 | Detalle: se agrega T-65 (simplificación de URLs en config, de `/ponytail-review`) y la nota de T-28 sobre enmascarar usuario y contraseña de `JWT_JWKS_URL` en logs (RNF-07). |
 | 1.1 | 2026-10-17 | Detalle: `/ponytail-review` de la Fase 0: se agregan B-04 (variable vacía), T-66 (error de lectura de `.env`) y T-67 (regla general de depguard). |
+| 1.1 | 2026-10-17 | Detalle: segunda `/verificar` de la Fase 0: se agregan T-68, T-69 y B-05 (H-01, H-03 a H-08, H-13, H-16, H-18, H-24) y T-14 pide config inválida → código ≠ 0. |

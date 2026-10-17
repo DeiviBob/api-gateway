@@ -391,7 +391,7 @@ Origen: Configuración (fuente §10) · Prioridad: Debe
 - **CA-27.2** — Dado un valor con formato inválido (número, CIDR, URL), entonces no arranca y nombra la variable.
 - **CA-27.3** — Dado `JWT_SECRET` de menos de 32 bytes, o `ADMIN_TOKEN`, `ADMIN_READONLY_TOKEN` o `REGISTER_TOKEN` de menos de 32 caracteres, o dos tokens iguales, entonces no arranca y nombra la variable (S-10).
 - **CA-27.4** — Dado `JWT_JWKS_URL` y `JWT_SECRET` juntos, entonces se usa JWKS.
-- **CA-27.5** — Dado `.env` y variables reales, entonces las reales ganan.
+- **CA-27.5** — Dado `.env` y variables reales, entonces las reales ganan. Una variable real vacía cuenta como no definida: rige el valor de `.env` y, si no está, el default (para apagar un valor de `.env` se borra su línea).
 - **CA-27.6** — Dado las opcionales sin valor, entonces rigen los defaults de fuente §10 más: `REGISTER_TOKEN` (sin valor = rol inexistente) y `CORS_ALLOW_HEADERS` (vacío = solo los headers fijos de CA-06.3).
 - **CA-27.7** — Dado `.env.example`, entonces lista todas las variables sin valores reales.
 - **CA-27.8** — Dado `JWT_JWKS_URL` con un esquema distinto de `https` (incluido `http://`), entonces no arranca y nombra la variable.
@@ -711,3 +711,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 1.0 | 2026-10-17 | Corrección de detalle desde `/arquitectura`: CA-25.6 (versión global, D-06, resuelve la contradicción con CA-29.6) y S-08 (avisos por PostgreSQL, D-05). |
 | 1.1 | 2026-10-17 | C-01: tope de 1 MB en el body para reintentos. Cambian CA-13.1, CA-13.3, CA-13.4 y RN-10; se agregan CA-13.9, CA-13.10 y S-31. |
 | 1.2 | 2026-10-17 | C-02: JWKS solo por https y con `JWT_ISSUER`/`JWT_AUDIENCE` obligatorios. Se agregan CA-27.8 y CA-27.9; cambian CA-08.5, CA-08.6 y RNF-07. |
+| 1.2 | 2026-10-17 | Corrección de detalle desde `/verificar` (H-22): CA-27.5 aclara que una variable real vacía cuenta como no definida (ya implementado en B-04). |
