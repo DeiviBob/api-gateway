@@ -563,7 +563,8 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Hecho cuando: caso nuevo en `TestCA_27_5_*`: real `PORT=""` + `.env` `PORT=7000` → 7000; real `JWT_SECRET=""` + `.env` con secreto → arranca; real vacía sin `.env` → default.
   - Depende de: T-02
 
-- [ ] **B-05** — Tests de config que no prueban lo que dicen · S · causa: `assertRejected` busca el centinela y el nombre en errores distintos del `errors.Join`; faltan casos de caracteres vs bytes, de `.env.example` completo y de bordes · test: `internal/config/config_test.go`
+- [x] **B-05** — Tests de config que no prueban lo que dicen · S · causa: `assertRejected` busca el centinela y el nombre en errores distintos del `errors.Join`; faltan casos de caracteres vs bytes, de `.env.example` completo y de bordes · test: `internal/config/config_test.go`
+  - Nota: `assertRejected` ahora exige que el join tenga un solo error, con `errors.Is` y prefijo `VAR:`; `rejectedFor` cubre CA-27.9 con dos faltantes. El caso "falta JWT" pasa a nombrar `JWT_SECRET or JWT_JWKS_URL` (el prefijo real del mensaje). Mutaciones comprobadas: `len(v)` hace fallar `TestCA_27_3_TokensCountCharacters`; `webURL` con otro nombre hace fallar `TestCA_27_2_InvalidFormat` y `TestCA_27_8_*`. Un `//nolint:gosec` (G101) en valores falsos de `TestCA_27_2_ErrorsDoNotEchoValues`.
   - Qué: helper que exija un único error con `errors.Is` y prefijo `VAR:`, casos de JWKS de CA-27.2 sobre `jwksEnv()` (H-01); token de 16 `€` → `ErrTooShort` (H-06); CA-27.7 registra con `validEnv()` y `jwksEnv()` y comprueba ejemplo → `parse` (H-07); errores sin valores, bordes válidos, `Masked()`, opcionales vacías, `JWT_SECRET` inválido ignorado con JWKS (H-16) y renombre con id de CA (H-18).
   - Cubre: CA-27.2, CA-27.3, CA-27.4, CA-27.6, CA-27.7, RNF-11 · `docs/05-verificacion.md`
   - Archivos: `internal/config/config_test.go`
