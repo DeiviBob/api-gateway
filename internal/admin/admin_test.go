@@ -1,0 +1,294 @@
+package admin
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/synctest"
+
+	"github.com/deivi/api-gateway/internal/catalog"
+	"github.com/deivi/api-gateway/internal/routing"
+)
+
+type fakeRegistry struct {
+	in    catalog.RegisterInput
+	actor string
+	res   catalog.RegisterResult
+	err   error
+	calls int
+}
+
+func (f *fakeRegistry) Register(_ context.Context, in catalog.RegisterInput, actor, _ string) (catalog.RegisterResult, error) {
+	f.in, f.actor = in, actor
+	f.calls++
+	return f.res, f.err
+}
+
+type fakeTables struct {
+	cur     *routing.Table
+	reloads int
+	err     error
+}
+
+func (f *fakeTables) Current() *routing.Table { return f.cur }
+
+func (f *fakeTables) Reload(context.Context) error {
+	f.reloads++
+	if f.err != nil {
+		return f.err
+	}
+	f.cur = routing.NewTable(int64(f.reloads+1), nil)
+	return nil
+}
+
+type fakeDB struct{ block bool }
+
+func (f fakeDB) Ping(ctx context.Context) error {
+	if f.block {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+const (
+	adminTok    = "admin-token-0123456789abcdef"
+	readonlyTok = "readonly-token-0123456789abcd"
+	registerTok = "register-token-0123456789abcd"
+)
+
+type env struct {
+	h      http.Handler
+	reg    *fakeRegistry
+	tables *fakeTables
+}
+
+func newEnv(t *testing.T, tokens Tokens, loaded bool) env {
+	t.Helper()
+	tables := &fakeTables{}
+	if loaded {
+		tables.cur = routing.NewTable(1, nil)
+	}
+	reg := &fakeRegistry{res: catalog.RegisterResult{Routes: 3}}
+	h := NewHandler(Deps{
+		Tokens: tokens, Registry: reg, Tables: tables, DB: fakeDB{}, MaxBodyBytes: 64,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	return env{h, reg, tables}
+}
+
+var allTokens = Tokens{Admin: adminTok, Readonly: readonlyTok, Register: registerTok}
+
+func call(h http.Handler, method, path, auth, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequestWithContext(context.Background(), method, path, strings.NewReader(body))
+	if auth != "" {
+		r.Header.Set("Authorization", auth)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+const validBody = `{"name":"echo","upstream_url":"http://echo:1"}`
+
+func TestCA_24_1_MissingMalformedOrUnknownToken(t *testing.T) {
+	e := newEnv(t, allTokens, true)
+	cases := map[string]string{
+		"":                         "unauthorized: missing Authorization header\n",
+		"Basic abc":                "unauthorized: expected 'Bearer <token>'\n",
+		"Bearer":                   "unauthorized: expected 'Bearer <token>'\n",
+		"Bearer ":                  "unauthorized: expected 'Bearer <token>'\n",
+		"Bearer nope":              "unauthorized: invalid token\n",
+		"Bearer " + adminTok + "x": "unauthorized: invalid token\n",
+	}
+	for auth, want := range cases {
+		w := call(e.h, "POST", "/gateway/register", auth, validBody)
+		if w.Code != http.StatusUnauthorized || w.Body.String() != want {
+			t.Errorf("%q: %d %q", auth, w.Code, w.Body.String())
+		}
+	}
+	if e.reg.calls != 0 {
+		t.Error("register called without a valid token")
+	}
+}
+
+// TestCA_24_2_To_24_4_RoleMatrix checks every role against reads, writes and register.
+func TestCA_24_2_To_24_4_RoleMatrix(t *testing.T) {
+	type req struct{ method, path string }
+	register := req{"POST", "/gateway/register"}
+	read := req{"GET", "/gateway/routes"}
+	write := req{"DELETE", "/gateway/routes/x"}
+	metrics := req{"GET", "/metrics"}
+	cases := []struct {
+		token string
+		r     req
+		code  int // 0 = passes the role check (whatever the endpoint answers next)
+		body  string
+	}{
+		{adminTok, register, http.StatusCreated, ""},
+		{adminTok, read, 0, ""},
+		{adminTok, write, 0, ""},
+		{readonlyTok, read, 0, ""},
+		{readonlyTok, metrics, 0, ""},
+		{readonlyTok, write, 403, "forbidden: read-only token\n"},
+		{readonlyTok, register, 403, "forbidden: read-only token\n"},
+		{registerTok, register, http.StatusCreated, ""},
+		{registerTok, read, 403, "forbidden: register-only token\n"},
+		{registerTok, metrics, 403, "forbidden: register-only token\n"},
+		{registerTok, write, 403, "forbidden: register-only token\n"},
+	}
+	for _, c := range cases {
+		e := newEnv(t, allTokens, true)
+		w := call(e.h, c.r.method, c.r.path, "Bearer "+c.token, validBody)
+		switch {
+		case c.code == 0 && (w.Code == 401 || w.Code == 403):
+			t.Errorf("%s %s %s: rejected with %d %q", c.token[:5], c.r.method, c.r.path, w.Code, w.Body.String())
+		case c.code != 0 && (w.Code != c.code || (c.body != "" && w.Body.String() != c.body)):
+			t.Errorf("%s %s %s: %d %q, want %d %q", c.token[:5], c.r.method, c.r.path, w.Code, w.Body.String(), c.code, c.body)
+		}
+	}
+}
+
+func TestCA_24_5_UnsetRolesDoNotExist(t *testing.T) {
+	e := newEnv(t, Tokens{Admin: adminTok}, true)
+	for _, auth := range []string{"Bearer " + readonlyTok, "Bearer " + registerTok} {
+		if w := call(e.h, "GET", "/gateway/routes", auth, ""); w.Code != http.StatusUnauthorized {
+			t.Errorf("%q: %d", auth, w.Code)
+		}
+	}
+}
+
+func TestCA_24_6_TokenComparison(t *testing.T) {
+	tok := allTokens
+	for in, want := range map[string]role{
+		adminTok: roleAdmin, readonlyTok: roleReadonly, registerTok: roleRegister,
+		"": "", adminTok[:10]: "", strings.ToUpper(adminTok): "",
+	} {
+		if got, _ := tok.roleOf(in); got != want {
+			t.Errorf("roleOf(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got, ok := (Tokens{Admin: adminTok}).roleOf(""); ok || got != "" {
+		t.Error("an empty token matched an unset role")
+	}
+}
+
+func TestCA_24_7_BodyTooLarge(t *testing.T) {
+	e := newEnv(t, allTokens, true)
+	big := `{"name":"echo","upstream_url":"http://echo:1","version":"` + strings.Repeat("x", 100) + `"}`
+	w := call(e.h, "POST", "/gateway/register", "Bearer "+adminTok, big)
+	if w.Code != http.StatusRequestEntityTooLarge || w.Body.String() != "request body too large\n" {
+		t.Errorf("%d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestCA_32_1_HealthzWithoutTokenOrTable(t *testing.T) {
+	e := newEnv(t, allTokens, false)
+	w := call(e.h, "GET", "/healthz", "", "")
+	if w.Code != http.StatusOK || w.Body.Len() != 0 {
+		t.Errorf("%d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestCA_32_2_And_32_3_Readyz(t *testing.T) {
+	e := newEnv(t, allTokens, false)
+	if w := call(e.h, "GET", "/readyz", "", ""); w.Code != 503 || w.Body.String() != "routes not loaded\n" {
+		t.Errorf("no table: %d %q", w.Code, w.Body.String())
+	}
+	e = newEnv(t, allTokens, true)
+	if w := call(e.h, "GET", "/readyz", "", ""); w.Code != 200 {
+		t.Errorf("ready: %d %q", w.Code, w.Body.String())
+	}
+	synctest.Test(t, func(t *testing.T) {
+		h := NewHandler(Deps{
+			Tokens: allTokens, Registry: &fakeRegistry{}, Tables: &fakeTables{cur: routing.NewTable(1, nil)},
+			DB: fakeDB{block: true}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if w := call(h, "GET", "/readyz", "", ""); w.Code != 503 || w.Body.String() != "database unavailable\n" {
+			t.Errorf("slow db: %d %q", w.Code, w.Body.String())
+		}
+	})
+}
+
+func TestCA_25_1_OnlyProbesAndMetricsBeforeTable(t *testing.T) {
+	e := newEnv(t, allTokens, false)
+	w := call(e.h, "POST", "/gateway/register", "Bearer "+adminTok, validBody)
+	if w.Code != http.StatusServiceUnavailable || e.reg.calls != 0 {
+		t.Errorf("register before table: %d %q (calls %d)", w.Code, w.Body.String(), e.reg.calls)
+	}
+	if w := call(e.h, "GET", "/metrics", "Bearer "+adminTok, ""); w.Code == http.StatusServiceUnavailable {
+		t.Error("/metrics blocked before table")
+	}
+}
+
+func TestCA_16_1_And_16_8_RegisterReloadsBeforeResponding(t *testing.T) {
+	e := newEnv(t, allTokens, true)
+	w := call(e.h, "POST", "/gateway/register", "Bearer "+registerTok, validBody)
+	if w.Code != http.StatusCreated || w.Body.String() != `{"status":"registered","routes":3}`+"\n" {
+		t.Fatalf("%d %q", w.Code, w.Body.String())
+	}
+	if e.tables.reloads != 1 || e.reg.actor != "register" || e.reg.in.Name != "echo" {
+		t.Errorf("reloads=%d actor=%q in=%+v", e.tables.reloads, e.reg.actor, e.reg.in)
+	}
+	if w.Header().Get("X-Request-ID") == "" {
+		t.Error("no request id")
+	}
+}
+
+func TestRegisterErrors(t *testing.T) {
+	cases := []struct {
+		name, body string
+		err        error
+		code       int
+		msg        string
+	}{
+		{"bad json", `{"name":`, nil, 400, "invalid request body\n"},
+		{"trailing data", validBody + `{}`, nil, 400, "invalid request body\n"},
+		{"validation", validBody, validationErr("name and upstream_url are required"), 400, "name and upstream_url are required\n"},
+		{"discovery", validBody, discoveryErr("openapi.json returned status 404"), 502, "registration failed: openapi.json returned status 404\n"},
+		{"db", validBody, errors.New("connection refused to 10.0.0.1"), 500, "internal error\n"},
+	}
+	for _, c := range cases {
+		e := newEnv(t, allTokens, true)
+		e.reg.err = c.err
+		w := call(e.h, "POST", "/gateway/register", "Bearer "+adminTok, c.body)
+		if w.Code != c.code || w.Body.String() != c.msg {
+			t.Errorf("%s: %d %q", c.name, w.Code, w.Body.String())
+		}
+		if e.tables.reloads != 0 {
+			t.Errorf("%s: reloaded after a failed register", c.name)
+		}
+	}
+	e := newEnv(t, allTokens, true)
+	e.tables.err = errors.New("db down")
+	if w := call(e.h, "POST", "/gateway/register", "Bearer "+adminTok, validBody); w.Code != 500 || w.Body.String() != "table rebuild failed\n" {
+		t.Errorf("reload failure: %d %q", w.Code, w.Body.String())
+	}
+}
+
+// validationErr and discoveryErr build errors that match catalog's sentinels the way the catalog does.
+type sentinelErr struct {
+	msg      string
+	sentinel error
+}
+
+func (e sentinelErr) Error() string        { return e.msg }
+func (e sentinelErr) Is(target error) bool { return target == e.sentinel }
+
+func validationErr(msg string) error { return sentinelErr{msg, catalog.ErrInvalid} }
+func discoveryErr(reason string) error {
+	return sentinelErr{"registration failed: " + reason, catalog.ErrDiscovery}
+}
+
+func TestCA_24_7_TooLargeAfterAValidValue(t *testing.T) {
+	e := newEnv(t, allTokens, true)
+	w := call(e.h, "POST", "/gateway/register", "Bearer "+adminTok, validBody+strings.Repeat(" ", 100))
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("%d %q", w.Code, w.Body.String())
+	}
+}

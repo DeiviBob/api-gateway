@@ -22,7 +22,10 @@ func DecodeJSON(r io.Reader, v any) error {
 		return fmt.Errorf("httpx: decode json: %w", err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("httpx: decode json: unexpected data after the value")
+		if err == nil {
+			err = errors.New("unexpected data after the value")
+		}
+		return fmt.Errorf("httpx: decode json: %w", err) // keeps *http.MaxBytesError visible to callers
 	}
 	return nil
 }

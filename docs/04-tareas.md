@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 25 / 77 tareas
+**Progreso:** 26 / 77 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -179,12 +179,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-07, T-11
   - Nota: `gateway.NewHandler(Tables, trusted, log)` = Logging → RouteMatch → Proxy. `statusWriter` guarda el status y expone `Flush`/`Hijack` como métodos y por `Unwrap`; la línea de log es mínima (`request_id`, `method`, `path` sin query, `status`, `latency_ms`), la completa es de T-45. RouteMatch: 400 `invalid path`, 404 `route not found` (también sin tabla). Proxy: `Rewrite` con path normalizado, strip de `public_prefix` solo en límite de segmento, XFF = cadena previa + IP de la conexión, `X-Forwarded-Proto` entrante solo desde `TRUSTED_PROXIES`; `ModifyResponse` borra `Access-Control-*`; `ErrorHandler` → 502 `upstream unavailable`. `catalog.Route` suma `ServiceName`, `PublicPrefix`, `UpstreamURL`, `StripPrefix`. `depguard` del camino caliente excluye `_test` (probado: un import real en código de `gateway` sigue fallando; los imports en blanco `_` no los marca, ya pasaba antes). Sin atajos `ponytail:`.
 
-- [ ] **T-13** — Servidor de administración y roles · M
+- [x] **T-13** — Servidor de administración y roles · M
   - Qué: `admin`: servidor 9090 con `ServeMux`, middleware de roles (`subtle.ConstantTimeCompare` contra todos los tokens), `MaxBytesReader`, `/healthz`, `/readyz` (tabla + base < 1 s), `POST /gateway/register` que recarga antes de responder. Hasta tener tabla solo atiende `/healthz`, `/readyz` y `/metrics` (D-16).
   - Cubre: HU-24 (CA-24.1 a CA-24.7), HU-32 (CA-32.1, CA-32.2, CA-32.3 sin `shutting down`), HU-16 (CA-16.8), HU-25 (CA-25.1, `/readyz`)
   - Archivos: `internal/admin/{server.go,roles.go,register.go,health.go}`, tests
   - Hecho cuando: tests de matriz rol × endpoint, roles no configurados inexistentes, 413, `/readyz` 503 sin tabla y con base lenta.
   - Depende de: T-07, T-10, T-11
+  - Nota: `admin.NewHandler(Deps{Tokens, Registry, Tables, DB, MaxBodyBytes, Log})`. Roles: SHA-256 del token comparado con `subtle.ConstantTimeCompare` contra los 3 tokens sin salir antes (no filtra rol ni largo); token vacío nunca matchea; esquema `Bearer` sin distinguir mayúsculas. Orden: probes sin token → roles (401/403) → sin tabla 503 `routes not loaded` salvo `/metrics` (supuesto: D-16 no fija el código) → mux. `/readyz` con ping de 1 s (probado con `synctest`). `register`: 400 (`ErrInvalid`), 502 (`ErrDiscovery`), 500 `internal error` (causa solo al log), 413 vía `MaxBytesReader`; recarga antes del 201. Arreglo en `httpx.DecodeJSON`: ahora envuelve el error tras el valor (antes un body válido + relleno que pasaba el tope daba 400 en vez de 413). Atajo (`shortcut:` en `register.go`): si falla la recarga responde 500 `table rebuild failed` pero la auditoría con `result=error` es de T-16. La auditoría de rechazos (401/403) es de T-44.
 
 - [ ] **T-14** — Arranque, compose y servicio de ejemplo · M
   - Qué: `app`: orden de arranque D-16 (config → admin → base → migraciones → tabla → público), salida ≠ 0 con log ERROR. `compose.yaml` (Postgres, Redis, gateway, `echo`). `examples/echo` con `openapi.json`, `/health` y auto-registro con `REGISTER_TOKEN`. README inicial con `host.docker.internal`. Test e2e de punta a punta.
