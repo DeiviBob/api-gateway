@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 10 / 74 tareas
+**Progreso:** 11 / 74 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -63,12 +63,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Depende de: T-02
   - Nota: `reader.httpsURL` exige esquema `https` y host (url.Parse baja el esquema a minúsculas, así que `HTTP://` también se rechaza); con JWKS se exigen `JWT_ISSUER` y `JWT_AUDIENCE` con `ErrMissing` y se nombra cada una. Tests con `jwksEnv()`. El endpoint OTLP sigue con `httpURL` (fuera de C-02).
 
-- [ ] **T-65** — Simplificación: una sola validación de URL en config · S
+- [x] **T-65** — Simplificación: una sola validación de URL en config · S
   - Qué: unir `httpURL` y `httpsURL` (y el `isHTTPURL` que usa `origins`) en `webURL(name, schemes...)`, con `slices.Contains(schemes, u.Scheme) && u.Hostname() != ""` y el mensaje armado con los esquemas; borrar `httpsURL`. Sin cambio de comportamiento (hallazgo 1 de `/ponytail-review` de T-64).
   - Cubre: — (CA-27.2, CA-27.8 siguen igual)
   - Archivos: `internal/config/config.go`
   - Hecho cuando: los tests de `internal/config` pasan sin cambios; queda una sola función que valida el esquema y el host.
   - Depende de: T-64
+  - Nota: `parseWebURL(s, schemes...)` es la única validación de esquema + host; la usan `reader.webURL` (JWKS con `"https"`, OTLP con `"http", "https"`) y `origins` (que ya no parsea dos veces). El mensaje pasa de `http(s)` a `http or https`. Tests sin cambios.
 
 - [ ] **T-66** — Config: error de sistema al no poder leer `.env` · S
   - Qué: si `.env` existe pero no se puede leer (sin permisos, es un directorio), devolver el `*fs.PathError` tal cual (ruta + error del sistema, sin contenido) en vez de "malformed file". El resto de los errores de godotenv sigue genérico (B-01). Hallazgo 2 de `/ponytail-review` de la Fase 0.

@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -107,7 +108,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		AdminToken:         r.token("ADMIN_TOKEN", true),
 		AdminReadonlyToken: r.token("ADMIN_READONLY_TOKEN", false),
 		RegisterToken:      r.token("REGISTER_TOKEN", false),
-		JWTJWKSURL:         r.httpsURL("JWT_JWKS_URL"),
+		JWTJWKSURL:         r.webURL("JWT_JWKS_URL", "https"),
 		JWTIssuer:          r.get("JWT_ISSUER"),
 		JWTAudience:        r.get("JWT_AUDIENCE"),
 		Port:               r.port("PORT"),
@@ -118,7 +119,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		MaxBodyBytes:       r.positiveInt("MAX_BODY_BYTES", defaultMaxBody, math.MaxInt64),
 		RequestDeadline:    time.Duration(r.positiveInt("REQUEST_DEADLINE_MS", defaultDeadline.Milliseconds(), maxDeadline.Milliseconds())) * time.Millisecond,
 		TrustedProxies:     r.prefixes("TRUSTED_PROXIES"),
-		OTLPEndpoint:       r.httpURL("OTEL_EXPORTER_OTLP_ENDPOINT"),
+		OTLPEndpoint:       r.webURL("OTEL_EXPORTER_OTLP_ENDPOINT", "http", "https"),
 		TraceSampleRatio:   r.ratio("OTEL_TRACES_SAMPLER_ARG", defaultSampling),
 	}
 
@@ -259,19 +260,11 @@ func (r *reader) hostPort(name, def string) string {
 	return v
 }
 
-func (r *reader) httpURL(name string) string {
+// webURL with only "https" keeps keys fetched over the network away from tampering (CA-27.8).
+func (r *reader) webURL(name string, schemes ...string) string {
 	v := r.get(name)
-	if v != "" && !isHTTPURL(v) {
-		r.fail(name, ErrInvalid, "must be an absolute http(s) URL")
-	}
-	return v
-}
-
-// httpsURL keeps keys fetched over the network away from tampering (CA-27.8).
-func (r *reader) httpsURL(name string) string {
-	v := r.get(name)
-	if u, err := url.Parse(v); v != "" && (err != nil || u.Scheme != "https" || u.Hostname() == "") {
-		r.fail(name, ErrInvalid, "must be an absolute https URL")
+	if _, ok := parseWebURL(v, schemes...); v != "" && !ok {
+		r.fail(name, ErrInvalid, "must be an absolute "+strings.Join(schemes, " or ")+" URL")
 	}
 	return v
 }
@@ -282,8 +275,8 @@ func (r *reader) origins(name string) []string {
 		if o == "*" {
 			continue
 		}
-		u, err := url.Parse(o)
-		if err != nil || !isHTTPURL(o) || u.Path != "" || u.RawQuery != "" {
+		u, ok := parseWebURL(o, "http", "https")
+		if !ok || u.Path != "" || u.RawQuery != "" {
 			r.fail(name, ErrInvalid, "each origin must be * or scheme://host[:port]")
 			break
 		}
@@ -308,9 +301,9 @@ func (r *reader) prefixes(name string) []netip.Prefix {
 	return out
 }
 
-func isHTTPURL(s string) bool {
+func parseWebURL(s string, schemes ...string) (*url.URL, bool) {
 	u, err := url.Parse(s)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
+	return u, err == nil && slices.Contains(schemes, u.Scheme) && u.Hostname() != ""
 }
 
 // list splits a comma-separated value, trimming blanks and dropping empties.
