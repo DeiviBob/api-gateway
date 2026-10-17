@@ -2,6 +2,11 @@
 .github
 .claude
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
 docs
 prototipos
 graphify-out

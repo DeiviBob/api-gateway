@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.0 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.1 · 03-arquitectura.md v1.1
 
-**Progreso:** 5 / 66 tareas
+**Progreso:** 8 / 66 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -499,7 +499,8 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Hecho cuando: `PORT=7001 go test ./internal/config/` pasa; quitar la rama `-healthcheck` hace fallar un test; quitar el `COPY` de certificados hace fallar `make build`.
   - Depende de: T-02, T-03
 
-- [ ] **B-03** — Ignorar variantes de `.env` y claves · S
+- [x] **B-03** — Ignorar variantes de `.env` y claves · S
+  - Nota: patrones agregados en ambos archivos; `git check-ignore` los ignora, `.env.example` sigue versionado y es el único `.env*` que llega al contexto de Docker.
   - Qué: `.env.*`, `!.env.example`, `*.pem`, `*.key`, `*.p12` en `.gitignore` y `.dockerignore` (H-11).
   - Cubre: RNF-07 · `docs/05-verificacion.md`
   - Archivos: `.gitignore`, `.dockerignore`
