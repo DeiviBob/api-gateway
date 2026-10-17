@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.0 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.1 · 03-arquitectura.md v1.1
 
-**Progreso:** 5 / 63 tareas
+**Progreso:** 5 / 66 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -484,6 +484,27 @@ Sin interfaz gráfica: accesibilidad y estados vacíos de UI no aplican (RNF-13)
 ## Correcciones
 Bugs `B-xx` registrados por `/arreglar`.
 
+- [ ] **B-01** — Config: no filtrar secretos y cerrar la validación de CA-27.2 · S
+  - Qué: error genérico ante un `.env` mal formado (H-01); cota de `REQUEST_DEADLINE_MS` (H-02); `NaN` en el sampler (H-03); host y puerto de `REDIS_ADDR` (H-04); aviso o lectura sin expansión de `$` (H-08); `JWT_SECRET` en el chequeo de distintos (H-10); rechazar `TRUSTED_PROXIES` /0 (H-13); tokens con espacios o caracteres de control, `PORT == 9090`, `u.Hostname()` (H-14).
+  - Cubre: CA-27.2, CA-27.3, S-10 · `docs/05-verificacion.md`
+  - Archivos: `internal/config/config.go`, `config_test.go`, `.env.example`
+  - Hecho cuando: un test por cada hallazgo; test de que un `.env` roto con secreto no lo incluye en el error.
+  - Depende de: T-02
+
+- [ ] **B-02** — Tests de `Load`, del flag `-healthcheck` y de la imagen · S
+  - Qué: `Load` con lookup inyectable para aislar los tests del entorno (H-05); URL inyectable en `run` y tests del flag con servidor sano y caído (H-06); chequeo de certificados CA, `USER 65532` y `-healthcheck` ≠ 0 en `make build`/CI (H-07).
+  - Cubre: CA-27.5, CA-33.1 (parte de la imagen) · `docs/05-verificacion.md`
+  - Archivos: `internal/config/config.go`, `config_test.go`, `cmd/gateway/main.go`, `main_test.go`, `Makefile`
+  - Hecho cuando: `PORT=7001 go test ./internal/config/` pasa; quitar la rama `-healthcheck` hace fallar un test; quitar el `COPY` de certificados hace fallar `make build`.
+  - Depende de: T-02, T-03
+
+- [ ] **B-03** — Ignorar variantes de `.env` y claves · S
+  - Qué: `.env.*`, `!.env.example`, `*.pem`, `*.key`, `*.p12` en `.gitignore` y `.dockerignore` (H-11).
+  - Cubre: RNF-07 · `docs/05-verificacion.md`
+  - Archivos: `.gitignore`, `.dockerignore`
+  - Hecho cuando: `git check-ignore .env.local key.pem` los ignora y `.env.example` sigue versionado.
+  - Depende de: T-01
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |
@@ -572,3 +593,5 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | Versión | Fecha | Cambio |
 |---|---|---|
 | 0.1 | 2026-10-17 | Borrador inicial: 8 fases, 63 tareas; incluye C-01 (CA-13.9, CA-13.10 en T-39). |
+| 1.0 | 2026-10-17 | Aprobado por el usuario. |
+| 1.0 | 2026-10-17 | `/verificar` Fase 0: se agregan B-01, B-02 y B-03 (hallazgos de `05-verificacion.md`). |
