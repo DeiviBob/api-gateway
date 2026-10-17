@@ -1,3 +1,6 @@
+# Flags go in SHELL, not .SHELLFLAGS: macOS ships GNU make 3.81, which ignores it.
+SHELL := /bin/bash -eo pipefail
+
 IMAGE ?= api-gateway
 MAX_IMAGE_BYTES := 20000000
 
@@ -18,12 +21,11 @@ e2e:
 # Builds the image and fails if it weighs 20 MB or more (RNF-05), lacks the
 # CA certificates, runs as root or ships a binary that cannot start (CA-33.1).
 # Size is the uncompressed `docker save` tar, so it does not depend on the
-# daemon's image store (.Size is compressed under containerd, not under overlay2).
+# daemon's image store (.Size is compressed under containerd, not under overlay2). pipefail makes a failing `docker save` fail the build.
 build:
 	docker build -t $(IMAGE) .
 	@size=$$(docker save $(IMAGE) | wc -c | tr -d ' '); \
 	echo "image $(IMAGE): $$size bytes (limit $(MAX_IMAGE_BYTES))"; \
-	test $$size -gt 0 || { echo "docker save produced no output"; exit 1; }; \
 	test $$size -lt $(MAX_IMAGE_BYTES) || { echo "image too large"; exit 1; }
 	@user=$$(docker image inspect -f '{{.Config.User}}' $(IMAGE)); \
 	test "$$user" = "65532:65532" || { echo "image user is '$$user', want 65532:65532"; exit 1; }

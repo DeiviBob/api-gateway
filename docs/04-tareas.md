@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 17 / 77 tareas
+**Progreso:** 18 / 77 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -111,12 +111,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Depende de: T-69
   - Nota: `make build` exige `size > 0` antes de comparar con el límite; probado con un `docker` falso cuyo `save` falla (sale con "docker save produced no output") y revertido. Sin atajos `ponytail:`.
 
-- [ ] **T-71** — CI e imagen: Dependabot para Go y chequeos de imagen sin huecos · S
+- [x] **T-71** — CI e imagen: Dependabot para Go y chequeos de imagen sin huecos · S
   - Qué: `package-ecosystem: gomod` en Dependabot y `schedule: cron` semanal para `govulncheck` (H-07); `EXPOSE 8080` solo, sin el puerto de administración (H-08); `SHELL := /bin/bash` y `.SHELLFLAGS := -eo pipefail -c` en el Makefile, con lo que sobra la línea `-gt 0` de T-70 (H-10); `.dockerignore` con patrones `**/` y `.envrc`, `.netrc`, `secrets/`, `docker-compose.override.yml` (H-11). Hallazgos de `05-verificacion.md` (cuarta verificación).
   - Cubre: — (RNF-05, RNF-07)
   - Archivos: `.github/dependabot.yml`, `.github/workflows/ci.yml`, `Dockerfile`, `Makefile`, `.dockerignore`
   - Hecho cuando: `actionlint` válido; `make build` en verde; un `docker save` que falla a mitad hace fallar `make build` (se prueba y se revierte); `docker image inspect` muestra solo `8080/tcp`; `deploy/.env` no entra al contexto de build.
   - Depende de: T-70
+  - Nota: Dependabot `gomod`; `schedule` cron lunes 06:00 en `ci.yml` (corre todos los jobs, incluido `govulncheck`); `EXPOSE 8080`; `.dockerignore` con `**/` + `.envrc`, `.netrc`, `secrets/`, `docker-compose.override.yml` (verificado: `deploy/.env` no entra al contexto). Makefile: `SHELL := /bin/bash -eo pipefail` en vez de `.SHELLFLAGS`, porque el make 3.81 de macOS lo ignora (probado con un `docker save` falso que falla: `make build` sale con error); se quitó la línea `-gt 0`. Sin atajos `ponytail:`.
 
 ## Fase 1 · Esqueleto funcionando
 

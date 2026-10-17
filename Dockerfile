@@ -10,5 +10,5 @@ FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/gateway /gateway
 USER 65532:65532
-EXPOSE 8080 9090
+EXPOSE 8080
 ENTRYPOINT ["/gateway"]
