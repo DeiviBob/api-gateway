@@ -91,7 +91,8 @@ func load(envFile string, lookupEnv func(string) (string, bool)) (Config, error)
 		return Config{}, fmt.Errorf("read %s: %w: malformed file (details hidden to avoid leaking values)", envFile, ErrInvalid)
 	}
 	return parse(func(k string) (string, bool) {
-		if v, ok := lookupEnv(k); ok {
+		// Empty counts as unset, as everywhere else in parse (B-04).
+		if v, ok := lookupEnv(k); ok && v != "" {
 			return v, true
 		}
 		v, ok := fileEnv[k]

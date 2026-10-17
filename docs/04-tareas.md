@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 9 / 71 tareas
+**Progreso:** 10 / 71 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -537,7 +537,8 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Hecho cuando: `git check-ignore .env.local key.pem` los ignora y `.env.example` sigue versionado.
   - Depende de: T-01
 
-- [ ] **B-04** — Variable de entorno vacía tapa el valor de `.env` · S
+- [x] **B-04** — Variable de entorno vacía tapa el valor de `.env` · S · causa: `load` usaba el `ok` de `os.LookupEnv`, que es `true` para una variable vacía, así que no miraba `.env`; después `parse` tomaba el vacío como "sin valor" y aplicaba el default · test: `internal/config/config_test.go` (`TestCA_27_5_EmptyRealVariableFallsBackToDotEnv`)
+  - Nota: consecuencia buscada: una variable real vacía ya no sirve para "apagar" un valor de `.env` (por ejemplo, `REGISTER_TOKEN=`); para eso se borra la línea del `.env`.
   - Qué: en `load`, una variable real con valor vacío cuenta como no definida: se sigue buscando en `.env` y, si tampoco está, rige el default. Hoy `os.LookupEnv` la da por definida y después `r.get` la trata como vacía (`export PORT=` + `PORT=7000` en `.env` → 8080). Hallazgo 1 de `/ponytail-review` de la Fase 0.
   - Cubre: CA-27.5, CA-27.6
   - Archivos: `internal/config/config.go`, `config_test.go`

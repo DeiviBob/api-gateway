@@ -305,6 +305,25 @@ func TestCA_27_5_RealVariablesWinOverDotEnv(t *testing.T) {
 	}
 }
 
+// B-04: an empty real variable counts as unset, so .env (or the default) still applies.
+func TestCA_27_5_EmptyRealVariableFallsBackToDotEnv(t *testing.T) {
+	path := writeEnvFile(t, "PORT=7000\nJWT_SECRET="+secret+"\n")
+	realEnv := with(without(validEnv(), "JWT_SECRET"), "PORT", "", "JWT_SECRET", "")
+
+	cfg, err := load(path, lookupFrom(realEnv))
+	if err != nil {
+		t.Fatalf("Load() error = %v, want the .env secret to be used", err)
+	}
+	if cfg.Port != 7000 {
+		t.Errorf("Port = %d, want 7000 from .env", cfg.Port)
+	}
+
+	cfg, err = load(filepath.Join(t.TempDir(), "absent.env"), lookupFrom(with(validEnv(), "PORT", "")))
+	if err != nil || cfg.Port != defaultPort {
+		t.Errorf("without .env: Port = %d, err = %v; want %d, nil", cfg.Port, err, defaultPort)
+	}
+}
+
 func TestCA_27_5_MissingDotEnvIsFine(t *testing.T) {
 	if _, err := load(filepath.Join(t.TempDir(), "absent.env"), lookupFrom(validEnv())); err != nil {
 		t.Fatalf("Load() error = %v, want nil", err)
