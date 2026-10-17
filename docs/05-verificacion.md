@@ -92,4 +92,4 @@ Cuarta verificación de la Fase 0, después de T-70, B-06 y B-07. Las anteriores
 ## 6. Conclusión
 **APTO** para la Fase 0: no hay ❌ en los CA ni hallazgos Críticos o Altos. T-70, B-06 y B-07 cumplen su "Hecho cuando", y los 6 ⚠️ solo se cierran cuando T-14 conecte `config.Load` al arranque.
 
-Antes de T-14 conviene cerrar los Medios de redacción (H-01, H-02, H-03, H-06): T-14 es la primera tarea que puede loguear `Config`. Los huecos de test (H-04, H-05) y Dependabot (H-07) se pueden sumar a la misma corrección. Ninguno de los Medios tiene tarea todavía.
+Antes de T-14 conviene cerrar los Medios de redacción (H-01, H-02, H-03, H-06): T-14 es la primera tarea que puede loguear `Config`. El usuario sumó B-08 (H-01, H-03, H-06), B-09 (H-02, H-04, H-05) y T-71 (H-07, H-08, H-10, H-11). Los demás Bajos quedan para sus tareas naturales (T-14, T-24, T-46) o como riesgo conocido.

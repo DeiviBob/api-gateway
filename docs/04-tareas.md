@@ -111,6 +111,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Depende de: T-69
   - Nota: `make build` exige `size > 0` antes de comparar con el límite; probado con un `docker` falso cuyo `save` falla (sale con "docker save produced no output") y revertido. Sin atajos `ponytail:`.
 
+- [ ] **T-71** — CI e imagen: Dependabot para Go y chequeos de imagen sin huecos · S
+  - Qué: `package-ecosystem: gomod` en Dependabot y `schedule: cron` semanal para `govulncheck` (H-07); `EXPOSE 8080` solo, sin el puerto de administración (H-08); `SHELL := /bin/bash` y `.SHELLFLAGS := -eo pipefail -c` en el Makefile, con lo que sobra la línea `-gt 0` de T-70 (H-10); `.dockerignore` con patrones `**/` y `.envrc`, `.netrc`, `secrets/`, `docker-compose.override.yml` (H-11). Hallazgos de `05-verificacion.md` (cuarta verificación).
+  - Cubre: — (RNF-05, RNF-07)
+  - Archivos: `.github/dependabot.yml`, `.github/workflows/ci.yml`, `Dockerfile`, `Makefile`, `.dockerignore`
+  - Hecho cuando: `actionlint` válido; `make build` en verde; un `docker save` que falla a mitad hace fallar `make build` (se prueba y se revierte); `docker image inspect` muestra solo `8080/tcp`; `deploy/.env` no entra al contexto de build.
+  - Depende de: T-70
+
 ## Fase 1 · Esqueleto funcionando
 
 Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-registra desde su OpenAPI y una request por `:8080` llega a `echo` y responde 200.
@@ -595,6 +602,20 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Hecho cuando: `String()` de `postgres://h/db?sslpassword=x` no contiene `x`; sin la línea nueva, el test falla.
   - Depende de: T-68
 
+- [ ] **B-08** — Config: la redacción tiene fugas según el verbo, el DSN y las URLs · S · causa: `String()` solo lo usa fmt con `v s x X q`; `redacted()` confía en `url.Parse` para cualquier DSN y no toca `JWT_JWKS_URL` ni el endpoint OTLP · test: `internal/config/config_test.go` (`TestConfig_DoesNotLeakSecrets`)
+  - Qué: `Format(f fmt.State, verb rune)` sobre `redacted()` en lugar de `GoString`, y `MarshalJSON` (H-01); el DSN redactado muestra solo esquema, host y base, todo lo demás `[REDACTED]`, y `parse` rechaza un DSN con forma de URL que no sea `postgres://` o `postgresql://` con host (H-03); `parseWebURL` rechaza userinfo y `redacted()` oculta la query de `JWT_JWKS_URL` y del endpoint OTLP (H-06, nota de T-28). H-01, H-03 y H-06 de `05-verificacion.md` (cuarta verificación).
+  - Cubre: RNF-07, CA-27.2
+  - Archivos: `internal/config/config.go`, `config_test.go`, `.env.example` (si cambia algún ejemplo)
+  - Hecho cuando: el test de fugas recorre `%d`, `%t`, `%#v` y `json.Marshal`, y los DSN `gateway:pw@postgres:5432/gateway`, `postgres:/u:pw@h/db`, `postgres://u:12/pw@h/db`, `?sslinline=true&sslkey=pw`; ninguno filtra; `parse` rechaza las URLs con userinfo y los dos primeros DSN.
+  - Depende de: B-07
+
+- [ ] **B-09** — Tests de config que dejan pasar mutaciones · S · causa: el test de fugas busca `JWT_SECRET` como texto (el `[]byte` sale como números o base64) y ningún test compara los valores no-default con su campo · test: `internal/config/config_test.go`
+  - Qué: afirmar `string(cfg.redacted().JWTSecret) == "[REDACTED]"` (H-02); `TestCA_27_6_NonDefaultValuesReachConfig` compara el `Config` completo con todas las variables seteadas, con JWKS, issuer y audience en un subcaso (H-04); DSN `key=value` en el test de fugas, ratio `-0.1`/`-Inf`, OTLP `http://otel-collector:4318` aceptado, `REDIS_ADDR=:65536` y `TestCA_27_5_LoadReadsProcessEnv` con `t.Setenv` (H-05, parte de H-14). H-02, H-04 y H-05 de `05-verificacion.md` (cuarta verificación).
+  - Cubre: CA-27.2, CA-27.5, CA-27.6, CA-27.9, RNF-07, RNF-11
+  - Archivos: `internal/config/config_test.go`
+  - Hecho cuando: cada una de estas mutaciones hace fallar un test: borrar la redacción de `JWTSecret`, `JWTIssuer: r.get("JWT_AUDIENCE")`, la rama `key=value` sin ocultar, quitar `f >= 0` del ratio, OTLP solo `https` y `Load` sin `os.LookupEnv`; sin cambios en `config.go`.
+  - Depende de: B-08
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |
@@ -691,3 +712,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.1 | 2026-10-17 | Detalle: `/ponytail-review` de la Fase 0: se agregan B-04 (variable vacía), T-66 (error de lectura de `.env`) y T-67 (regla general de depguard). |
 | 1.1 | 2026-10-17 | Detalle: segunda `/verificar` de la Fase 0: se agregan T-68, T-69 y B-05 (H-01, H-03 a H-08, H-13, H-16, H-18, H-24) y T-14 pide config inválida → código ≠ 0. |
 | 1.1 | 2026-10-17 | Detalle: tercera `/verificar` de la Fase 0 (APTO): se agregan B-06, B-07 y T-70 (hallazgos 1 a 3 de `/ponytail-review`; H-01, H-03 y H-08). |
+| 1.1 | 2026-10-17 | Detalle: cuarta `/verificar` de la Fase 0 (APTO): se agregan B-08 (redacción: H-01, H-03, H-06), B-09 (tests: H-02, H-04, H-05) y T-71 (CI e imagen: H-07, H-08, H-10, H-11). |
