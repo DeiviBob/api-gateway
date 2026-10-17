@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 13 / 74 tareas
+**Progreso:** 14 / 74 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -87,12 +87,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Depende de: T-01
   - Nota: `list-mode: lax` con `deny` de `internal` y `allow` de `$gostd` + `internal/platform`; verificado con 3 imports de prueba (ya quitados). Sin atajos `ponytail:`.
 
-- [ ] **T-68** — Config: secretos redactados en logs · S
+- [x] **T-68** — Config: secretos redactados en logs · S
   - Qué: `Config.LogValue()` (slog) y `String()` que omitan `AdminToken`, `AdminReadonlyToken`, `RegisterToken`, `JWTSecret`, `RedisPass` y la contraseña de `PostgresDSN` (H-03 de `05-verificacion.md`).
   - Cubre: — (RNF-07)
   - Archivos: `internal/config/config.go`, `config_test.go`
   - Hecho cuando: test: `fmt.Sprintf("%+v", cfg)` y un `slog` JSON de `cfg` no contienen ningún secreto ni la contraseña del DSN.
   - Depende de: T-02
+  - Nota: `Config.String()` y `LogValue()` formatean una copia `redacted()` (tipo `plain` sin métodos, para no recursar); secretos vacíos quedan vacíos, el resto `[REDACTED]`. DSN: `url.Redacted()` sin `?password=`; si no es URL, se oculta entero. `JWTSecret` sale en JSON como base64 de `[REDACTED]`. Sin atajos `ponytail:`.
 
 - [ ] **T-69** — CI e imagen: dependencias fijadas y chequeos de imagen firmes · S
   - Qué: actions por SHA con comentario de versión y Dependabot (`github-actions`, `docker`); `persist-credentials: false`, `branches: [main]`, `concurrency` (H-04, H-13); `golang:1.27.2@sha256:…`; `make build` mide un tamaño definido (sin comprimir, `docker save | wc -c`) y lo anota en arquitectura §13 (H-05); el chequeo de certificados cuenta `BEGIN CERTIFICATE` > 100 (H-08); `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*` en los ignores (H-24).

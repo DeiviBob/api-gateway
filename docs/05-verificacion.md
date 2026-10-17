@@ -31,7 +31,7 @@ Segunda verificación de la Fase 0, tras B-01 a B-04 y T-64. La primera (NO APTO
 | CA-27.9 | `TestCA_27_9_*` + sonda | ⚠️ | Validador ✅, pero acepta `JWT_ISSUER=" "` (H-09). Arranque en T-14 |
 | CA-33.1 | `make build` | ⚠️ | Tamaño, usuario, certificados y binario estático ✅. La llamada HTTPS a un upstream queda para T-14 (H-08) |
 | RNF-05 | `make build`, job `image` | ✅ | El tamaño medido depende del store de Docker (H-05) |
-| RNF-07 (config) | Revisión + `TestLoad_MalformedDotEnvDoesNotLeakSecrets` | ✅ | Ningún error repite valores; `Config` sin redacción (H-03) |
+| RNF-07 (config) | Revisión + `TestLoad_MalformedDotEnvDoesNotLeakSecrets` | ✅ | Ningún error repite valores; `Config` redactada (T-68) |
 | RNF-09 | `go test -race` | ✅ | Solo en local; el CI no corrió |
 | RNF-11 | Nombres `TestCA_27_*` | ✅ | 5 tests de config y los 4 de `main` sin id de CA (H-18) |
 

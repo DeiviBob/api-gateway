@@ -1,8 +1,11 @@
 package config
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -438,6 +441,41 @@ func TestCA_27_7_EnvExampleListsEveryVariable(t *testing.T) {
 	for _, k := range []string{"ADMIN_TOKEN", "ADMIN_READONLY_TOKEN", "REGISTER_TOKEN", "JWT_SECRET", "REDIS_PASS"} {
 		if example[k] != "" {
 			t.Errorf(".env.example %s = %q, want empty (no real secrets)", k, example[k])
+		}
+	}
+}
+
+// RNF-07: neither formatting nor logging a Config leaks secrets (T-68, H-03).
+func TestConfig_DoesNotLeakSecrets(t *testing.T) {
+	const (
+		redisPass = "redis-pass-xyz"
+		dbPass    = "db-pass-xyz"
+	)
+	env := with(validEnv(),
+		"POSTGRES_DSN", "postgres://user:"+dbPass+"@localhost:5432/db?password="+dbPass,
+		"ADMIN_READONLY_TOKEN", tokenB,
+		"REGISTER_TOKEN", tokenC,
+		"REDIS_PASS", redisPass)
+	cfg, err := parse(lookupFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("cfg", "config", cfg)
+	outs := map[string]string{
+		"%+v":  fmt.Sprintf("%+v", cfg),
+		"%v":   fmt.Sprintf("%v", cfg),
+		"%s":   cfg.String(),
+		"slog": buf.String(),
+	}
+	for name, out := range outs {
+		for _, leak := range []string{tokenA, tokenB, tokenC, secret, redisPass, dbPass} {
+			if strings.Contains(out, leak) {
+				t.Errorf("%s leaks %q: %s", name, leak, out)
+			}
+		}
+		if !strings.Contains(out, "localhost:5432") {
+			t.Errorf("%s lost the non-secret part of the DSN: %s", name, out)
 		}
 	}
 }

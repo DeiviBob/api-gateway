@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"math"
 	"net"
 	"net/netip"
@@ -77,6 +78,43 @@ type Config struct {
 	OTLPEndpoint     string // empty = tracing disabled
 	TraceSampleRatio float64
 }
+
+// plain has Config's fields but not its methods, so formatting it cannot recurse into String.
+type plain Config
+
+// redacted returns a copy that is safe to print: secrets replaced, DSN password hidden.
+func (c Config) redacted() plain {
+	const hidden = "[REDACTED]"
+	mask := func(s string) string {
+		if s == "" {
+			return ""
+		}
+		return hidden
+	}
+	c.AdminToken = mask(c.AdminToken)
+	c.AdminReadonlyToken = mask(c.AdminReadonlyToken)
+	c.RegisterToken = mask(c.RegisterToken)
+	c.RedisPass = mask(c.RedisPass)
+	if len(c.JWTSecret) > 0 {
+		c.JWTSecret = []byte(hidden)
+	}
+	u, err := url.Parse(c.PostgresDSN)
+	if err != nil || u.Scheme == "" {
+		c.PostgresDSN = hidden // key=value DSNs and unparsable ones: hide it all
+		return plain(c)
+	}
+	q := u.Query()
+	q.Del("password")
+	u.RawQuery = q.Encode()
+	c.PostgresDSN = u.Redacted()
+	return plain(c)
+}
+
+// String implements fmt.Stringer so %v, %+v and %s never print secrets (RNF-07).
+func (c Config) String() string { return fmt.Sprintf("%+v", c.redacted()) }
+
+// LogValue implements slog.LogValuer so logging a Config never prints secrets (RNF-07).
+func (c Config) LogValue() slog.Value { return slog.AnyValue(c.redacted()) }
 
 // Load reads envFile (if it exists) and the process environment, where real
 // variables win (CA-27.5), and validates the result.
