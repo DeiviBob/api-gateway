@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 9 / 67 tareas
+**Progreso:** 9 / 68 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -62,6 +62,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Hecho cuando: tests por CA (`http://`, otro esquema, sin issuer, sin audience, sin ambos); `TestCA_27_4_*` pasan con `https://` y los dos claims.
   - Depende de: T-02
   - Nota: `reader.httpsURL` exige esquema `https` y host (url.Parse baja el esquema a minúsculas, así que `HTTP://` también se rechaza); con JWKS se exigen `JWT_ISSUER` y `JWT_AUDIENCE` con `ErrMissing` y se nombra cada una. Tests con `jwksEnv()`. El endpoint OTLP sigue con `httpURL` (fuera de C-02).
+
+- [ ] **T-65** — Simplificación: una sola validación de URL en config · S
+  - Qué: unir `httpURL` y `httpsURL` (y el `isHTTPURL` que usa `origins`) en `webURL(name, schemes...)`, con `slices.Contains(schemes, u.Scheme) && u.Hostname() != ""` y el mensaje armado con los esquemas; borrar `httpsURL`. Sin cambio de comportamiento (hallazgo 1 de `/ponytail-review` de T-64).
+  - Cubre: — (CA-27.2, CA-27.8 siguen igual)
+  - Archivos: `internal/config/config.go`
+  - Hecho cuando: los tests de `internal/config` pasan sin cambios; queda una sola función que valida el esquema y el host.
+  - Depende de: T-64
 
 ## Fase 1 · Esqueleto funcionando
 
@@ -231,6 +238,7 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Archivos: `internal/auth/jwks.go`, `jwks_test.go`
   - Hecho cuando: tests con `httptest.NewTLSServer` y reloj inyectable para refresco, `kid` desconocido, límite por minuto, JWKS caído y token sin `iss` o sin `aud` → 401.
   - Depende de: T-27
+  - Nota: nunca escribir `JWT_JWKS_URL` en logs (ni en errores que terminen en logs) con usuario y contraseña: se enmascaran los dos. `URL.Redacted()` solo enmascara la contraseña, así que hace falta reemplazar `User` entero; el `url.Error` de `http.Client` tampoco oculta el usuario. Test: URL con `user:pass@` y JWKS caído → el log no contiene ni `user` ni `pass` (RNF-07).
 
 - [ ] **T-29** — Cliente Redis con arranque degradado · S · [P]
   - Qué: `platform/redisx`: cliente con timeout de 50 ms por operación en el camino caliente; en `app`, si Redis no responde al arrancar, log ERROR y reconexión en segundo plano.
@@ -607,3 +615,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.0 | 2026-10-17 | Aprobado por el usuario. |
 | 1.0 | 2026-10-17 | `/verificar` Fase 0: se agregan B-01, B-02 y B-03 (hallazgos de `05-verificacion.md`). |
 | 1.1 | 2026-10-17 | C-02: se agrega T-64 (Fase 0) y se ajustan T-27 y T-28; referencia a spec v1.2 y arquitectura v1.2. |
+| 1.1 | 2026-10-17 | Detalle: se agrega T-65 (simplificación de URLs en config, de `/ponytail-review`) y la nota de T-28 sobre enmascarar usuario y contraseña de `JWT_JWKS_URL` en logs (RNF-07). |
