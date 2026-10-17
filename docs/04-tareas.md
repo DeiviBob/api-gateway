@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 18 / 77 tareas
+**Progreso:** 19 / 77 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -123,12 +123,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
 
 Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-registra desde su OpenAPI y una request por `:8080` llega a `echo` y responde 200.
 
-- [ ] **T-06** — Base de datos y migraciones embebidas · M
+- [x] **T-06** — Base de datos y migraciones embebidas · M
   - Qué: `platform/db`: pgxpool, helper de transacción, goose con `embed.FS` y lock de sesión; migración `00001_init` (services, routes, api_keys, audit_log, config_state con fila id = 1, índices de §6).
   - Cubre: HU-26 (CA-26.3, CA-26.4)
   - Archivos: `internal/platform/db/{pool.go,tx.go,migrate.go}`, `migrations/00001_init.sql`, `migrate_integration_test.go`
   - Hecho cuando: test de integración sube → baja → sube con esquema idéntico (comparando `information_schema`); dos migradores concurrentes: uno aplica, el otro espera.
   - Depende de: T-02
+  - Nota: `db.Migrate`/`MigrateDown` (goose `Provider` + `SessionLocker` sobre `pgx/stdlib`, lock `db.LockID`, sondea cada 1 s hasta 2 min); `NewPool` (pgxpool + ping); `InTx` (commit/rollback). `00001_init` con las tablas del núcleo de §6. Tests de integración con testcontainers `postgres:18`: up-down-up con esquema idéntico (columnas, índices y constraints), 4 migradores concurrentes aplican 1 vez, y un migrador bloquea mientras otra sesión tiene el lock. Versiones: pgx v5.11.0, goose v3.29.0, testcontainers-go v0.44.0. Sin atajos `ponytail:`.
 
 - [ ] **T-07** — Utilidades HTTP y logger base · S · [P]
   - Qué: `platform/httpx`: `Error(w, r, status, msg)` en texto plano, request id (reusa `X-Request-ID` o genera ≥ 64 bits hex), IP del cliente con `TRUSTED_PROXIES`, helpers JSON. `obs`: `slog` JSON a stdout, nivel INFO.
