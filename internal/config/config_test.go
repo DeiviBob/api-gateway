@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -211,6 +212,30 @@ func TestLoad_MalformedDotEnvDoesNotLeakSecrets(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), path) {
 		t.Fatalf("Load() error = %q, want it to name %s", err, path)
+	}
+}
+
+// T-66: an unreadable .env reports the system error, not "malformed".
+func TestLoad_UnreadableDotEnvNamesSystemError(t *testing.T) {
+	dir := t.TempDir()
+	cases := map[string]string{"directory": dir}
+	if os.Getuid() != 0 { // root reads a 0o000 file anyway
+		locked := filepath.Join(dir, "locked.env")
+		if err := os.WriteFile(locked, []byte("JWT_SECRET=TOPSECRET"+secret+"\n"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		cases["no permission"] = locked
+	}
+	for name, path := range cases {
+		_, err := load(path, lookupFrom(validEnv()))
+		var pathErr *fs.PathError
+		if !errors.As(err, &pathErr) || !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: Load() error = %v, want a *fs.PathError naming %s", name, err, path)
+			continue
+		}
+		if strings.Contains(err.Error(), "malformed") || strings.Contains(err.Error(), "TOPSECRET") {
+			t.Errorf("%s: Load() error = %q, want the system cause without contents", name, err)
+		}
 	}
 }
 

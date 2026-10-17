@@ -87,7 +87,13 @@ func Load(envFile string) (Config, error) {
 // load takes the environment lookup so tests do not depend on the machine's.
 func load(envFile string, lookupEnv func(string) (string, bool)) (Config, error) {
 	fileEnv, err := godotenv.Read(envFile)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	var pathErr *fs.PathError
+	switch {
+	case err == nil || errors.Is(err, fs.ErrNotExist):
+	case errors.As(err, &pathErr):
+		// Open or read failure (permissions, a directory): path and cause, no contents.
+		return Config{}, fmt.Errorf("config: %w", err)
+	default:
 		// godotenv quotes the rest of the file in its error, secrets included.
 		return Config{}, fmt.Errorf("read %s: %w: malformed file (details hidden to avoid leaking values)", envFile, ErrInvalid)
 	}

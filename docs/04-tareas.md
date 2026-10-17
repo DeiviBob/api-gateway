@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 11 / 74 tareas
+**Progreso:** 12 / 74 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -71,12 +71,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Depende de: T-64
   - Nota: `parseWebURL(s, schemes...)` es la única validación de esquema + host; la usan `reader.webURL` (JWKS con `"https"`, OTLP con `"http", "https"`) y `origins` (que ya no parsea dos veces). El mensaje pasa de `http(s)` a `http or https`. Tests sin cambios.
 
-- [ ] **T-66** — Config: error de sistema al no poder leer `.env` · S
+- [x] **T-66** — Config: error de sistema al no poder leer `.env` · S
   - Qué: si `.env` existe pero no se puede leer (sin permisos, es un directorio), devolver el `*fs.PathError` tal cual (ruta + error del sistema, sin contenido) en vez de "malformed file". El resto de los errores de godotenv sigue genérico (B-01). Hallazgo 2 de `/ponytail-review` de la Fase 0.
   - Cubre: CA-27.2 (mensaje útil), CA-27.3 (sin filtrar secretos)
   - Archivos: `internal/config/config.go`, `config_test.go`
   - Hecho cuando: test con un directorio como `envFile` (y, si el sistema lo permite, un archivo `0o000`) → el error nombra la ruta y la causa del sistema y no contiene `malformed`; `TestLoad_MalformedDotEnvDoesNotLeakSecrets` sigue pasando.
   - Depende de: T-02
+  - Nota: `load` devuelve el `*fs.PathError` de godotenv (abrir o leer) envuelto con `config: %w`; el resto sigue como "malformed". El caso `0o000` se salta si corre como root.
 
 - [ ] **T-67** — depguard: una regla general para `platform` · S
   - Qué: reemplazar la lista de 13 paquetes de la regla `platform` por `deny` de `github.com/deivi/api-gateway/internal` con `allow` de `$gostd` y `github.com/deivi/api-gateway/internal/platform`, para que un paquete nuevo quede cubierto. Hallazgo 3 de `/ponytail-review` de la Fase 0.
