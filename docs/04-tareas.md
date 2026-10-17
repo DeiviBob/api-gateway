@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.0 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.1 · 03-arquitectura.md v1.1
 
-**Progreso:** 4 / 63 tareas
+**Progreso:** 5 / 63 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -47,12 +47,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Depende de: T-01, T-03
   - Nota: 3 jobs (`lint`, `test` con integración y `govulncheck@v1.9.0` vía `go run`, `image` con `make build`); actions fijadas a checkout v7.0.1, setup-go v7.0.0 (`go-version-file`), golangci-lint-action v9.3.0 con lint v2.15.0. Validado con `actionlint` 1.7.12; falta correrlo en GitHub (no hay remoto) y proteger la rama.
 
-- [ ] **T-05** — Preparación de Graphify · S
+- [x] **T-05** — Preparación de Graphify · S
   - Qué: `.graphifyignore` con `docs/` y `prototipos/`; `graphify update .`; `graphify hook install`.
   - Cubre: —
   - Archivos: `.graphifyignore`, `.gitignore`
   - Hecho cuando: `graphify query "config"` devuelve nodos de `internal/config`; el hook queda instalado.
   - Depende de: T-01 a T-04
+  - Nota: grafo de 93 nodos con graphify 0.9.84; hooks `post-commit` y `post-checkout` + merge driver de `graph.json`. Los hooks viven en `.git/hooks` (no se versionan): quien clone corre `graphify hook install`.
 
 ## Fase 1 · Esqueleto funcionando
 
