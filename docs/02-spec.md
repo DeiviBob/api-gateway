@@ -1,6 +1,6 @@
 # Especificación — API Gateway
 
-> Estado: APROBADO | Versión: 1.2 | Fecha: 2026-10-17
+> Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basada en: 01-relevamiento.md v1.0 · Fuente: `docs/fuente/especificacion-api-gateway.md` (cita como "fuente §n")
 
 ## 1. Resumen
@@ -78,7 +78,7 @@ Origen: Enrutamiento (fuente §6.1) · Prioridad: Debe
 - **CA-01.5** — Dado `path_pattern` `/api/v1/users/{id}/orders`, cuando se calcula el prefijo estático, entonces es `/api/v1/users/`; los `{...}` no se validan ni se extraen.
 - **CA-01.6** — Dado un servicio inactivo, cuando llega una request a sus paths, entonces 404 (sus rutas no están en la tabla).
 - **CA-01.7** — *Seguridad.* Dado un path con segmentos `.`, `..` o barras repetidas, cuando llega, entonces se normaliza antes de buscar la ruta y el upstream recibe el path normalizado: `/api/v1/public/../admin` → `/api/v1/admin`; `/api//v1/./users` → `/api/v1/users`; `/../x` → `/x` (nunca se sale de la raíz).
-- **CA-01.8** — *Seguridad.* Dado `%2F`, `%2f`, `%2E` o `%2e` en el path, cuando llega, entonces 400 `invalid path` y no se busca ruta ni se llama al upstream.
+- **CA-01.8** — *Seguridad.* Dado `%2F`, `%2f`, `%2E` o `%2e` en el path, o `;` o `\` sin codificar, `%5C`/`%5c` o `%00` (C-03: `/a/..;/b`, `/admin;x`, `/a%5c..`, `/a%00`), cuando llega, entonces 400 `invalid path` y no se busca ruta ni se llama al upstream. `%3B` codificado no se rechaza y llega igual al upstream (`/files/a%3Bb`).
 
 ### HU-02 — Reparto canary por peso
 Como **operador admin**, quiero repartir el tráfico entre dos rutas con el mismo prefijo según su peso, para liberar versiones de forma gradual.
@@ -572,7 +572,7 @@ Origen: Deseables (fuente §13) · Prioridad: Debería
 | RN-22 | **Errores del gateway en gRPC:** 400 → 3 `INVALID_ARGUMENT`; 401 → 16 `UNAUTHENTICATED`; 403 → 7 `PERMISSION_DENIED`; 404 → 12 `UNIMPLEMENTED`; 413 y 429 → 8 `RESOURCE_EXHAUSTED`; 502 y 503 → 14 `UNAVAILABLE`; 504 → 4 `DEADLINE_EXCEEDED`. `grpc-message` = el texto del error HTTP. |
 | RN-23 | **Formato de 401 público:** `unauthorized: <motivo>` para todo fallo de autenticación; 403 de scopes: `unauthorized: insufficient scopes`. |
 | RN-24 | **Extensiones OpenAPI:** `x-gateway-auth` (`jwt`), `x-gateway-scopes` ([]), `x-gateway-rate-limit` (0), `x-gateway-timeout` (5000), `x-gateway-filters` ([]); deseables: `x-gateway-host` (ninguno), `x-gateway-canary-match` (ninguno), `x-gateway-ip-allow` ([]), `x-gateway-ip-deny` ([]), `x-gateway-cache` (false). Entre paréntesis, el valor si falta. |
-| RN-25 | **Path:** se normaliza (`.`, `..`, `//`) antes de enrutar; `%2F`/`%2E` codificados → 400. El upstream recibe el path normalizado. |
+| RN-25 | **Path:** se normaliza (`.`, `..`, `//`) antes de enrutar; `%2F`/`%2E` codificados, `;` y `\` sin codificar, `%5C` y `%00` → 400 (C-03). El upstream recibe el path normalizado. |
 | RN-26 | **Excepciones de streaming:** WebSocket y gRPC quedan exentos del timeout de escritura y de `REQUEST_DEADLINE_MS`; en gRPC, `timeout_ms` solo cuenta hasta recibir los headers de respuesta y no se reintenta después de enviar (S-21). |
 
 ## 7. Requisitos no funcionales
@@ -632,7 +632,7 @@ No hay interfaz gráfica. Puntos de entrada:
 | D-02 | El poller chequea la unión sin repetir de los `upstream_urls` de las rutas (o el `upstream_url` del servicio). | CA-15.1 |
 | D-03 | Instancia sana según el umbral de §7.4 (ver C-01). | HU-03, 15 |
 | D-04 | Todo 401 público: `unauthorized: <motivo>`. | RN-23 |
-| D-05 | Normalización de path y 400 ante `%2F`/`%2E`. | CA-01.7, 01.8, RN-25 |
+| D-05 | Normalización de path y 400 ante `%2F`/`%2E`; también ante `;`/`\` crudos, `%5C` y `%00` (C-03). | CA-01.7, 01.8, RN-25 |
 | D-06 | gRPC: conserva `TE`/`Trailer`, errores como `grpc-status`, streams exentos de deadline y timeout de escritura. | HU-41, RN-26 |
 | D-07 | Validación OpenAPI lee `components` y resuelve `$ref` internos; externos → advertencia. | HU-40 |
 | D-08 | Config de ruta de los deseables por API de rutas y por `x-gateway-*`; config de servicio en `register`. | HU-18, 17, RN-24 |
@@ -690,6 +690,7 @@ No hay interfaz gráfica. Puntos de entrada:
 | S-28 | Orden del pipeline con deseables: IPFilter entre RouteMatch y Auth; validación entre RateLimit y Filters; caché y compresión dentro de Proxy. | §4 |
 | S-29 | RNF-01 usa 1 000 rutas como tamaño de prueba (no está en la fuente). | RNF-01 |
 | S-31 | 1 MB = 1 048 576 bytes en el tope de reintentos. Con un solo intento, si se agota el plazo (CA-13.6) sigue rigiendo el 504 (C-01). | CA-13.9, 13.10 |
+| S-32 | No se admiten matrix params (`/users;id=1`): un `;` crudo da 400 porque Tomcat y Spring lo resuelven (`..;` como `..`). Quien lo necesite manda `%3B`, que llega codificado (C-03). | CA-01.8 |
 | S-30 | Generales: un binario con dos servidores, Go; los servicios exponen `/openapi.json` y `health_path`; un balanceador termina TLS; Prometheus es el único sistema de métricas; por ahora solo local; deseables después del núcleo. | — |
 
 ## 11. Preguntas abiertas
@@ -712,3 +713,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 1.1 | 2026-10-17 | C-01: tope de 1 MB en el body para reintentos. Cambian CA-13.1, CA-13.3, CA-13.4 y RN-10; se agregan CA-13.9, CA-13.10 y S-31. |
 | 1.2 | 2026-10-17 | C-02: JWKS solo por https y con `JWT_ISSUER`/`JWT_AUDIENCE` obligatorios. Se agregan CA-27.8 y CA-27.9; cambian CA-08.5, CA-08.6 y RNF-07. |
 | 1.2 | 2026-10-17 | Corrección de detalle desde `/verificar` (H-22): CA-27.5 aclara que una variable real vacía cuenta como no definida (ya implementado en B-04). |
+| 1.3 | 2026-10-17 | C-03: 400 `invalid path` también ante `;` y `\` sin codificar, `%5C` y `%00` (H-03 de la sexta verificación). Cambian CA-01.8, RN-25 y D-05; se agrega S-32. |

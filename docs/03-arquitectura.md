@@ -1,7 +1,7 @@
 # Arquitectura — API Gateway
 
-> Estado: APROBADO | Versión: 1.2 | Fecha: 2026-10-17
-> Basada en: 02-spec.md v1.2 · Fuente: `docs/fuente/especificacion-api-gateway.md`
+> Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
+> Basada en: 02-spec.md v1.3 · Fuente: `docs/fuente/especificacion-api-gateway.md`
 
 ## 1. Resumen de la solución
 
@@ -334,7 +334,7 @@ El listener usa una conexión dedicada del pool. Al reconectar, recarga ambas co
 - **Administración:** el token se compara con `subtle.ConstantTimeCompare` contra cada token configurado, sin cortar al primero que coincide (CA-24.6). Los roles se resuelven en un middleware según RN-13. Un rol sin variable configurada no existe. El puerto 9090 solo se publica en `127.0.0.1` en el compose y en Kubernetes queda como `ClusterIP` con NetworkPolicy.
 - **JWT:** el método se fija con `WithValidMethods` (`HS256`, o `RS256`+`ES256` si hay JWKS) y se rechaza `none`. Además: `WithExpirationRequired`, `WithLeeway(60s)`, `WithIssuer` y `WithAudience`: con JWKS siempre (`config` garantiza que existen, CA-27.9); con HMAC, solo si están configurados.
 - **API keys:** 32 bytes de `crypto/rand`, y en la base solo queda SHA-256 hex (alcanza por la entropía de 256 bits; no hace falta un hash lento). La clave en claro se muestra una vez. `?api_key=` se quita de la query antes de reenviar y nunca se loguea.
-- **Entradas:** path normalizado y `%2F`/`%2E` → 400 antes de enrutar (RN-25). Bodies limitados con `MaxBytesReader` en ambos puertos. JSON validado campo por campo en `catalog` y `apikeys`. URLs solo `http`/`https`. CIDR con `netip.ParsePrefix`. `host` sin `*`.
+- **Entradas:** path normalizado y `%2F`/`%2E`, `;`/`\` crudos, `%5C` y `%00` → 400 antes de enrutar (RN-25, C-03); el upstream recibe los demás reservados codificados tal como llegaron (B-16). Bodies limitados con `MaxBytesReader` en ambos puertos. JSON validado campo por campo en `catalog` y `apikeys`. URLs solo `http`/`https`. CIDR con `netip.ParsePrefix`. `host` sin `*`.
 - **Suplantación:** se borran `X-User-ID` y `X-User-Scopes` del cliente (RN-09). `X-Forwarded-For` y `-Proto` solo se toman en cuenta si la conexión viene de `TRUSTED_PROXIES`.
 - **Smuggling:** el servidor de Go rechaza requests con CL/TE ambiguos y el proxy quita los headers hop-by-hop.
 - **SSRF en `register`:** el gateway hace GET a la `upstream_url` que le mandan. Se acepta porque solo lo pueden llamar los roles `register`/`admin`, que son de confianza. Queda anotado como riesgo.
@@ -548,3 +548,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.2 | 2026-10-17 | Detalle (T-69): RNF-05 mide el tamaño sin comprimir con `docker save` (§13). |
 | 1.2 | 2026-10-17 | Detalle (T-12): `gateway` lee las constantes del pool de `config`; la regla `depguard` del camino caliente excluye los `_test` (usan el tipo `catalog.Route`, sin base). `routing.Route` embebe `catalog.Route` (T-11). |
 | 1.2 | 2026-10-17 | Detalle (B-14): `routing` (sin sus `_test`) tampoco puede importar `platform/db` ni `pgx`: regla `depguard` `hot-path-routing` (RNF-01). |
+| 1.3 | 2026-10-17 | C-03: referencia a la spec v1.3; §9 suma `;`/`\` crudos, `%5C` y `%00` al 400 de path. |

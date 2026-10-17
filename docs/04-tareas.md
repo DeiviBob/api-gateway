@@ -1,9 +1,9 @@
 # Plan de tareas — API Gateway
 
-> Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
-> Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
+> Estado: APROBADO | Versión: 1.2 | Fecha: 2026-10-17
+> Basado en: 02-spec.md v1.3 · 03-arquitectura.md v1.3
 
-**Progreso:** 26 / 77 tareas
+**Progreso:** 26 / 78 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -186,6 +186,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Hecho cuando: tests de matriz rol × endpoint, roles no configurados inexistentes, 413, `/readyz` 503 sin tabla y con base lenta.
   - Depende de: T-07, T-10, T-11
   - Nota: `admin.NewHandler(Deps{Tokens, Registry, Tables, DB, MaxBodyBytes, Log})`. Roles: SHA-256 del token comparado con `subtle.ConstantTimeCompare` contra los 3 tokens sin salir antes (no filtra rol ni largo); token vacío nunca matchea; esquema `Bearer` sin distinguir mayúsculas. Orden: probes sin token → roles (401/403) → sin tabla 503 `routes not loaded` salvo `/metrics` (supuesto: D-16 no fija el código) → mux. `/readyz` con ping de 1 s (probado con `synctest`). `register`: 400 (`ErrInvalid`), 502 (`ErrDiscovery`), 500 `internal error` (causa solo al log), 413 vía `MaxBytesReader`; recarga antes del 201. Arreglo en `httpx.DecodeJSON`: ahora envuelve el error tras el valor (antes un body válido + relleno que pasaba el tope daba 400 en vez de 413). Atajo (`shortcut:` en `register.go`): si falla la recarga responde 500 `table rebuild failed` pero la auditoría con `result=error` es de T-16. La auditoría de rechazos (401/403) es de T-44.
+
+- [ ] **T-72** — Path: 400 ante `;`/`\` crudos, `%5C` y `%00` · S · C-03
+  - Qué: `routing.Normalize` devuelve `ErrInvalidPath` si el path trae `;` o `\` sin codificar, `%5C`/`%5c` o `%00`; `%3B` sigue pasando codificado (B-16).
+  - Cubre: HU-01 (CA-01.8), RN-25
+  - Archivos: `internal/routing/normalize.go`, `internal/routing/table_test.go`, `internal/gateway/gateway_test.go`
+  - Hecho cuando: tests de `Normalize` con `/a/..;/b`, `/admin;x`, `/a\b`, `/a%5c..`, `/a%5C`, `/a%00` → `ErrInvalidPath` y `/files/a%3Bb` aceptado; test de `gateway` con 400 `invalid path` sin llamar al upstream.
+  - Depende de: T-08
 
 - [ ] **T-14** — Arranque, compose y servicio de ejemplo · M
   - Qué: `app`: orden de arranque D-16 (config → admin → base → migraciones → tabla → público), salida ≠ 0 con log ERROR. `compose.yaml` (Postgres, Redis, gateway, `echo`). `examples/echo` con `openapi.json`, `/health` y auto-registro con `REGISTER_TOKEN`. README inicial con `host.docker.internal`. Test e2e de punta a punta.
@@ -644,7 +651,7 @@ Bugs `B-xx` registrados por `/arreglar`.
 
 | CA | Tareas |
 |---|---|
-| CA-01.1 – CA-01.8 | T-08 (CA-01.6 también T-11) |
+| CA-01.1 – CA-01.8 | T-08 (CA-01.6 también T-11; CA-01.8 también T-72) |
 | CA-02.1 – CA-02.5 | T-15 |
 | CA-03.1, 03.3, 03.4, 03.5 | T-38 |
 | CA-03.2 | T-37, T-38 |
@@ -737,3 +744,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.1 | 2026-10-17 | Detalle: segunda `/verificar` de la Fase 0: se agregan T-68, T-69 y B-05 (H-01, H-03 a H-08, H-13, H-16, H-18, H-24) y T-14 pide config inválida → código ≠ 0. |
 | 1.1 | 2026-10-17 | Detalle: tercera `/verificar` de la Fase 0 (APTO): se agregan B-06, B-07 y T-70 (hallazgos 1 a 3 de `/ponytail-review`; H-01, H-03 y H-08). |
 | 1.1 | 2026-10-17 | Detalle: cuarta `/verificar` de la Fase 0 (APTO): se agregan B-08 (redacción: H-01, H-03, H-06), B-09 (tests: H-02, H-04, H-05) y T-71 (CI e imagen: H-07, H-08, H-10, H-11). |
+| 1.2 | 2026-10-17 | C-03: se agrega T-72 (Fase 1); referencia a spec v1.3 y arquitectura v1.3. |
