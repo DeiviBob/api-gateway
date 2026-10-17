@@ -4,7 +4,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/gateway ./cmd/gateway
+# The compose builds examples/echo from this same file.
+ARG CMD=./cmd/gateway
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/gateway ${CMD}
 
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

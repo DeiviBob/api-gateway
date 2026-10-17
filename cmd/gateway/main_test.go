@@ -1,15 +1,34 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
-func TestRun(t *testing.T) {
-	if err := run(nil, downURL(t)); err != nil {
-		t.Fatalf("run() = %v, want nil without -healthcheck", err)
+// An invalid config ends the start with an error and an ERROR log line naming the variable
+// (CA-26.1; CA-27.1 at the process level).
+func TestCA_26_1_InvalidConfigExitsNamingVariable(t *testing.T) {
+	t.Setenv("POSTGRES_DSN", "postgres://u:p@localhost:5432/db")
+	t.Setenv("JWT_SECRET", strings.Repeat("s", 32))
+	t.Setenv("ADMIN_TOKEN", "")
+
+	var logs bytes.Buffer
+	err := run(context.Background(), nil, downURL(t), &logs)
+	if err == nil || !strings.Contains(err.Error(), "ADMIN_TOKEN") {
+		t.Fatalf("run() = %v, want an error naming ADMIN_TOKEN", err)
+	}
+	var line struct{ Level, Error string }
+	if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
+		t.Fatalf("log = %q, want one JSON line: %v", logs.String(), err)
+	}
+	if line.Level != "ERROR" || !strings.Contains(line.Error, "ADMIN_TOKEN") {
+		t.Errorf("log = %+v, want level ERROR naming ADMIN_TOKEN", line)
 	}
 }
 
@@ -18,10 +37,10 @@ func TestRunHealthcheckFlag(t *testing.T) {
 	healthy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer healthy.Close()
 
-	if err := run([]string{"-healthcheck"}, healthy.URL+"/healthz"); err != nil {
+	if err := run(context.Background(), []string{"-healthcheck"}, healthy.URL+"/healthz", io.Discard); err != nil {
 		t.Errorf("run(-healthcheck) with a healthy server = %v, want nil", err)
 	}
-	if err := run([]string{"-healthcheck"}, downURL(t)); err == nil {
+	if err := run(context.Background(), []string{"-healthcheck"}, downURL(t), io.Discard); err == nil {
 		t.Error("run(-healthcheck) with no server = nil, want an error")
 	}
 }

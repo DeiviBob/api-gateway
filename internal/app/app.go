@@ -1,0 +1,110 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/deivi/api-gateway/internal/admin"
+	"github.com/deivi/api-gateway/internal/catalog"
+	"github.com/deivi/api-gateway/internal/config"
+	"github.com/deivi/api-gateway/internal/gateway"
+	"github.com/deivi/api-gateway/internal/platform/db"
+	"github.com/deivi/api-gateway/internal/routing"
+)
+
+// Start-up failures; each one ends the process with a non-zero code (CA-26.1).
+var (
+	errDatabase   = errors.New("database unavailable")
+	errMigrations = errors.New("migrations failed")
+	errTable      = errors.New("route table not loaded")
+)
+
+const (
+	// dbStartTimeout bounds the first ping, so a database that never answers ends the start.
+	dbStartTimeout = 10 * time.Second
+	// readHeaderTimeout keeps slow clients from holding connections; the full set of server timeouts is T-47.
+	readHeaderTimeout = 10 * time.Second
+)
+
+// Run starts the gateway in the D-16 order — admin server → database → migrations → route table →
+// public server — and blocks until ctx ends (nil) or a step or a server fails (error).
+func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	return run(ctx, cfg, log, fmt.Sprintf(":%d", config.AdminPort))
+}
+
+func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr string) error {
+	// pgxpool connects lazily, so the admin server can hold the pool before the database answers;
+	// nothing uses it until the table loads (/readyz and the API answer 503 before that).
+	pool, err := pgxpool.New(ctx, cfg.PostgresDSN)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errDatabase, err)
+	}
+	defer pool.Close()
+	tables := routing.NewReloader(func(ctx context.Context) (int64, []catalog.Route, error) {
+		return catalog.LoadActive(ctx, pool)
+	})
+
+	errc := make(chan error, 2)
+	adminSrv, err := serve(ctx, adminAddr, admin.NewHandler(admin.Deps{
+		Tokens:       admin.Tokens{Admin: cfg.AdminToken, Readonly: cfg.AdminReadonlyToken, Register: cfg.RegisterToken},
+		Registry:     catalog.NewRegistry(pool, cfg.MaxBodyBytes),
+		Tables:       tables,
+		DB:           pool,
+		MaxBodyBytes: cfg.MaxBodyBytes,
+		Log:          log,
+	}), errc)
+	if err != nil {
+		return err
+	}
+	// shortcut: servers close abruptly on exit; the graceful shutdown of RN-19 is T-47.
+	defer func() { _ = adminSrv.Close() }()
+
+	pingCtx, cancel := context.WithTimeout(ctx, dbStartTimeout)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
+		return fmt.Errorf("%w: %w", errDatabase, err)
+	}
+	if err := db.Migrate(ctx, cfg.PostgresDSN); err != nil {
+		return fmt.Errorf("%w: %w", errMigrations, err)
+	}
+	// Redis (T-29) and the health poller (T-41) start here, before the table.
+	if err := tables.Reload(ctx); err != nil {
+		return fmt.Errorf("%w: %w", errTable, err)
+	}
+
+	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, cfg.TrustedProxies, log), errc)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = publicSrv.Close() }()
+	log.Info("gateway started", "port", cfg.Port, "admin_addr", adminAddr, "config_version", tables.Current().Version)
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-errc:
+		return err
+	}
+}
+
+// serve listens on addr right away, so a busy port fails the start, and reports a later failure on errc.
+func serve(ctx context.Context, addr string, h http.Handler, errc chan<- error) (*http.Server, error) {
+	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen %s: %w", addr, err)
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: readHeaderTimeout}
+	go func() {
+		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			errc <- fmt.Errorf("serve %s: %w", addr, err)
+		}
+	}()
+	return srv, nil
+}

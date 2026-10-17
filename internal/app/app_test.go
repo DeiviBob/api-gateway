@@ -1,0 +1,131 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/deivi/api-gateway/internal/config"
+	"github.com/deivi/api-gateway/internal/obs"
+)
+
+// freeAddr returns a local address nothing listens on (yet).
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// testConfig points the public server at a free local port.
+func testConfig(t *testing.T, dsn string) (config.Config, string) {
+	t.Helper()
+	public := freeAddr(t)
+	_, port, _ := net.SplitHostPort(public)
+	var p int
+	if _, err := fmt.Sscan(port, &p); err != nil {
+		t.Fatal(err)
+	}
+	return config.Config{
+		PostgresDSN:  dsn,
+		AdminToken:   "admin-token-0123456789abcdef0123456789",
+		Port:         p,
+		MaxBodyBytes: 1 << 20,
+	}, public
+}
+
+// hangingDB accepts connections and never answers, like a database that does not respond.
+func hangingDB(t *testing.T) string {
+	t.Helper()
+	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}()
+	return fmt.Sprintf("postgres://u:p@%s/db?sslmode=disable&connect_timeout=2", ln.Addr())
+}
+
+func get(t *testing.T, url string) (int, error) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode, nil
+}
+
+// waitStatus polls url until it answers want or the deadline passes.
+func waitStatus(t *testing.T, url string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got, err := get(t, url)
+		if err == nil && got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET %s = %d, %v; want %d", url, got, err, want)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// While the database does not answer, the admin probes are up, /readyz says 503 and the public port
+// stays closed; when the connection gives up, Run fails naming the database (CA-25.1, CA-26.1).
+func TestCA_25_1_PublicPortClosedUntilTableLoads(t *testing.T) {
+	cfg, public := testConfig(t, hangingDB(t))
+	admin := freeAddr(t)
+	done := make(chan error, 1)
+	go func() { done <- run(context.Background(), cfg, obs.NewLogger(io.Discard), admin) }()
+
+	waitStatus(t, "http://"+admin+"/healthz", http.StatusOK)
+	if got, err := get(t, "http://"+admin+"/readyz"); err != nil || got != http.StatusServiceUnavailable {
+		t.Errorf("GET /readyz during start-up = %d, %v; want 503", got, err)
+	}
+	if c, err := new(net.Dialer).DialContext(context.Background(), "tcp", public); err == nil {
+		_ = c.Close()
+		t.Error("public port open before the table loaded")
+	}
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, errDatabase) {
+			t.Fatalf("run() = %v, want errDatabase", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("run() did not give up on a database that does not answer")
+	}
+}
+
+func TestCA_26_1_DatabaseDownEndsStart(t *testing.T) {
+	cfg, _ := testConfig(t, "postgres://u:p@"+freeAddr(t)+"/db?sslmode=disable&connect_timeout=2")
+	err := run(context.Background(), cfg, obs.NewLogger(io.Discard), freeAddr(t))
+	if !errors.Is(err, errDatabase) {
+		t.Fatalf("run() = %v, want errDatabase", err)
+	}
+}

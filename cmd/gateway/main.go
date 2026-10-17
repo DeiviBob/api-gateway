@@ -5,25 +5,33 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
+	"github.com/deivi/api-gateway/internal/app"
 	"github.com/deivi/api-gateway/internal/config"
+	"github.com/deivi/api-gateway/internal/obs"
 )
 
 // healthcheckTimeout keeps the compose healthcheck well under its own interval.
 const healthcheckTimeout = 3 * time.Second
 
 func main() {
-	if err := run(os.Args[1:], fmt.Sprintf("http://localhost:%d/healthz", config.AdminPort)); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:], fmt.Sprintf("http://localhost:%d/healthz", config.AdminPort), os.Stdout)
+	stop()
+	if err != nil {
 		os.Exit(1)
 	}
 }
 
-// run takes the healthcheck URL so tests can point the flag at a fake server.
-func run(args []string, healthURL string) error {
+// run takes the healthcheck URL so tests can point the flag at a fake server, and the log
+// output so they can read the ERROR line that explains a failed start (CA-26.1).
+func run(ctx context.Context, args []string, healthURL string, logOut io.Writer) error {
 	fs := flag.NewFlagSet("gateway", flag.ContinueOnError)
 	check := fs.Bool("healthcheck", false, "GET the local /healthz and exit non-zero unless it returns 200")
 	if err := fs.Parse(args); err != nil {
@@ -31,9 +39,21 @@ func run(args []string, healthURL string) error {
 	}
 	if *check {
 		// The scratch image has no shell or curl, so the binary checks itself.
-		return healthcheck(context.Background(), healthURL)
+		err := healthcheck(ctx, healthURL)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		return err
 	}
-	return nil
+	log := obs.NewLogger(logOut)
+	cfg, err := config.Load(".env")
+	if err == nil {
+		err = app.Run(ctx, cfg, log)
+	}
+	if err != nil {
+		log.Error("gateway stopped", "error", err)
+	}
+	return err
 }
 
 func healthcheck(ctx context.Context, url string) error {

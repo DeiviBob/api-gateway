@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 30 / 79 tareas
+**Progreso:** 31 / 79 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -195,12 +195,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-08
   - Nota: dos condiciones en el recorrido byte a byte de `Normalize` (B-16): `;` y `\` crudos → `ErrInvalidPath`, y `%5C`/`%00` junto a `%2F`/`%2E`. `;` salió de la lista de caracteres que pasan crudos. `%3B` sigue llegando codificado al upstream (`TestRN_25_UpstreamKeepsReservedEscapes`). Un NUL crudo no llega: el servidor de Go rechaza los caracteres de control en la URL. Sin atajos `ponytail:`.
 
-- [ ] **T-14** — Arranque, compose y servicio de ejemplo · M
+- [x] **T-14** — Arranque, compose y servicio de ejemplo · M
   - Qué: `app`: orden de arranque D-16 (config → admin → base → migraciones → tabla → público), salida ≠ 0 con log ERROR. `compose.yaml` (Postgres, Redis, gateway, `echo`). `examples/echo` con `openapi.json`, `/health` y auto-registro con `REGISTER_TOKEN`. README inicial con `host.docker.internal`. Test e2e de punta a punta.
   - Cubre: HU-26 (CA-26.1), HU-25 (CA-25.1, puerto público cerrado), HU-33 (CA-33.1 llamada HTTPS, CA-33.2, CA-33.3)
   - Archivos: `internal/app/app.go`, `cmd/gateway/main.go`, `compose.yaml`, `examples/echo/*`, `test/e2e/smoke_test.go`, `README.md`
   - Hecho cuando: `go test -tags e2e ./test/e2e/...` levanta el compose, `echo` queda registrado y la request responde 200; integración: base caída → código ≠ 0; config inválida (p. ej. sin `ADMIN_TOKEN`) → código ≠ 0 y el error nombra la variable (cierra el ⚠️ de CA-27.1/2/3/8/9); `TestRun` se reemplaza.
   - Depende de: T-12, T-13
+  - Nota: `app.Run(ctx, cfg, log)`: pool `pgxpool` perezoso → admin 9090 → ping (tope 10 s) → `db.Migrate` → `Reload` → público; cada fallo devuelve `errDatabase`/`errMigrations`/`errTable` y `main` loguea ERROR y sale con 1 (probado también con el binario real). CA-25.1 se prueba sin Docker con una "base" TCP que acepta y no responde: `/healthz` 200, `/readyz` 503 y puerto público cerrado. `examples/echo` (stdlib) se construye con el mismo `Dockerfile` (`ARG CMD`) y reintenta el registro cada 2 s hasta el 201. Compose: `POSTGRES_PASSWORD` nueva en `.env.example` (el DSN del gateway se arma con ella; `REGISTER_TOKEN` pasa a ser obligatoria para el compose), 9090 solo en `127.0.0.1`, `extra_hosts: host-gateway` para `host.docker.internal` en Linux, Redis sin persistencia. E2E con `TestMain` (un compose para todos): `/echo/hello` → 200 con prefijo quitado y CA-33.1 vía ruta manual a `https://example.com` (necesita internet). Prometheus queda para T-48; Redis y poller no se conectan todavía (T-29, T-41). Atajo (`shortcut:` en `app.go`): al salir los servidores se cierran sin gracia; el apagado ordenado es de T-47.
 
 ## Fase 2 · Enrutamiento y administración de rutas
 

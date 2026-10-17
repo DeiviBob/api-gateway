@@ -549,13 +549,14 @@ func TestCA_27_7_EnvExampleListsEveryVariable(t *testing.T) {
 			t.Errorf(".env.example is missing %s", k)
 		}
 	}
+	composeOnly := map[string]bool{"POSTGRES_PASSWORD": true} // compose builds POSTGRES_DSN from it
 	for k := range example {
-		if !read[k] {
+		if !read[k] && !composeOnly[k] {
 			t.Errorf(".env.example lists %s, which config never reads", k)
 		}
 	}
 
-	for _, k := range []string{"ADMIN_TOKEN", "ADMIN_READONLY_TOKEN", "REGISTER_TOKEN", "JWT_SECRET", "REDIS_PASS"} {
+	for _, k := range []string{"ADMIN_TOKEN", "ADMIN_READONLY_TOKEN", "REGISTER_TOKEN", "JWT_SECRET", "REDIS_PASS", "POSTGRES_PASSWORD"} {
 		if example[k] != "" {
 			t.Errorf(".env.example %s = %q, want empty (no real secrets)", k, example[k])
 		}

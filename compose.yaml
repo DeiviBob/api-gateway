@@ -1,0 +1,79 @@
+# Local stack: cp .env.example .env, fill in the required values, then `docker compose up --build`.
+# Values come from .env or the shell; the gateway validates them and names any that is wrong.
+name: api-gateway
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_DB: gateway
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "gateway", "-d", "gateway"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # No persistence: a revoked API key must not come back from disk (03-arquitectura §17).
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  gateway:
+    build: .
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      POSTGRES_DSN: postgres://gateway:${POSTGRES_PASSWORD}@postgres:5432/gateway?sslmode=disable
+      REDIS_ADDR: redis:6379
+      PORT: "8080"
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      ADMIN_READONLY_TOKEN: ${ADMIN_READONLY_TOKEN:-}
+      REGISTER_TOKEN: ${REGISTER_TOKEN:-}
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_JWKS_URL: ${JWT_JWKS_URL:-}
+      JWT_ISSUER: ${JWT_ISSUER:-}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-}
+      MAX_BODY_BYTES: ${MAX_BODY_BYTES:-}
+      REQUEST_DEADLINE_MS: ${REQUEST_DEADLINE_MS:-}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      CORS_ALLOW_HEADERS: ${CORS_ALLOW_HEADERS:-}
+      REDIS_PASS: ${REDIS_PASS:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
+    ports:
+      - "8080:8080"
+      - "127.0.0.1:9090:9090" # admin API: never outside this machine (RNF-07)
+    # Lets upstream_url reach services running on this machine, Linux included (CA-33.3).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "/gateway", "-healthcheck"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+
+  echo:
+    build:
+      context: .
+      args:
+        CMD: ./examples/echo
+    depends_on:
+      gateway: { condition: service_healthy }
+    environment:
+      REGISTER_TOKEN: ${REGISTER_TOKEN:?set REGISTER_TOKEN in .env (echo registers itself with it)}
+      GATEWAY_ADMIN_URL: http://gateway:9090
+      ECHO_URL: http://echo:8080
+
+volumes:
+  pgdata:
