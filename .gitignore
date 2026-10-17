@@ -5,6 +5,10 @@
 *.pem
 *.key
 *.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
 
 # Build output
 /bin/

@@ -7,6 +7,10 @@
 *.pem
 *.key
 *.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
 docs
 prototipos
 graphify-out

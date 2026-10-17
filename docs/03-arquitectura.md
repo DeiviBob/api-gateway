@@ -406,7 +406,7 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | Punta a punta (`-tags e2e`) | Compose con 2 gateways + `echo`: registro, request 200, WebSocket, h2c/gRPC (deseable), propagación entre contenedores | `docker compose` + `go test` |
 | Benchmarks | RNF-01 (1 000 rutas, p99 < 1 ms), CA-25.3 (100 lectores + recarga cada 1 ms) | `testing.B` + test de p99 |
 | Alertas | Sintaxis y disparo de las 10 reglas | `promtool check rules` / `promtool test rules` (imagen de Prometheus) |
-| Imagen | Tamaño < 20 MB y llamada HTTPS a un upstream público | script de CI |
+| Imagen | Tamaño < 20 MB (sin comprimir: `docker save \| wc -c`, independiente del store de Docker) y llamada HTTPS a un upstream público | script de CI |
 
 - Cada CA del núcleo tiene al menos un test con su id en el nombre (`TestCA_12_3_…`) para trazar (RNF-11).
 - Para los tests de tiempo hay dos herramientas: `now` inyectable para la lógica que compara instantes y `synctest` para tickers y esperas. Ninguna mezcla `synctest` con sockets reales.
@@ -545,3 +545,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.1 | 2026-10-17 | C-01: se actualiza la referencia a la spec v1.1 y la consecuencia de D-23 (CA-13.9, CA-13.10). |
 | 1.1 | 2026-10-17 | Detalle (T-01): golangci-lint v2.15 (última estable al instalar) en vez de v2.14; módulo `github.com/deivi/api-gateway` con `go 1.27.2`. |
 | 1.2 | 2026-10-17 | C-02: referencia a la spec v1.2; JWKS solo por https y `WithIssuer`/`WithAudience` siempre con JWKS. |
+| 1.2 | 2026-10-17 | Detalle (T-69): RNF-05 mide el tamaño sin comprimir con `docker save` (§13). |
