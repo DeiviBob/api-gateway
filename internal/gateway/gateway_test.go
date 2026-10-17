@@ -1,0 +1,276 @@
+package gateway
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+
+	"github.com/deivi/api-gateway/internal/catalog"
+	"github.com/deivi/api-gateway/internal/config"
+	"github.com/deivi/api-gateway/internal/routing"
+)
+
+type fixedTables struct{ t *routing.Table }
+
+func (f fixedTables) Current() *routing.Table { return f.t }
+
+// seen is what the fake upstream received.
+type seen struct {
+	URI    string
+	Header http.Header
+}
+
+func upstream(t *testing.T) (string, *seen) {
+	t.Helper()
+	got := &seen{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.URI, got.Header = r.RequestURI, r.Header.Clone()
+		w.Header().Set("X-Upstream", "yes")
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Connection", "X-Secret-Hop")
+		w.Header().Set("X-Secret-Hop", "1")
+		w.Header().Set("Keep-Alive", "timeout=5")
+		w.WriteHeader(http.StatusTeapot)
+		_, _ = io.WriteString(w, "body from upstream")
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, got
+}
+
+func newHandler(t *testing.T, trusted []netip.Prefix, routes ...catalog.Route) (http.Handler, *bytes.Buffer) {
+	t.Helper()
+	for i := range routes {
+		routes[i].ServiceActive = true
+	}
+	var logs bytes.Buffer
+	return NewHandler(fixedTables{routing.NewTable(1, routes)}, trusted, slog.New(slog.NewJSONHandler(&logs, nil))), &logs
+}
+
+func do(h http.Handler, method, target string, mutate ...func(*http.Request)) *httptest.ResponseRecorder {
+	r := httptest.NewRequestWithContext(context.Background(), method, target, nil)
+	r.RemoteAddr = "203.0.113.9:5555"
+	for _, m := range mutate {
+		m(r)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func ordersRoute(url string, strip bool) catalog.Route {
+	return catalog.Route{
+		ID: "r1", ServiceName: "orders", PublicPrefix: "/api/v1/orders",
+		PathPattern: "/api/v1/orders/orders", UpstreamURL: url, StripPrefix: strip,
+	}
+}
+
+func TestCA_04_1_StripPrefixKeepsQuery(t *testing.T) {
+	url, got := upstream(t)
+	h, _ := newHandler(t, nil, ordersRoute(url, true))
+	do(h, "GET", "/api/v1/orders/orders/42?x=1")
+	if got.URI != "/orders/42?x=1" {
+		t.Fatalf("upstream got %q", got.URI)
+	}
+}
+
+func TestCA_04_2_EmptyPathBecomesSlash(t *testing.T) {
+	url, got := upstream(t)
+	r := ordersRoute(url, true)
+	r.PathPattern = "/api/v1/orders"
+	h, _ := newHandler(t, nil, r)
+	do(h, "GET", "/api/v1/orders")
+	if got.URI != "/" {
+		t.Fatalf("upstream got %q", got.URI)
+	}
+}
+
+func TestCA_04_3_NoStripSendsFullPath(t *testing.T) {
+	url, got := upstream(t)
+	h, _ := newHandler(t, nil, ordersRoute(url, false))
+	do(h, "GET", "/api/v1/orders/orders/42")
+	if got.URI != "/api/v1/orders/orders/42" {
+		t.Fatalf("upstream got %q", got.URI)
+	}
+}
+
+func TestCA_04_4_NoPrefixOrOtherPathUnchanged(t *testing.T) {
+	url, got := upstream(t)
+	noPrefix := catalog.Route{ID: "a", PathPattern: "/x", UpstreamURL: url, StripPrefix: true}
+	other := catalog.Route{ID: "b", PublicPrefix: "/api/v1/orders", PathPattern: "/api/v1/ordersbis", UpstreamURL: url, StripPrefix: true}
+	h, _ := newHandler(t, nil, noPrefix, other)
+	for _, p := range []string{"/x/1", "/api/v1/ordersbis/2"} {
+		do(h, "GET", p)
+		if got.URI != p {
+			t.Errorf("%s: upstream got %q", p, got.URI)
+		}
+	}
+}
+
+func TestCA_01_7_UpstreamGetsNormalizedPath(t *testing.T) {
+	url, got := upstream(t)
+	h, _ := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/api/v1/admin", UpstreamURL: url})
+	do(h, "GET", "/api/v1/public/../admin//x")
+	if got.URI != "/api/v1/admin/x" {
+		t.Fatalf("upstream got %q", got.URI)
+	}
+}
+
+func TestCA_04_5_ForwardedHeadersAndNoHopByHop(t *testing.T) {
+	url, got := upstream(t)
+	h, _ := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})
+	w := do(h, "GET", "http://public.example.com/x", func(r *http.Request) {
+		r.Header.Set("X-Forwarded-For", "198.51.100.1")
+		r.Header.Set("Connection", "X-Client-Hop")
+		r.Header.Set("X-Client-Hop", "1")
+		r.Header.Set("Keep-Alive", "timeout=5")
+		r.Header.Set("Forwarded", "for=1.2.3.4")
+	})
+	h1 := got.Header
+	if xff := h1.Get("X-Forwarded-For"); xff != "198.51.100.1, 203.0.113.9" {
+		t.Errorf("X-Forwarded-For = %q", xff)
+	}
+	if h1.Get("X-Forwarded-Host") != "public.example.com" || h1.Get("X-Forwarded-Proto") != "http" {
+		t.Errorf("X-Forwarded-Host/Proto = %q/%q", h1.Get("X-Forwarded-Host"), h1.Get("X-Forwarded-Proto"))
+	}
+	for _, k := range []string{"X-Client-Hop", "Keep-Alive"} {
+		if h1.Get(k) != "" {
+			t.Errorf("upstream received hop-by-hop %s", k)
+		}
+	}
+	for _, k := range []string{"X-Secret-Hop", "Keep-Alive", "Connection"} {
+		if w.Header().Get(k) != "" {
+			t.Errorf("client received hop-by-hop %s", k)
+		}
+	}
+}
+
+func TestCA_04_6_ForwardedProtoOnlyFromTrustedProxy(t *testing.T) {
+	url, got := upstream(t)
+	route := catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url}
+	trusted := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+	cases := []struct {
+		trusted []netip.Prefix
+		in      string
+		want    string
+	}{
+		{trusted, "https", "https"},
+		{trusted, "http", "http"},
+		{trusted, "gopher", "http"},
+		{nil, "https", "http"},
+	}
+	for _, c := range cases {
+		h, _ := newHandler(t, c.trusted, route)
+		do(h, "GET", "/x", func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", c.in) })
+		if p := got.Header.Get("X-Forwarded-Proto"); p != c.want {
+			t.Errorf("trusted=%v in=%s: proto %q, want %q", c.trusted != nil, c.in, p, c.want)
+		}
+	}
+}
+
+func TestCA_04_7_ResponseKeptExceptCORS(t *testing.T) {
+	url, _ := upstream(t)
+	h, _ := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})
+	w := do(h, "GET", "/x")
+	if w.Code != http.StatusTeapot || w.Body.String() != "body from upstream" || w.Header().Get("X-Upstream") != "yes" {
+		t.Errorf("response changed: %d %q %v", w.Code, w.Body.String(), w.Header())
+	}
+	if w.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Error("Access-Control-* from upstream reached the client")
+	}
+}
+
+func TestCA_28_4_RequestIDReachesUpstreamAndErrors(t *testing.T) {
+	url, got := upstream(t)
+	h, _ := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/ok", UpstreamURL: url})
+	w := do(h, "GET", "/ok", func(r *http.Request) { r.Header.Set("X-Request-ID", "abc-123") })
+	if got.Header.Get("X-Request-ID") != "abc-123" || w.Header().Get("X-Request-ID") != "abc-123" {
+		t.Errorf("request id: upstream %q, client %q", got.Header.Get("X-Request-ID"), w.Header().Get("X-Request-ID"))
+	}
+	w = do(h, "GET", "/missing")
+	if w.Code != http.StatusNotFound || len(w.Header().Get("X-Request-ID")) < 16 {
+		t.Errorf("404 without request id: %d %v", w.Code, w.Header())
+	}
+}
+
+func TestRouteMatchErrors(t *testing.T) {
+	url, got := upstream(t)
+	h, _ := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/api/v1/users", UpstreamURL: url, AllowedMethods: []string{"GET"}})
+	cases := []struct {
+		method, path, body string
+		code               int
+	}{
+		{"GET", "/api/v1/users%2Fadmin", "invalid path\n", 400},   // CA-01.8
+		{"GET", "/api/v1/usersettings", "route not found\n", 404}, // CA-01.2
+		{"POST", "/api/v1/users", "route not found\n", 404},       // CA-01.3
+	}
+	for _, c := range cases {
+		got.URI = ""
+		w := do(h, c.method, c.path)
+		if w.Code != c.code || w.Body.String() != c.body || got.URI != "" {
+			t.Errorf("%s %s: %d %q (upstream %q)", c.method, c.path, w.Code, w.Body.String(), got.URI)
+		}
+	}
+}
+
+func TestUpstreamDownIs502(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	h, logs := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: srv.URL})
+	w := do(h, "GET", "/x")
+	if w.Code != http.StatusBadGateway || w.Body.String() != "upstream unavailable\n" {
+		t.Errorf("got %d %q", w.Code, w.Body.String())
+	}
+	if !strings.Contains(logs.String(), `"status":502`) {
+		t.Errorf("no request log with the status: %s", logs.String())
+	}
+}
+
+func TestLoggingLineHasNoQuery(t *testing.T) {
+	url, _ := upstream(t)
+	h, logs := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})
+	do(h, "GET", "/x?api_key=secret")
+	var line map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
+		t.Fatal(err)
+	}
+	if line["msg"] != "request" || line["path"] != "/x" || line["status"] != float64(418) || line["request_id"] == "" {
+		t.Errorf("log line = %v", line)
+	}
+}
+
+func TestRNF_10_UpstreamPool(t *testing.T) {
+	tr := newTransport()
+	if tr.MaxIdleConns != config.UpstreamMaxIdleConns || tr.MaxIdleConnsPerHost != config.UpstreamMaxIdleConnsPerHost ||
+		tr.IdleConnTimeout != config.UpstreamIdleConnTimeout {
+		t.Errorf("pool = %d/%d/%v", tr.MaxIdleConns, tr.MaxIdleConnsPerHost, tr.IdleConnTimeout)
+	}
+	if config.UpstreamMaxIdleConns != 200 || config.UpstreamMaxIdleConnsPerHost != 20 || config.UpstreamIdleConnTimeout.Seconds() != 90 {
+		t.Error("RNF-10 constants changed")
+	}
+}
+
+type hijackRecorder struct{ *httptest.ResponseRecorder }
+
+func (hijackRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) { return nil, nil, nil }
+
+func TestStatusWriterKeepsFlushAndHijack(t *testing.T) {
+	var sw http.ResponseWriter = &statusWriter{ResponseWriter: hijackRecorder{httptest.NewRecorder()}}
+	if _, ok := sw.(http.Flusher); !ok {
+		t.Error("not a Flusher")
+	}
+	if _, ok := sw.(http.Hijacker); !ok {
+		t.Error("not a Hijacker")
+	}
+	if err := http.NewResponseController(sw).Flush(); err != nil {
+		t.Errorf("flush through Unwrap: %v", err)
+	}
+}

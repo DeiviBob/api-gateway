@@ -41,7 +41,7 @@ Versiones confirmadas el 2026-10-17; se fijan con exactitud en `go.mod` en la Fa
 |---|---|---|
 | `platform/*` (db, redisx, httpx) | stdlib, librerías | ningún paquete de funcionalidad |
 | Dominio: `catalog`, `apikeys`, `audit`, `routing`, `auth`, `ratelimit`, `resilience`, `health`, `obs`, `config` | `platform/*` y otros de dominio, sin ciclos (`routing` → `catalog`; `auth` → `routing`, `apikeys`; `health` → `catalog`) | `gateway`, `admin`, `app` |
-| `gateway` (camino caliente) | `routing`, `auth`, `ratelimit`, `resilience`, `health`, `obs`, `platform/httpx`, `platform/redisx` | `platform/db` y `catalog` **directo**: la regla `depguard` del linter lo hace cumplir (RNF-01) |
+| `gateway` (camino caliente) | `routing`, `auth`, `ratelimit`, `resilience`, `health`, `obs`, `config` (constantes), `platform/httpx`, `platform/redisx` | `platform/db` y `catalog` **directo**: la regla `depguard` del linter lo hace cumplir (RNF-01); los `_test` quedan fuera de la regla para armar tablas con `catalog.Route` |
 | `admin` | `catalog`, `apikeys`, `audit`, `routing` (lectura), `obs`, `platform/httpx` | `gateway` |
 | `app`, `cmd/gateway` | todo (solo arma las piezas) | — |
 
@@ -546,3 +546,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.1 | 2026-10-17 | Detalle (T-01): golangci-lint v2.15 (última estable al instalar) en vez de v2.14; módulo `github.com/deivi/api-gateway` con `go 1.27.2`. |
 | 1.2 | 2026-10-17 | C-02: referencia a la spec v1.2; JWKS solo por https y `WithIssuer`/`WithAudience` siempre con JWKS. |
 | 1.2 | 2026-10-17 | Detalle (T-69): RNF-05 mide el tamaño sin comprimir con `docker save` (§13). |
+| 1.2 | 2026-10-17 | Detalle (T-12): `gateway` lee las constantes del pool de `config`; la regla `depguard` del camino caliente excluye los `_test` (usan el tipo `catalog.Route`, sin base). `routing.Route` embebe `catalog.Route` (T-11). |

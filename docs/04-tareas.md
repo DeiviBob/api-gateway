@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 24 / 77 tareas
+**Progreso:** 25 / 77 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -171,12 +171,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-08, T-09
   - Nota: `routing.Reloader` (`NewReloader(Loader)`, `Reload` con carga + reemplazo bajo mutex, descarta versión ≤ cargada y conserva la tabla si falla; `Current` con `atomic.Pointer`, `nil` antes de la primera carga). `Table.Version` lleva la versión de config (la métrica `gateway_config_version` es de T-33). `catalog.Route` es el modelo único y `routing.Route` lo embebe (sin duplicar campos; `gateway` no importa `catalog`). `catalog.LoadActive` lee versión y rutas activas en una sola sentencia (misma foto). En el test de CA-25.3 los lectores ceden la CPU entre lecturas (`runtime.Gosched`): sin eso el reloader casi no corre con `-race`; resultado ~780 k lecturas y ~1 000 recargas en 1 s. Sin atajos `ponytail:`.
 
-- [ ] **T-12** — Pipeline mínimo y proxy · M
+- [x] **T-12** — Pipeline mínimo y proxy · M
   - Qué: `gateway`: logging (request id + writer con `Hijacker`/`Flusher`/`Unwrap`), RouteMatch (normaliza, 400/404), Proxy con `ReverseProxy.Rewrite` (strip de prefijo, `X-Forwarded-*`, `X-Request-ID`), `Transport` con pool 200/20/90 s, un solo `upstream_url`, `ErrorHandler` a 502.
   - Cubre: HU-04 (CA-04.1 a CA-04.7), RNF-10
   - Archivos: `internal/gateway/{server.go,logging.go,routematch.go,proxy.go}`, tests con `httptest`
   - Hecho cuando: tests de cada CA de HU-04 contra un upstream falso; test de configuración del pool.
   - Depende de: T-07, T-11
+  - Nota: `gateway.NewHandler(Tables, trusted, log)` = Logging → RouteMatch → Proxy. `statusWriter` guarda el status y expone `Flush`/`Hijack` como métodos y por `Unwrap`; la línea de log es mínima (`request_id`, `method`, `path` sin query, `status`, `latency_ms`), la completa es de T-45. RouteMatch: 400 `invalid path`, 404 `route not found` (también sin tabla). Proxy: `Rewrite` con path normalizado, strip de `public_prefix` solo en límite de segmento, XFF = cadena previa + IP de la conexión, `X-Forwarded-Proto` entrante solo desde `TRUSTED_PROXIES`; `ModifyResponse` borra `Access-Control-*`; `ErrorHandler` → 502 `upstream unavailable`. `catalog.Route` suma `ServiceName`, `PublicPrefix`, `UpstreamURL`, `StripPrefix`. `depguard` del camino caliente excluye `_test` (probado: un import real en código de `gateway` sigue fallando; los imports en blanco `_` no los marca, ya pasaba antes). Sin atajos `ponytail:`.
 
 - [ ] **T-13** — Servidor de administración y roles · M
   - Qué: `admin`: servidor 9090 con `ServeMux`, middleware de roles (`subtle.ConstantTimeCompare` contra todos los tokens), `MaxBytesReader`, `/healthz`, `/readyz` (tabla + base < 1 s), `POST /gateway/register` que recarga antes de responder. Hasta tener tabla solo atiende `/healthz`, `/readyz` y `/metrics` (D-16).

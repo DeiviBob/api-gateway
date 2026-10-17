@@ -1,0 +1,61 @@
+package gateway
+
+import (
+	"bufio"
+	"log/slog"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/deivi/api-gateway/internal/platform/httpx"
+)
+
+// logging sets the request id and writes one line per request (CA-28.4).
+// The full line of CA-28.1 (service, upstream, user, trace, level by status) arrives in T-45.
+func logging(log *slog.Logger, next http.Handler) http.Handler {
+	return httpx.WithRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		log.Info("request",
+			"request_id", httpx.RequestID(r.Context()),
+			"method", r.Method,
+			"path", r.URL.Path, // never the query: it may carry an api_key (CA-28.2)
+			"status", sw.status,
+			"latency_ms", time.Since(start).Milliseconds(),
+		)
+	}))
+}
+
+// statusWriter records the status and keeps Flush and Hijack reachable, both as methods
+// (for type assertions) and through Unwrap (for http.ResponseController), so streaming
+// and WebSocket keep working behind it.
+type statusWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if !w.wroteHeader && code >= http.StatusOK { // 1xx are informational, the final status comes later
+		w.status, w.wroteHeader = code, true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	w.wroteHeader = true
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *statusWriter) Flush() {
+	w.wroteHeader = true
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.status = http.StatusSwitchingProtocols
+	return http.NewResponseController(w.ResponseWriter).Hijack()
+}

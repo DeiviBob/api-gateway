@@ -8,13 +8,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Route is a route as stored; routing embeds it in its table. Later tasks add the proxy, auth and limit fields.
+// Route is a route as stored, plus the service fields the proxy needs; routing embeds it in its table.
+// Later tasks add the auth, limit and resilience fields.
 type Route struct {
 	ID             string
 	ServiceID      string
+	ServiceName    string
 	ServiceActive  bool
+	PublicPrefix   string // of the service; "" = none
 	PathPattern    string
 	AllowedMethods []string // empty = any method (CA-01.4)
+	UpstreamURL    string
+	StripPrefix    bool
 	Weight         int
 	CreatedAt      time.Time
 }
@@ -26,9 +31,11 @@ type Querier interface {
 
 // One statement, so the version and the routes come from the same snapshot.
 const loadActive = `
-SELECT c.version, x.id, x.service_id, x.path_pattern, x.allowed_methods, x.weight, x.created_at
+SELECT c.version, x.id, x.service_id, x.name, x.public_prefix, x.path_pattern, x.allowed_methods,
+       x.upstream_url, x.strip_prefix, x.weight, x.created_at
   FROM config_state c
-  LEFT JOIN (SELECT r.id::text, r.service_id::text, r.path_pattern, r.allowed_methods, r.weight, r.created_at
+  LEFT JOIN (SELECT r.id::text, r.service_id::text, s.name, coalesce(s.public_prefix, '') AS public_prefix,
+                    r.path_pattern, r.allowed_methods, r.upstream_url, r.strip_prefix, r.weight, r.created_at
                FROM routes r JOIN services s ON s.id = r.service_id
               WHERE s.is_active) x ON true
  WHERE c.id = 1`
@@ -43,19 +50,21 @@ func LoadActive(ctx context.Context, q Querier) (int64, []Route, error) {
 	var version int64
 	var routes []Route
 	for rows.Next() {
-		var id, serviceID, pattern *string
+		var id, serviceID, name, prefix, pattern, upstream *string
 		var methods []string
+		var strip *bool
 		var weight *int
 		var created *time.Time
-		if err := rows.Scan(&version, &id, &serviceID, &pattern, &methods, &weight, &created); err != nil {
+		if err := rows.Scan(&version, &id, &serviceID, &name, &prefix, &pattern, &methods, &upstream, &strip, &weight, &created); err != nil {
 			return 0, nil, fmt.Errorf("catalog: scan route: %w", err)
 		}
 		if id == nil { // no active routes: only the version row
 			continue
 		}
 		routes = append(routes, Route{
-			ID: *id, ServiceID: *serviceID, ServiceActive: true, PathPattern: *pattern,
-			AllowedMethods: methods, Weight: *weight, CreatedAt: *created,
+			ID: *id, ServiceID: *serviceID, ServiceName: *name, ServiceActive: true, PublicPrefix: *prefix,
+			PathPattern: *pattern, AllowedMethods: methods, UpstreamURL: *upstream, StripPrefix: *strip,
+			Weight: *weight, CreatedAt: *created,
 		})
 	}
 	if err := rows.Err(); err != nil {

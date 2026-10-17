@@ -1,0 +1,105 @@
+package gateway
+
+import (
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
+	"strings"
+
+	"github.com/deivi/api-gateway/internal/config"
+	"github.com/deivi/api-gateway/internal/platform/httpx"
+)
+
+// newTransport is the upstream pool of RNF-10.
+func newTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = config.UpstreamMaxIdleConns
+	tr.MaxIdleConnsPerHost = config.UpstreamMaxIdleConnsPerHost
+	tr.IdleConnTimeout = config.UpstreamIdleConnTimeout
+	return tr
+}
+
+// newProxy forwards to the route's single upstream_url. ReverseProxy drops hop-by-hop
+// headers both ways and, with Rewrite, the incoming X-Forwarded-* and Forwarded (CA-04.5).
+func newProxy(trusted []netip.Prefix, log *slog.Logger) http.Handler {
+	return &httputil.ReverseProxy{
+		Transport: newTransport(),
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			m := pr.In.Context().Value(matchKey{}).(match)
+			target, err := url.Parse(m.route.UpstreamURL)
+			if err != nil { // validated at register; an unparsable one ends in ErrorHandler
+				target = &url.URL{Scheme: "invalid"}
+			}
+			path := upstreamPath(m.path, m.route.PublicPrefix, m.route.StripPrefix)
+			pr.Out.URL.RawPath = path
+			pr.Out.URL.Path, _ = url.PathUnescape(path) // Normalize already rejected encoded '/' and '.'
+			pr.SetURL(target)
+			setForwarded(pr, trusted)
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			for k := range resp.Header {
+				if strings.HasPrefix(k, "Access-Control-") { // only the gateway answers CORS (RN-18)
+					resp.Header.Del(k)
+				}
+			}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			log.Error("upstream error", "request_id", httpx.RequestID(r.Context()), "error", err)
+			httpx.Error(w, r, http.StatusBadGateway, "upstream unavailable")
+		},
+	}
+}
+
+// upstreamPath strips the service prefix on a segment boundary (CA-04.1 to CA-04.4).
+func upstreamPath(path, prefix string, strip bool) string {
+	if !strip || prefix == "" {
+		return path
+	}
+	rest, ok := strings.CutPrefix(path, prefix)
+	if !ok || (rest != "" && rest[0] != '/') {
+		return path
+	}
+	if rest == "" {
+		return "/"
+	}
+	return rest
+}
+
+// setForwarded appends the peer to X-Forwarded-For and sets Host and Proto (CA-04.5, CA-04.6).
+// The incoming Proto is kept only from a trusted proxy; the gateway itself speaks plain http.
+func setForwarded(pr *httputil.ProxyRequest, trusted []netip.Prefix) {
+	peer, _, err := net.SplitHostPort(pr.In.RemoteAddr)
+	if err != nil {
+		peer = pr.In.RemoteAddr
+	}
+	xff := peer
+	if prior := pr.In.Header.Values("X-Forwarded-For"); len(prior) > 0 {
+		xff = strings.Join(prior, ", ") + ", " + peer
+	}
+	pr.Out.Header.Set("X-Forwarded-For", xff)
+	pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
+
+	proto := "http"
+	if in := pr.In.Header.Get("X-Forwarded-Proto"); (in == "http" || in == "https") && isTrusted(peer, trusted) {
+		proto = in
+	}
+	pr.Out.Header.Set("X-Forwarded-Proto", proto)
+}
+
+func isTrusted(peer string, trusted []netip.Prefix) bool {
+	ip, err := netip.ParseAddr(peer)
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	for _, p := range trusted {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}

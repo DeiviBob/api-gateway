@@ -42,7 +42,7 @@ linters:
             - { pkg: github.com/deivi/api-gateway/internal/admin, desc: "domain packages must not import admin" }
             - { pkg: github.com/deivi/api-gateway/internal/app, desc: "domain packages must not import app" }
         hot-path:
-          files: ["**/internal/gateway/**"]
+          files: ["**/internal/gateway/**", "!$test"] # tests may build tables from catalog.Route
           deny:
             - { pkg: github.com/deivi/api-gateway/internal/platform/db, desc: "hot path must not touch Postgres (RNF-01)" }
             - { pkg: github.com/deivi/api-gateway/internal/catalog, desc: "hot path must not touch Postgres (RNF-01)" }
