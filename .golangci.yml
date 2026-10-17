@@ -48,6 +48,11 @@ linters:
             - { pkg: github.com/deivi/api-gateway/internal/catalog, desc: "hot path must not touch Postgres (RNF-01)" }
             - { pkg: github.com/deivi/api-gateway/internal/admin, desc: "gateway must not import admin" }
             - { pkg: github.com/deivi/api-gateway/internal/app, desc: "gateway must not import app" }
+        hot-path-routing:
+          files: ["**/internal/routing/**", "!$test"] # Lookup and Reloader; catalog is allowed for its types and Loader
+          deny:
+            - { pkg: github.com/deivi/api-gateway/internal/platform/db, desc: "hot path must not touch Postgres (RNF-01)" }
+            - { pkg: github.com/jackc/pgx, desc: "hot path must not touch Postgres (RNF-01)" }
         admin:
           files: ["**/internal/admin/**"]
           deny:

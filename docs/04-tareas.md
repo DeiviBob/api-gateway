@@ -634,6 +634,8 @@ Bugs `B-xx` registrados por `/arreglar`.
 
 - [x] **B-13** — `%2F`/`%2E` esquivaban el 400 si el path traía un carácter crudo (`/api/v1/public%2F..%2Fadmin{` llegaba al upstream como `/api/v1/admin%7B`) · causa: `routeMatch` pasaba `r.URL.EscapedPath()` a `Normalize`; con `{`, `"`, `|`… `EscapedPath` descarta `RawPath` y re-escapa el path ya decodificado, así que el `%2F` original llegaba como `/` (H-25 de la sexta verificación, CA-01.8) · arreglo: chequear el path tal como llegó, `cmp.Or(r.URL.RawPath, r.URL.EscapedPath())` · test: `internal/gateway/gateway_test.go` (`TestRouteMatchErrors`)
 
+- [x] **B-14** — Nada impedía que `routing` (Lookup y Reloader, camino caliente) consultara la base · causa: la regla `depguard` del camino caliente solo cubría `internal/gateway/**`; `routing` estaba solo en la regla de dominio, que no prohíbe `platform/db` ni `pgx` (H-02 de la sexta verificación, RNF-01) · arreglo: regla `hot-path-routing` en `.golangci.yml` que prohíbe `platform/db` y `pgx` en `routing` sin `_test` (`catalog` sigue permitido por sus tipos y el `Loader`) · test: mutación (import de `platform/db` y `pgx` en `internal/routing/table.go`) → `golangci-lint run --enable-only depguard ./internal/routing/...` en rojo
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |

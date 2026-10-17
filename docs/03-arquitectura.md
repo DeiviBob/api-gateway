@@ -547,3 +547,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.2 | 2026-10-17 | C-02: referencia a la spec v1.2; JWKS solo por https y `WithIssuer`/`WithAudience` siempre con JWKS. |
 | 1.2 | 2026-10-17 | Detalle (T-69): RNF-05 mide el tamaño sin comprimir con `docker save` (§13). |
 | 1.2 | 2026-10-17 | Detalle (T-12): `gateway` lee las constantes del pool de `config`; la regla `depguard` del camino caliente excluye los `_test` (usan el tipo `catalog.Route`, sin base). `routing.Route` embebe `catalog.Route` (T-11). |
+| 1.2 | 2026-10-17 | Detalle (B-14): `routing` (sin sus `_test`) tampoco puede importar `platform/db` ni `pgx`: regla `depguard` `hot-path-routing` (RNF-01). |
