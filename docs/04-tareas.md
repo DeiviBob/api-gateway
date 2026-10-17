@@ -492,7 +492,7 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Hecho cuando: un test por cada hallazgo; test de que un `.env` roto con secreto no lo incluye en el error.
   - Depende de: T-02
 
-- [ ] **B-02** — Tests de `Load`, del flag `-healthcheck` y de la imagen · S
+- [x] **B-02** — Tests de `Load`, del flag `-healthcheck` y de la imagen · S · causa: `Load` leía `os.LookupEnv` sin forma de inyectarlo, `run` tenía la URL del healthcheck fija (no se podía probar el flag) y `make build` solo medía el tamaño · test: `internal/config/config_test.go`, `cmd/gateway/main_test.go`, `Makefile` (`build`)
   - Qué: `Load` con lookup inyectable para aislar los tests del entorno (H-05); URL inyectable en `run` y tests del flag con servidor sano y caído (H-06); chequeo de certificados CA, `USER 65532` y `-healthcheck` ≠ 0 en `make build`/CI (H-07).
   - Cubre: CA-27.5, CA-33.1 (parte de la imagen) · `docs/05-verificacion.md`
   - Archivos: `internal/config/config.go`, `config_test.go`, `cmd/gateway/main.go`, `main_test.go`, `Makefile`

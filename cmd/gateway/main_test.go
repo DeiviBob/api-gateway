@@ -8,9 +8,30 @@ import (
 )
 
 func TestRun(t *testing.T) {
-	if err := run(nil); err != nil {
-		t.Fatalf("run() = %v, want nil", err)
+	if err := run(nil, downURL(t)); err != nil {
+		t.Fatalf("run() = %v, want nil without -healthcheck", err)
 	}
+}
+
+// H-06: the flag must reach the check; a dropped branch would exit 0.
+func TestRunHealthcheckFlag(t *testing.T) {
+	healthy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer healthy.Close()
+
+	if err := run([]string{"-healthcheck"}, healthy.URL+"/healthz"); err != nil {
+		t.Errorf("run(-healthcheck) with a healthy server = %v, want nil", err)
+	}
+	if err := run([]string{"-healthcheck"}, downURL(t)); err == nil {
+		t.Error("run(-healthcheck) with no server = nil, want an error")
+	}
+}
+
+// downURL returns a /healthz URL where nothing listens.
+func downURL(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	return srv.URL + "/healthz"
 }
 
 func TestHealthcheck(t *testing.T) {
@@ -42,11 +63,7 @@ func TestHealthcheck(t *testing.T) {
 }
 
 func TestHealthcheckWithoutServer(t *testing.T) {
-	srv := httptest.NewServer(http.NotFoundHandler())
-	url := srv.URL + "/healthz"
-	srv.Close()
-
-	if err := healthcheck(context.Background(), url); err == nil {
+	if err := healthcheck(context.Background(), downURL(t)); err == nil {
 		t.Fatal("healthcheck() error = nil, want an error when nothing listens")
 	}
 }

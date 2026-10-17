@@ -80,13 +80,18 @@ type Config struct {
 // Load reads envFile (if it exists) and the process environment, where real
 // variables win (CA-27.5), and validates the result.
 func Load(envFile string) (Config, error) {
+	return load(envFile, os.LookupEnv)
+}
+
+// load takes the environment lookup so tests do not depend on the machine's.
+func load(envFile string, lookupEnv func(string) (string, bool)) (Config, error) {
 	fileEnv, err := godotenv.Read(envFile)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		// godotenv quotes the rest of the file in its error, secrets included.
 		return Config{}, fmt.Errorf("read %s: %w: malformed file (details hidden to avoid leaking values)", envFile, ErrInvalid)
 	}
 	return parse(func(k string) (string, bool) {
-		if v, ok := os.LookupEnv(k); ok {
+		if v, ok := lookupEnv(k); ok {
 			return v, true
 		}
 		v, ok := fileEnv[k]

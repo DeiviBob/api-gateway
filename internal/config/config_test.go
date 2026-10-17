@@ -202,7 +202,7 @@ func writeEnvFile(t *testing.T, content string) string {
 // H-01: godotenv quotes the rest of the file in its parse error.
 func TestLoad_MalformedDotEnvDoesNotLeakSecrets(t *testing.T) {
 	path := writeEnvFile(t, "ADMIN-TOKEN=oops\nJWT_SECRET=TOPSECRET"+secret+"\n")
-	_, err := Load(path)
+	_, err := load(path, lookupFrom(nil))
 	if err == nil {
 		t.Fatal("Load() error = nil, want an error")
 	}
@@ -217,12 +217,8 @@ func TestLoad_MalformedDotEnvDoesNotLeakSecrets(t *testing.T) {
 // H-08: single-quoted values are kept literal, as .env.example tells.
 func TestLoad_SingleQuotedSecretKeepsDollar(t *testing.T) {
 	const literal = "abcdefgh$HOME_ijklmnopqrstuvwxyz0123456789"
-	t.Setenv("JWT_SECRET", "") // keep the real environment out of the way
-	if err := os.Unsetenv("JWT_SECRET"); err != nil {
-		t.Fatal(err)
-	}
 	path := writeEnvFile(t, "POSTGRES_DSN=postgres://x/db\nADMIN_TOKEN="+tokenA+"\nJWT_SECRET='"+literal+"'\n")
-	cfg, err := Load(path)
+	cfg, err := load(path, lookupFrom(nil))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
@@ -253,14 +249,9 @@ func TestCA_27_4_JWKSAlone(t *testing.T) {
 }
 
 func TestCA_27_5_RealVariablesWinOverDotEnv(t *testing.T) {
-	path := filepath.Join(t.TempDir(), ".env")
-	content := "POSTGRES_DSN=postgres://from-file/db\nADMIN_TOKEN=" + tokenA + "\nJWT_SECRET=" + secret + "\nPORT=7000\n"
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("POSTGRES_DSN", "postgres://from-env/db")
+	path := writeEnvFile(t, "POSTGRES_DSN=postgres://from-file/db\nADMIN_TOKEN="+tokenA+"\nJWT_SECRET="+secret+"\nPORT=7000\n")
 
-	cfg, err := Load(path)
+	cfg, err := load(path, lookupFrom(map[string]string{"POSTGRES_DSN": "postgres://from-env/db"}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
@@ -273,10 +264,7 @@ func TestCA_27_5_RealVariablesWinOverDotEnv(t *testing.T) {
 }
 
 func TestCA_27_5_MissingDotEnvIsFine(t *testing.T) {
-	for k, v := range validEnv() {
-		t.Setenv(k, v)
-	}
-	if _, err := Load(filepath.Join(t.TempDir(), "absent.env")); err != nil {
+	if _, err := load(filepath.Join(t.TempDir(), "absent.env"), lookupFrom(validEnv())); err != nil {
 		t.Fatalf("Load() error = %v, want nil", err)
 	}
 }

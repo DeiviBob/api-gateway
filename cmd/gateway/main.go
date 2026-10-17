@@ -16,13 +16,14 @@ import (
 const healthcheckTimeout = 3 * time.Second
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if err := run(os.Args[1:], fmt.Sprintf("http://localhost:%d/healthz", config.AdminPort)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
+// run takes the healthcheck URL so tests can point the flag at a fake server.
+func run(args []string, healthURL string) error {
 	fs := flag.NewFlagSet("gateway", flag.ContinueOnError)
 	check := fs.Bool("healthcheck", false, "GET the local /healthz and exit non-zero unless it returns 200")
 	if err := fs.Parse(args); err != nil {
@@ -30,7 +31,7 @@ func run(args []string) error {
 	}
 	if *check {
 		// The scratch image has no shell or curl, so the binary checks itself.
-		return healthcheck(context.Background(), fmt.Sprintf("http://localhost:%d/healthz", config.AdminPort))
+		return healthcheck(context.Background(), healthURL)
 	}
 	return nil
 }
