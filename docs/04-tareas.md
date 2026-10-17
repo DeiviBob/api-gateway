@@ -636,6 +636,8 @@ Bugs `B-xx` registrados por `/arreglar`.
 
 - [x] **B-14** — Nada impedía que `routing` (Lookup y Reloader, camino caliente) consultara la base · causa: la regla `depguard` del camino caliente solo cubría `internal/gateway/**`; `routing` estaba solo en la regla de dominio, que no prohíbe `platform/db` ni `pgx` (H-02 de la sexta verificación, RNF-01) · arreglo: regla `hot-path-routing` en `.golangci.yml` que prohíbe `platform/db` y `pgx` en `routing` sin `_test` (`catalog` sigue permitido por sus tipos y el `Loader`) · test: mutación (import de `platform/db` y `pgx` en `internal/routing/table.go`) → `golangci-lint run --enable-only depguard ./internal/routing/...` en rojo
 
+- [x] **B-15** — Una clave de `paths` sin `/` en el `openapi.json` cruzaba el límite de segmento del prefijo (`/api` + `x` = `/apix`) · causa: `discover` concatenaba `public_prefix` + clave sin exigir el `/` inicial que pide OpenAPI, así que un servicio podía crear rutas fuera de su prefijo (parte bug de H-01 de la sexta verificación, CA-17.1) · arreglo: clave sin `/` → 502 `registration failed: invalid path "<clave>"` (CA-17.5) · test: `internal/catalog/discovery_test.go` (`TestCA_17_5_DownloadFailures`, caso `path without slash`)
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |

@@ -85,6 +85,8 @@ func TestCA_17_5_DownloadFailures(t *testing.T) {
 		"timeout":  {slow.URL, &http.Client{Timeout: 50 * time.Millisecond}, 1 << 20},
 		"too big":  {serve(t, 200, specBody), http.DefaultClient, 10},
 		"no paths": {serve(t, 200, `{"info":{}}`), http.DefaultClient, 1 << 20},
+		// "x" would become /apix with a prefix, outside its segment (H-01 of the sixth verification)
+		"path without slash": {serve(t, 200, `{"paths":{"x":{"get":{}}}}`), http.DefaultClient, 1 << 20},
 	}
 	for name, c := range cases {
 		_, _, err := discover(context.Background(), c.client, c.url, "", c.maxLen)

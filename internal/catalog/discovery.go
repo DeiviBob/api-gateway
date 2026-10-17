@@ -69,6 +69,10 @@ func discover(ctx context.Context, client *http.Client, upstreamURL, prefix stri
 
 	var routes []DiscoveredRoute
 	for path, item := range spec.Paths {
+		// OpenAPI paths start with "/"; without it the key would extend the prefix (/api + x = /apix).
+		if !strings.HasPrefix(path, "/") {
+			return nil, "", discoveryError(fmt.Sprintf("invalid path %q", path))
+		}
 		pattern := prefix + path
 		if path == "/" && prefix != "" {
 			pattern = prefix
