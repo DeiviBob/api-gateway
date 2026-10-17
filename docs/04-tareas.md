@@ -626,6 +626,8 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Hecho cuando: cada una de estas mutaciones hace fallar un test: borrar la redacción de `JWTSecret`, `JWTIssuer: r.get("JWT_AUDIENCE")`, la rama `key=value` sin ocultar, quitar `f >= 0` del ratio, OTLP solo `https` y `Load` sin `os.LookupEnv`; sin cambios en `config.go`.
   - Depende de: B-08
 
+- [x] **B-10** — La ruta se elegía con el path escapado y el upstream lo decodificaba (`/api/v1/orders/%61dmin` caía en `/api/v1/orders`) · causa: `routing.Normalize` limpiaba el path sin decodificar y la tabla lo comparaba contra `path_pattern`, guardado decodificado; el proxy mandaba ese `RawPath` al upstream, que lo lee como `admin` (H-01 de la quinta verificación, RN-25) · arreglo: `Normalize` rechaza `%2F`/`%2E`, decodifica (escape inválido → 400) y limpia; tabla y proxy usan el path decodificado y `net/url` lo re-escapa · test: `internal/gateway/gateway_test.go` (`TestCA_01_1_EscapedCharactersRouteLikeTheirDecodedForm`), `internal/routing/table_test.go` (`TestCA_01_8_…`)
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |

@@ -33,9 +33,9 @@ func newProxy(trusted []netip.Prefix, log *slog.Logger) http.Handler {
 			if err != nil { // validated at register; an unparsable one ends in ErrorHandler
 				target = &url.URL{Scheme: "invalid"}
 			}
-			path := upstreamPath(m.path, m.route.PublicPrefix, m.route.StripPrefix)
-			pr.Out.URL.RawPath = path
-			pr.Out.URL.Path, _ = url.PathUnescape(path) // Normalize already rejected encoded '/' and '.'
+			// m.path is decoded; clearing RawPath lets net/url re-escape it canonically.
+			pr.Out.URL.Path = upstreamPath(m.path, m.route.PublicPrefix, m.route.StripPrefix)
+			pr.Out.URL.RawPath = ""
 			pr.SetURL(target)
 			setForwarded(pr, trusted)
 		},

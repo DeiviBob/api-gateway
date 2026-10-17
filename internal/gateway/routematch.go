@@ -14,7 +14,7 @@ type matchKey struct{}
 // match is what RouteMatch hands to the later stages.
 type match struct {
 	route *routing.Route
-	path  string // normalized, still escaped
+	path  string // normalized and decoded (routing.Normalize)
 }
 
 // routeMatch normalizes the path and resolves the route: 400 `invalid path` (CA-01.8)

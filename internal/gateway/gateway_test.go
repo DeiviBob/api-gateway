@@ -274,3 +274,20 @@ func TestStatusWriterKeepsFlushAndHijack(t *testing.T) {
 		t.Errorf("flush through Unwrap: %v", err)
 	}
 }
+
+// B-10: the route is chosen with the same decoded path the upstream will read, so an
+// escaped unreserved character cannot steer a request to a less specific route.
+func TestCA_01_1_EscapedCharactersRouteLikeTheirDecodedForm(t *testing.T) {
+	url, got := upstream(t)
+	h, _ := newHandler(t, nil,
+		catalog.Route{ID: "short", PathPattern: "/api/v1/orders", UpstreamURL: url + "/short"},
+		catalog.Route{ID: "admin", PathPattern: "/api/v1/orders/admin", UpstreamURL: url + "/admin"})
+	do(h, "GET", "/api/v1/orders/%61dmin")
+	if got.URI != "/admin/api/v1/orders/admin" {
+		t.Errorf("upstream got %q, want the admin route", got.URI)
+	}
+	do(h, "GET", "/api/v1/orders/a%20b")
+	if got.URI != "/short/api/v1/orders/a%20b" {
+		t.Errorf("upstream got %q, want the space re-escaped", got.URI)
+	}
+}
