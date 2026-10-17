@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 16 / 77 tareas
+**Progreso:** 17 / 77 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -103,12 +103,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Depende de: T-03, T-04
   - Nota: actions y `golang` fijados por SHA/digest con la versión en comentario; Dependabot semanal (`github-actions`, `docker`); `make build` mide `docker save | wc -c` (sin comprimir, 2 592 768 bytes) y exige > 100 `BEGIN CERTIFICATE` (verificado: un archivo vacío da 0 y falla). El workflow no corrió en GitHub (no hay remoto). Sin atajos `ponytail:`.
 
-- [ ] **T-70** — `make build`: el chequeo de tamaño no pasa si `docker save` falla · S
+- [x] **T-70** — `make build`: el chequeo de tamaño no pasa si `docker save` falla · S
   - Qué: sin `pipefail`, un `docker save` que falla deja `wc -c` en 0 y `0 < 20 MB` pasa; exigir `test $$size -gt 0` antes de comparar (H-08 de `05-verificacion.md`, hallazgo 3 de `/ponytail-review` de T-65 a T-69).
   - Cubre: — (RNF-05)
   - Archivos: `Makefile`
   - Hecho cuando: `make build` en verde; con `docker save` reemplazado por un comando que falla, el chequeo de tamaño falla (se prueba y se revierte).
   - Depende de: T-69
+  - Nota: `make build` exige `size > 0` antes de comparar con el límite; probado con un `docker` falso cuyo `save` falla (sale con "docker save produced no output") y revertido. Sin atajos `ponytail:`.
 
 ## Fase 1 · Esqueleto funcionando
 

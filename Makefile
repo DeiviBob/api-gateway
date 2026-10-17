@@ -23,6 +23,7 @@ build:
 	docker build -t $(IMAGE) .
 	@size=$$(docker save $(IMAGE) | wc -c | tr -d ' '); \
 	echo "image $(IMAGE): $$size bytes (limit $(MAX_IMAGE_BYTES))"; \
+	test $$size -gt 0 || { echo "docker save produced no output"; exit 1; }; \
 	test $$size -lt $(MAX_IMAGE_BYTES) || { echo "image too large"; exit 1; }
 	@user=$$(docker image inspect -f '{{.Config.User}}' $(IMAGE)); \
 	test "$$user" = "65532:65532" || { echo "image user is '$$user', want 65532:65532"; exit 1; }
