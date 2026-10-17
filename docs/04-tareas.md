@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 27 / 79 tareas
+**Progreso:** 28 / 79 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -267,12 +267,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Archivos: `compose.yaml`, `test/e2e/propagation_test.go`
   - Hecho cuando: el e2e cambia un peso en `gateway` y `gateway-2` lo aplica en < 5 s.
   - Depende de: T-18, T-22
-- [ ] **T-73** — Prefijos anidados entre servicios: 409 en `register` · S · C-04
+- [x] **T-73** — Prefijos anidados entre servicios: 409 en `register` · S · C-04
   - Qué: `catalog.ErrConflict` y un chequeo compartido (RN-27): prefijo estático de cada ruta del servicio contra los de las rutas de los demás servicios (activos o no), anidado en límite de segmento y distinto → `route conflicts with service "<nombre>"`; idéntico se acepta. Corre en la transacción de `Register` después del `UPDATE config_state` (S-35). `admin` lo traduce a 409.
   - Cubre: HU-16 (CA-16.9), RN-27
   - Archivos: `internal/catalog/{register.go,conflict.go}`, `internal/admin/register.go`, tests
   - Hecho cuando: test unitario de la comparación (anidado, `/`, idéntico, `/ordersbis`, prefijo con `{`); integración: registro anidado → 409 sin cambios en la base; canary con el mismo prefijo → 201; test de admin con 409.
   - Depende de: T-09, T-10, T-13
+  - Nota: `catalog/conflict.go` (`ErrConflict`, `nested`, `conflicting`, `checkPrefixConflicts`) corre en `Register` tras `bumpVersion`; admin → 409. Aclaración RN-27 "espejo": anidado vale si el lado del prefijo corto tiene también el profundo (canary). T-16/T-17/T-21 llaman a `checkPrefixConflicts` con el `service_id` tras escribir. Fixture de CA-16.7 con prefijos distintos (dos servicios sin prefijo chocan por `/`).
 
 ## Fase 3 · Borde y autenticación
 

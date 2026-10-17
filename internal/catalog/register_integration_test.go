@@ -211,7 +211,7 @@ func TestCA_16_7_BodyVersionWinsOverSpec(t *testing.T) {
 	url := openapiServer(t, spec)
 	r := catalog.NewRegistry(pool, 1<<20)
 	for name, body := range map[string]*string{"from-spec": nil, "from-body": ptr("1.0")} {
-		if _, err := r.Register(context.Background(), catalog.RegisterInput{Name: name, UpstreamURL: url, Version: body}, "register", "r"); err != nil {
+		if _, err := r.Register(context.Background(), catalog.RegisterInput{Name: name, UpstreamURL: url, Version: body, PublicPrefix: ptr("/" + name)}, "register", "r"); err != nil {
 			t.Fatal(err)
 		}
 	}

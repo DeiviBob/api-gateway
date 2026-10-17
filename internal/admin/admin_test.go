@@ -258,6 +258,7 @@ func TestRegisterErrors(t *testing.T) {
 		{"trailing data", validBody + `{}`, nil, 400, "invalid request body\n"},
 		{"validation", validBody, validationErr("name and upstream_url are required"), 400, "name and upstream_url are required\n"},
 		{"discovery", validBody, discoveryErr("openapi.json returned status 404"), 502, "registration failed: openapi.json returned status 404\n"},
+		{"conflict", validBody, sentinelErr{`route conflicts with service "orders"`, catalog.ErrConflict}, 409, "route conflicts with service \"orders\"\n"},
 		{"db", validBody, errors.New("connection refused to 10.0.0.1"), 500, "internal error\n"},
 	}
 	for _, c := range cases {

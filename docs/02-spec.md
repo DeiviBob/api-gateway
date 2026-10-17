@@ -575,7 +575,7 @@ Origen: Deseables (fuente §13) · Prioridad: Debería
 | RN-23 | **Formato de 401 público:** `unauthorized: <motivo>` para todo fallo de autenticación; 403 de scopes: `unauthorized: insufficient scopes`. |
 | RN-24 | **Extensiones OpenAPI:** `x-gateway-auth` (`jwt`), `x-gateway-scopes` ([]), `x-gateway-rate-limit` (0), `x-gateway-timeout` (5000), `x-gateway-filters` ([]); deseables: `x-gateway-host` (ninguno), `x-gateway-canary-match` (ninguno), `x-gateway-ip-allow` ([]), `x-gateway-ip-deny` ([]), `x-gateway-cache` (false). Entre paréntesis, el valor si falta. |
 | RN-25 | **Path:** se normaliza (`.`, `..`, `//`) antes de enrutar; `%2F`/`%2E` codificados, `;` y `\` sin codificar, `%5C` y `%00` → 400 (C-03). El upstream recibe el path normalizado. |
-| RN-27 | **Prefijos entre servicios:** el prefijo estático (RN-01) de una ruta no puede quedar dentro del de una ruta de otro servicio, ni al revés, en límite de segmento; un prefijo idéntico sí (canary). Se compara solo el prefijo, contra todos los servicios (S-33, S-34) (C-04). |
+| RN-27 | **Prefijos entre servicios:** el prefijo estático (RN-01) de una ruta no puede quedar dentro del de una ruta de otro servicio, ni al revés, en límite de segmento; un prefijo idéntico sí (canary), y también el anidado cuando el servicio con el prefijo más corto tiene además el más profundo (canary con el mismo spec: compiten por peso). Se compara solo el prefijo, contra todos los servicios (S-33, S-34) (C-04). |
 | RN-26 | **Excepciones de streaming:** WebSocket y gRPC quedan exentos del timeout de escritura y de `REQUEST_DEADLINE_MS`; en gRPC, `timeout_ms` solo cuenta hasta recibir los headers de respuesta y no se reintenta después de enviar (S-21). |
 
 ## 7. Requisitos no funcionales
@@ -721,3 +721,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 1.2 | 2026-10-17 | Corrección de detalle desde `/verificar` (H-22): CA-27.5 aclara que una variable real vacía cuenta como no definida (ya implementado en B-04). |
 | 1.3 | 2026-10-17 | C-03: 400 `invalid path` también ante `;` y `\` sin codificar, `%5C` y `%00` (H-03 de la sexta verificación). Cambian CA-01.8, RN-25 y D-05; se agrega S-32. |
 | 1.4 | 2026-10-17 | C-04: 409 si una ruta queda anidada con una de otro servicio (H-01 de la sexta verificación). Se agregan RN-27, CA-16.9, CA-18.10, S-33 a S-35; se aclara CA-02.1. |
+| 1.4 | 2026-10-17 | Aclaración de RN-27 en T-73 (decidida con el usuario): un anidado no es conflicto si el servicio con el prefijo más corto también tiene el más profundo; sin esto, un canary con el mismo spec daba 409, contra CA-16.9. |

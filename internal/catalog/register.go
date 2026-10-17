@@ -155,6 +155,9 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 		if res.Version, err = bumpVersion(ctx, tx); err != nil {
 			return err
 		}
+		if err := checkPrefixConflicts(ctx, tx, id); err != nil {
+			return err
+		}
 		return audit.Write(ctx, tx, audit.Entry{
 			Actor: actor, Action: "service.register", Target: in.Name, Result: audit.ResultOK,
 			RequestID: requestID, Before: before, After: after,

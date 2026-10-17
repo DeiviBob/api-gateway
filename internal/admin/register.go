@@ -22,12 +22,14 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	reqID := httpx.RequestID(r.Context())
 	res, err := s.Registry.Register(r.Context(), in, string(roleFrom(r)), reqID)
 	switch {
-	case errors.Is(err, catalog.ErrInvalid), errors.Is(err, catalog.ErrDiscovery):
-		status := http.StatusBadRequest
-		if errors.Is(err, catalog.ErrDiscovery) {
-			status = http.StatusBadGateway
-		}
-		httpx.Error(w, r, status, err.Error())
+	case errors.Is(err, catalog.ErrInvalid):
+		httpx.Error(w, r, http.StatusBadRequest, err.Error())
+		return
+	case errors.Is(err, catalog.ErrConflict):
+		httpx.Error(w, r, http.StatusConflict, err.Error())
+		return
+	case errors.Is(err, catalog.ErrDiscovery):
+		httpx.Error(w, r, http.StatusBadGateway, err.Error())
 		return
 	case err != nil:
 		s.internalError(w, r, "register", err)
