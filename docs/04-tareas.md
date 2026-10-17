@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 16 / 74 tareas
+**Progreso:** 16 / 77 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -102,6 +102,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Hecho cuando: `actionlint` válido; `make build` en verde; un `ca-certificates.crt` vacío hace fallar `make build`; `git check-ignore x.pfx` lo ignora.
   - Depende de: T-03, T-04
   - Nota: actions y `golang` fijados por SHA/digest con la versión en comentario; Dependabot semanal (`github-actions`, `docker`); `make build` mide `docker save | wc -c` (sin comprimir, 2 592 768 bytes) y exige > 100 `BEGIN CERTIFICATE` (verificado: un archivo vacío da 0 y falla). El workflow no corrió en GitHub (no hay remoto). Sin atajos `ponytail:`.
+
+- [ ] **T-70** — `make build`: el chequeo de tamaño no pasa si `docker save` falla · S
+  - Qué: sin `pipefail`, un `docker save` que falla deja `wc -c` en 0 y `0 < 20 MB` pasa; exigir `test $$size -gt 0` antes de comparar (H-08 de `05-verificacion.md`, hallazgo 3 de `/ponytail-review` de T-65 a T-69).
+  - Cubre: — (RNF-05)
+  - Archivos: `Makefile`
+  - Hecho cuando: `make build` en verde; con `docker save` reemplazado por un comando que falla, el chequeo de tamaño falla (se prueba y se revierte).
+  - Depende de: T-69
 
 ## Fase 1 · Esqueleto funcionando
 
@@ -572,6 +579,20 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Hecho cuando: cambiar `len([]rune(v))` por `len(v)` hace fallar un test; un `httpsURL` que informe con otro nombre hace fallar `TestCA_27_2_*`; sin cambios en `config.go`.
   - Depende de: T-02
 
+- [ ] **B-06** — Config: `%#v` imprime los secretos · S · causa: T-68 implementó `String()` y `LogValue()`, pero `%#v` usa `GoString` · test: `internal/config/config_test.go` (`TestConfig_DoesNotLeakSecrets`)
+  - Qué: `func (c Config) GoString() string { return c.String() }` y `%#v` en el test de fugas (H-01 de `05-verificacion.md`, hallazgo 1 de `/ponytail-review` de T-65 a T-69). `json.Marshal` queda fuera: hoy nadie serializa `Config`.
+  - Cubre: RNF-07
+  - Archivos: `internal/config/config.go`, `config_test.go`
+  - Hecho cuando: `fmt.Sprintf("%#v", cfg)` no contiene ningún secreto ni la contraseña del DSN; sin `GoString`, el test falla.
+  - Depende de: T-68
+
+- [ ] **B-07** — Config: el DSN redactado conserva `sslpassword` · S · causa: `redacted()` solo borra `password` de la query, y pgx también acepta `sslpassword` · test: `internal/config/config_test.go` (`TestConfig_DoesNotLeakSecrets`)
+  - Qué: `q.Del("sslpassword")` junto a `q.Del("password")` y un caso `?sslpassword=…` en el test de fugas (parte de H-03 de `05-verificacion.md`, hallazgo 2 de `/ponytail-review` de T-65 a T-69).
+  - Cubre: RNF-07
+  - Archivos: `internal/config/config.go`, `config_test.go`
+  - Hecho cuando: `String()` de `postgres://h/db?sslpassword=x` no contiene `x`; sin la línea nueva, el test falla.
+  - Depende de: T-68
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |
@@ -667,3 +688,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.1 | 2026-10-17 | Detalle: se agrega T-65 (simplificación de URLs en config, de `/ponytail-review`) y la nota de T-28 sobre enmascarar usuario y contraseña de `JWT_JWKS_URL` en logs (RNF-07). |
 | 1.1 | 2026-10-17 | Detalle: `/ponytail-review` de la Fase 0: se agregan B-04 (variable vacía), T-66 (error de lectura de `.env`) y T-67 (regla general de depguard). |
 | 1.1 | 2026-10-17 | Detalle: segunda `/verificar` de la Fase 0: se agregan T-68, T-69 y B-05 (H-01, H-03 a H-08, H-13, H-16, H-18, H-24) y T-14 pide config inválida → código ≠ 0. |
+| 1.1 | 2026-10-17 | Detalle: tercera `/verificar` de la Fase 0 (APTO): se agregan B-06, B-07 y T-70 (hallazgos 1 a 3 de `/ponytail-review`; H-01, H-03 y H-08). |
