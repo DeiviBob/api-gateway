@@ -105,6 +105,7 @@ func (c Config) redacted() plain {
 	}
 	q := u.Query()
 	q.Del("password")
+	q.Del("sslpassword")
 	u.RawQuery = q.Encode()
 	c.PostgresDSN = u.Redacted()
 	return plain(c)

@@ -567,9 +567,10 @@ func TestConfig_DoesNotLeakSecrets(t *testing.T) {
 	const (
 		redisPass = "redis-pass-xyz"
 		dbPass    = "db-pass-xyz"
+		sslPass   = "sslpass-xyz"
 	)
 	env := with(validEnv(),
-		"POSTGRES_DSN", "postgres://user:"+dbPass+"@localhost:5432/db?password="+dbPass,
+		"POSTGRES_DSN", "postgres://user:"+dbPass+"@localhost:5432/db?password="+dbPass+"&sslpassword="+sslPass,
 		"ADMIN_READONLY_TOKEN", tokenB,
 		"REGISTER_TOKEN", tokenC,
 		"REDIS_PASS", redisPass)
@@ -587,7 +588,7 @@ func TestConfig_DoesNotLeakSecrets(t *testing.T) {
 		"slog": buf.String(),
 	}
 	for name, out := range outs {
-		for _, leak := range []string{tokenA, tokenB, tokenC, secret, redisPass, dbPass} {
+		for _, leak := range []string{tokenA, tokenB, tokenC, secret, redisPass, dbPass, sslPass} {
 			if strings.Contains(out, leak) {
 				t.Errorf("%s leaks %q: %s", name, leak, out)
 			}

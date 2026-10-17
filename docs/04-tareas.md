@@ -588,7 +588,7 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Hecho cuando: `fmt.Sprintf("%#v", cfg)` no contiene ningún secreto ni la contraseña del DSN; sin `GoString`, el test falla.
   - Depende de: T-68
 
-- [ ] **B-07** — Config: el DSN redactado conserva `sslpassword` · S · causa: `redacted()` solo borra `password` de la query, y pgx también acepta `sslpassword` · test: `internal/config/config_test.go` (`TestConfig_DoesNotLeakSecrets`)
+- [x] **B-07** — Config: el DSN redactado conserva `sslpassword` · S · causa: `redacted()` solo borra `password` de la query, y pgx también acepta `sslpassword` · test: `internal/config/config_test.go` (`TestConfig_DoesNotLeakSecrets`)
   - Qué: `q.Del("sslpassword")` junto a `q.Del("password")` y un caso `?sslpassword=…` en el test de fugas (parte de H-03 de `05-verificacion.md`, hallazgo 2 de `/ponytail-review` de T-65 a T-69).
   - Cubre: RNF-07
   - Archivos: `internal/config/config.go`, `config_test.go`
