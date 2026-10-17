@@ -1,0 +1,14 @@
+# Secrets
+.env
+
+# Build output
+/bin/
+/gateway
+*.test
+*.out
+coverage.*
+
+# Tools
+graphify-out/
+.DS_Store
+.claude/settings.local.json

@@ -1,0 +1,72 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - contextcheck
+    - depguard
+    - errcheck
+    - errorlint
+    - gosec
+    - govet
+    - noctx
+    - revive
+    - staticcheck
+  settings:
+    # Dependency rules from docs/03-arquitectura.md §3.
+    depguard:
+      rules:
+        platform:
+          files: ["**/internal/platform/**"]
+          deny:
+            - { pkg: github.com/deivi/api-gateway/internal/app, desc: "platform must not import feature packages" }
+            - { pkg: github.com/deivi/api-gateway/internal/config, desc: "platform must not import feature packages" }
+            - { pkg: github.com/deivi/api-gateway/internal/catalog, desc: "platform must not import feature packages" }
+            - { pkg: github.com/deivi/api-gateway/internal/routing, desc: "platform must not import feature packages" }
+            - { pkg: github.com/deivi/api-gateway/internal/apikeys, desc: "platform must not import feature packages" }
+            - { pkg: github.com/deivi/api-gateway/internal/auth, desc: "platform must not import feature packages" }
+            - { pkg: github.com/deivi/api-gateway/internal/ratelimit, desc: "platform must not import feature packages" }
+            - { pkg: github.com/deivi/api-gateway/internal/resilience, desc: "platform must not import feature packages" }
+            - { pkg: github.com/deivi/api-gateway/internal/health, desc: "platform must not import feature packages" }
+            - { pkg: github.com/deivi/api-gateway/internal/gateway, desc: "platform must not import feature packages" }
+            - { pkg: github.com/deivi/api-gateway/internal/admin, desc: "platform must not import feature packages" }
+            - { pkg: github.com/deivi/api-gateway/internal/audit, desc: "platform must not import feature packages" }
+            - { pkg: github.com/deivi/api-gateway/internal/obs, desc: "platform must not import feature packages" }
+        domain:
+          files:
+            - "**/internal/catalog/**"
+            - "**/internal/apikeys/**"
+            - "**/internal/audit/**"
+            - "**/internal/routing/**"
+            - "**/internal/auth/**"
+            - "**/internal/ratelimit/**"
+            - "**/internal/resilience/**"
+            - "**/internal/health/**"
+            - "**/internal/obs/**"
+            - "**/internal/config/**"
+          deny:
+            - { pkg: github.com/deivi/api-gateway/internal/gateway, desc: "domain packages must not import gateway" }
+            - { pkg: github.com/deivi/api-gateway/internal/admin, desc: "domain packages must not import admin" }
+            - { pkg: github.com/deivi/api-gateway/internal/app, desc: "domain packages must not import app" }
+        hot-path:
+          files: ["**/internal/gateway/**"]
+          deny:
+            - { pkg: github.com/deivi/api-gateway/internal/platform/db, desc: "hot path must not touch Postgres (RNF-01)" }
+            - { pkg: github.com/deivi/api-gateway/internal/catalog, desc: "hot path must not touch Postgres (RNF-01)" }
+            - { pkg: github.com/deivi/api-gateway/internal/admin, desc: "gateway must not import admin" }
+            - { pkg: github.com/deivi/api-gateway/internal/app, desc: "gateway must not import app" }
+        admin:
+          files: ["**/internal/admin/**"]
+          deny:
+            - { pkg: github.com/deivi/api-gateway/internal/gateway, desc: "admin must not import gateway" }
+            - { pkg: github.com/deivi/api-gateway/internal/app, desc: "admin must not import app" }
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/deivi/api-gateway

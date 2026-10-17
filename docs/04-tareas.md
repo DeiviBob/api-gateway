@@ -1,0 +1,570 @@
+# Plan de tareas — API Gateway
+
+> Estado: APROBADO | Versión: 1.0 | Fecha: 2026-10-17
+> Basado en: 02-spec.md v1.1 · 03-arquitectura.md v1.1
+
+**Progreso:** 1 / 63 tareas
+
+Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
+
+**Reglas para todas las tareas** (no se repiten en cada una):
+- "Hecho" exige además: `go test -race ./...`, `golangci-lint run ./...` y `docker build` en verde; si la tarea toca Postgres o Redis, también `go test -race -tags integration ./...`.
+- Cada CA cubierto tiene al menos un test con su id en el nombre (`TestCA_12_3_…`, RNF-11). Los tiempos se prueban con `now` inyectable o `synctest` (D-14).
+- Un commit por tarea: `tipo(T-xx): resumen`. Los atajos `ponytail:` se anotan en la nota de la tarea.
+- Dependencias nuevas: versión exacta según la documentación oficial (skill `fuentes-oficiales`).
+
+## Fase 0 · Base
+
+- [x] **T-01** — Proyecto, estructura y linter · S
+  - Qué: `git init`, `go.mod` (Go 1.27), carpetas de arquitectura §5, `.gitignore` (`.env`, `graphify-out/`, binarios), `.golangci.yml` v2 con los linters de §12 y reglas `depguard` de §3, `Makefile` (`test`, `lint`, `integration`, `build`, `rules`), test de ejemplo.
+  - Cubre: —
+  - Archivos: `go.mod`, `.gitignore`, `.golangci.yml`, `Makefile`, `cmd/gateway/main.go`, `internal/*/doc.go`
+  - Hecho cuando: `go test ./...` pasa el test de ejemplo; `golangci-lint run` en verde; un import de prueba `gateway → platform/db` hace fallar `depguard` (y se quita).
+  - Depende de: —
+  - Nota: módulo `github.com/deivi/api-gateway` (supuesto: ajustar si el repo de GitHub es otro), `go 1.27.2`, golangci-lint v2.15 con depguard en 4 reglas (platform, domain, hot-path, admin); se probó que `gateway → platform/db` falla. `make rules` sale con error hasta T-48.
+
+- [ ] **T-02** — Configuración validada al arrancar · M
+  - Qué: `internal/config`: lee env + `.env` (godotenv sin pisar reales), valida formatos, largos mínimos y tokens distintos, defaults de fuente §10, constantes con nombre (puerto 9090, intervalos, TTL, pool). `.env.example` completo.
+  - Cubre: HU-27 (CA-27.1 a CA-27.7)
+  - Archivos: `internal/config/config.go`, `config_test.go`, `.env.example`
+  - Hecho cuando: tests de tabla por cada variable obligatoria, formato inválido, largo mínimo, tokens repetidos, JWKS + secreto, precedencia de variables reales; el error nombra la variable.
+  - Depende de: T-01
+
+- [ ] **T-03** — Imagen `scratch` y chequeo de tamaño · S · [P]
+  - Qué: Dockerfile multi-stage (`CGO_ENABLED=0`, `-trimpath -ldflags "-s -w"`, CA certs, `USER 65532`); flag `-healthcheck` (GET `localhost:9090/healthz`); `make build` falla si la imagen pesa ≥ 20 MB.
+  - Cubre: HU-33 (CA-33.1, parte de tamaño y certificados)
+  - Archivos: `Dockerfile`, `.dockerignore`, `cmd/gateway/main.go`, `Makefile`
+  - Hecho cuando: `make build` construye y reporta < 20 MB; `-healthcheck` sale ≠ 0 sin servidor.
+  - Depende de: T-01
+
+- [ ] **T-04** — Pipeline de CI · S
+  - Qué: GitHub Actions: lint (incluye gofumpt), `go test -race`, integración (Docker del runner), `govulncheck`, `docker build` + tamaño. `promtool` se suma en T-48.
+  - Cubre: — (RNF-05, RNF-09)
+  - Archivos: `.github/workflows/ci.yml`
+  - Hecho cuando: el workflow es válido (`actionlint` o corrida local con `act` si está) y los mismos comandos pasan en local.
+  - Depende de: T-01, T-03
+
+- [ ] **T-05** — Preparación de Graphify · S
+  - Qué: `.graphifyignore` con `docs/` y `prototipos/`; `graphify update .`; `graphify hook install`.
+  - Cubre: —
+  - Archivos: `.graphifyignore`, `.gitignore`
+  - Hecho cuando: `graphify query "config"` devuelve nodos de `internal/config`; el hook queda instalado.
+  - Depende de: T-01 a T-04
+
+## Fase 1 · Esqueleto funcionando
+
+Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-registra desde su OpenAPI y una request por `:8080` llega a `echo` y responde 200.
+
+- [ ] **T-06** — Base de datos y migraciones embebidas · M
+  - Qué: `platform/db`: pgxpool, helper de transacción, goose con `embed.FS` y lock de sesión; migración `00001_init` (services, routes, api_keys, audit_log, config_state con fila id = 1, índices de §6).
+  - Cubre: HU-26 (CA-26.3, CA-26.4)
+  - Archivos: `internal/platform/db/{pool.go,tx.go,migrate.go}`, `migrations/00001_init.sql`, `migrate_integration_test.go`
+  - Hecho cuando: test de integración sube → baja → sube con esquema idéntico (comparando `information_schema`); dos migradores concurrentes: uno aplica, el otro espera.
+  - Depende de: T-02
+
+- [ ] **T-07** — Utilidades HTTP y logger base · S · [P]
+  - Qué: `platform/httpx`: `Error(w, r, status, msg)` en texto plano, request id (reusa `X-Request-ID` o genera ≥ 64 bits hex), IP del cliente con `TRUSTED_PROXIES`, helpers JSON. `obs`: `slog` JSON a stdout, nivel INFO.
+  - Cubre: HU-28 (CA-28.4)
+  - Archivos: `internal/platform/httpx/*.go`, `internal/obs/log.go`
+  - Hecho cuando: tests de request id (reuso, generado, presente en errores), de IP (con y sin proxy confiable) y de `Error`.
+  - Depende de: T-01
+
+- [ ] **T-08** — Tabla de rutas y búsqueda · M · [P]
+  - Qué: `routing`: tipos `Route`/`Table`, prefijo estático (RN-01), normalización del path y rechazo de `%2F`/`%2E` (RN-25), constructor que solo incluye servicios activos y ordena por largo de prefijo, `Lookup(method, host, path)` con filtro de método. Benchmark con 1 000 rutas.
+  - Cubre: HU-01 (CA-01.1 a CA-01.8)
+  - Archivos: `internal/routing/{route.go,table.go,normalize.go}`, `*_test.go`, `table_bench_test.go`
+  - Hecho cuando: tests de cada CA; benchmark y test de p99 < 1 ms con 1 000 rutas (RNF-01).
+  - Depende de: T-01
+
+- [ ] **T-09** — Registro de servicios (sin descubrimiento) · M
+  - Qué: `catalog`: modelos y repos de servicios y rutas (SQL a mano), `Register` con validación, defaults, `/` final del prefijo, upsert `ON CONFLICT (name)` con `FOR UPDATE`, reactivación, `version + 1`, `pg_notify` y fila de auditoría en la misma transacción.
+  - Cubre: HU-16 (CA-16.1 a CA-16.6), HU-23 (CA-23.1, escrituras de registro)
+  - Archivos: `internal/catalog/{service.go,route.go,repo.go,register.go}`, `internal/audit/write.go`, tests de integración
+  - Hecho cuando: tests de integración de alta, re-registro, reactivación (`manual` y `health`), validaciones 400 y auditoría escrita en la transacción.
+  - Depende de: T-06
+
+- [ ] **T-10** — Descubrimiento OpenAPI básico · M
+  - Qué: descarga `<upstream_url>/openapi.json` (timeout 10 s, tope `MAX_BODY_BYTES`), una ruta por operación con defaults (`source = openapi`, `strip_prefix = true`, método en mayúsculas), ignora claves no-método, versión body vs `info.version`, errores 502 `registration failed: <motivo>` sin cambios.
+  - Cubre: HU-17 (CA-17.1, CA-17.4, CA-17.5), HU-16 (CA-16.7)
+  - Archivos: `internal/catalog/{discovery.go,openapi.go}`, tests con `httptest`
+  - Hecho cuando: tests de armado de `path_pattern` (con y sin prefijo, path `/`), claves ignoradas, cada tipo de fallo de descarga sin cambios en la base.
+  - Depende de: T-09
+
+- [ ] **T-11** — Recarga atómica de la tabla · M
+  - Qué: `routing.Reloader`: lee servicios activos y rutas de `catalog` + versión, construye y reemplaza con `atomic.Pointer` bajo mutex, descarta versiones ≤ a la cargada; `Current()`.
+  - Cubre: HU-25 (CA-25.2, CA-25.3, CA-25.6), HU-01 (CA-01.6 con datos reales)
+  - Archivos: `internal/routing/reloader.go`, `reloader_test.go`, `reloader_integration_test.go`
+  - Hecho cuando: test de 100 lectores + recarga cada 1 ms durante 1 s con `-race`, versión uniforme por lectura y p99 < 1 ms; integración: servicio inactivo fuera de la tabla.
+  - Depende de: T-08, T-09
+
+- [ ] **T-12** — Pipeline mínimo y proxy · M
+  - Qué: `gateway`: logging (request id + writer con `Hijacker`/`Flusher`/`Unwrap`), RouteMatch (normaliza, 400/404), Proxy con `ReverseProxy.Rewrite` (strip de prefijo, `X-Forwarded-*`, `X-Request-ID`), `Transport` con pool 200/20/90 s, un solo `upstream_url`, `ErrorHandler` a 502.
+  - Cubre: HU-04 (CA-04.1 a CA-04.7), RNF-10
+  - Archivos: `internal/gateway/{server.go,logging.go,routematch.go,proxy.go}`, tests con `httptest`
+  - Hecho cuando: tests de cada CA de HU-04 contra un upstream falso; test de configuración del pool.
+  - Depende de: T-07, T-11
+
+- [ ] **T-13** — Servidor de administración y roles · M
+  - Qué: `admin`: servidor 9090 con `ServeMux`, middleware de roles (`subtle.ConstantTimeCompare` contra todos los tokens), `MaxBytesReader`, `/healthz`, `/readyz` (tabla + base < 1 s), `POST /gateway/register` que recarga antes de responder. Hasta tener tabla solo atiende `/healthz`, `/readyz` y `/metrics` (D-16).
+  - Cubre: HU-24 (CA-24.1 a CA-24.7), HU-32 (CA-32.1, CA-32.2, CA-32.3 sin `shutting down`), HU-16 (CA-16.8), HU-25 (CA-25.1, `/readyz`)
+  - Archivos: `internal/admin/{server.go,roles.go,register.go,health.go}`, tests
+  - Hecho cuando: tests de matriz rol × endpoint, roles no configurados inexistentes, 413, `/readyz` 503 sin tabla y con base lenta.
+  - Depende de: T-07, T-10, T-11
+
+- [ ] **T-14** — Arranque, compose y servicio de ejemplo · M
+  - Qué: `app`: orden de arranque D-16 (config → admin → base → migraciones → tabla → público), salida ≠ 0 con log ERROR. `compose.yaml` (Postgres, Redis, gateway, `echo`). `examples/echo` con `openapi.json`, `/health` y auto-registro con `REGISTER_TOKEN`. README inicial con `host.docker.internal`. Test e2e de punta a punta.
+  - Cubre: HU-26 (CA-26.1), HU-25 (CA-25.1, puerto público cerrado), HU-33 (CA-33.1 llamada HTTPS, CA-33.2, CA-33.3)
+  - Archivos: `internal/app/app.go`, `cmd/gateway/main.go`, `compose.yaml`, `examples/echo/*`, `test/e2e/smoke_test.go`, `README.md`
+  - Hecho cuando: `go test -tags e2e ./test/e2e/...` levanta el compose, `echo` queda registrado y la request responde 200; integración: base caída → código ≠ 0.
+  - Depende de: T-12, T-13
+
+## Fase 2 · Enrutamiento y administración de rutas
+
+- [ ] **T-15** — Reparto canary por peso · S · [P]
+  - Qué: selección por peso entre candidatas del mismo prefijo, peso 0 excluido, suma 0 → `created_at` más antiguo (desempate por `id`), reparto tras filtrar método.
+  - Cubre: HU-02 (CA-02.1 a CA-02.5)
+  - Archivos: `internal/routing/{weight.go,weight_test.go}`
+  - Hecho cuando: 10 000 sorteos con semilla dentro de ±2 puntos; tests de peso 0, suma 0 y método.
+  - Depende de: Fase 1
+
+- [ ] **T-16** — Rutas manuales: crear, listar y borrar · M · [P]
+  - Qué: `POST/GET/DELETE /gateway/routes`, validación de campos, métodos normalizados, 409 por índice único, 404 por id inválido, auditoría; helper común de escritura (500 `internal error` / `table rebuild failed` con auditoría `error`).
+  - Cubre: HU-18 (CA-18.1, CA-18.2, CA-18.3, CA-18.6, CA-18.7, CA-18.8, CA-18.9)
+  - Archivos: `internal/catalog/routes.go`, `internal/admin/routes.go`, tests de integración
+  - Hecho cuando: tests de integración por cada CA, incluido el fallo de reconstrucción simulado.
+  - Depende de: Fase 1
+
+- [ ] **T-17** — Rutas: edición parcial · S
+  - Qué: `PATCH /gateway/routes/{id}` con `map[string]json.RawMessage`, campos no editables, `pinned_fields` en rutas descubiertas, 409 si queda igual a otra.
+  - Cubre: HU-18 (CA-18.3 en edición, CA-18.4, CA-18.5)
+  - Archivos: `internal/catalog/routes.go`, `internal/admin/routes.go`, tests
+  - Hecho cuando: tests de subconjunto de campos, cada campo no editable y `pinned_fields`.
+  - Depende de: T-16
+
+- [ ] **T-18** — Peso, rate limit y upstreams en caliente · S
+  - Qué: `PATCH …/weight`, `PATCH …/rate-limit`, `PUT …/upstreams` con sus validaciones, `pinned_fields` y auditoría.
+  - Cubre: HU-19 (CA-19.1 a CA-19.4)
+  - Archivos: `internal/catalog/routes.go`, `internal/admin/routes.go`, tests
+  - Hecho cuando: tests de integración por endpoint; la request siguiente en la misma instancia ve el cambio.
+  - Depende de: T-16
+
+- [ ] **T-19** — Baja y desactivación de servicios · S · [P]
+  - Qué: `DELETE /gateway/services/{name}` (cascada) y `POST …/deactivate` (`manual`), auditoría.
+  - Cubre: HU-20 (CA-20.1 a CA-20.4)
+  - Archivos: `internal/catalog/services.go`, `internal/admin/services.go`, tests
+  - Hecho cuando: tests de integración de cascada, desactivación (rutas fuera de la tabla), reactivación al registrar y 404.
+  - Depende de: Fase 1
+
+- [ ] **T-20** — Extensiones `x-gateway-*` del núcleo · S
+  - Qué: leer las extensiones de RN-24 (núcleo) con sus defaults y `retry_count` 2; validarlas con los validadores de T-16; 502 `invalid <extensión> in <MÉTODO> <path>`.
+  - Cubre: HU-17 (CA-17.2, CA-17.3, CA-17.6)
+  - Archivos: `internal/catalog/{openapi.go,discovery.go}`, `testdata/orders_openapi.json`
+  - Hecho cuando: el ejemplo de fuente §9.3 crea exactamente las 3 rutas esperadas; tests de cada extensión inválida sin cambios.
+  - Depende de: T-16
+
+- [ ] **T-21** — Re-registro: sincronización de rutas descubiertas · M
+  - Qué: diff spec ↔ rutas `openapi`: crear, actualizar respetando `pinned_fields`, borrar las que salen, `initial_weight` solo al crear, no pisar manuales (WARN), cambio de prefijo con ids nuevos, todo en una transacción.
+  - Cubre: HU-17 (CA-17.7 a CA-17.11)
+  - Archivos: `internal/catalog/sync.go`, `sync_integration_test.go`
+  - Hecho cuando: tests de integración por cada CA, incluido un fallo inyectado a mitad que deja todo igual.
+  - Depende de: T-17, T-20
+
+- [ ] **T-22** — Propagación entre instancias · M · [P]
+  - Qué: listener `LISTEN gateway_config` en conexión dedicada con reconexión y backoff (recarga al reconectar), recarga de respaldo cada 30 s que compara la versión antes de reconstruir. Test "cero SQL en el camino caliente" con `pgx.QueryTracer`.
+  - Cubre: HU-25 (CA-25.4, CA-25.5), HU-19 (CA-19.5), RNF-01 (sin SQL), RNF-02, RNF-03
+  - Archivos: `internal/platform/db/listener.go`, `internal/routing/reloader.go`, tests de integración
+  - Hecho cuando: integración con 2 instancias en el proceso: escritura en A visible en B < 5 s; sin aviso, B recarga a los 30 s (`synctest`); 0 consultas durante 1 000 requests.
+  - Depende de: Fase 1
+
+- [ ] **T-23** — Perfil `multi` del compose · S
+  - Qué: `gateway-2` en el perfil `multi` (8081, `127.0.0.1:9092`); e2e de propagación entre contenedores.
+  - Cubre: HU-33 (CA-33.4), HU-25 (CA-25.4 e2e)
+  - Archivos: `compose.yaml`, `test/e2e/propagation_test.go`
+  - Hecho cuando: el e2e cambia un peso en `gateway` y `gateway-2` lo aplica en < 5 s.
+  - Depende de: T-18, T-22
+
+## Fase 3 · Borde y autenticación
+
+- [ ] **T-24** — CORS y límite de body · S · [P]
+  - Qué: etapas CORS (orígenes, `*` sin credenciales, preflight 204, `CORS_ALLOW_HEADERS`) y SizeLimit (`Content-Length` y `MaxBytesReader`); `ModifyResponse` descarta `Access-Control-*`.
+  - Cubre: HU-06 (CA-06.1 a CA-06.6), HU-07 (CA-07.1 a CA-07.3)
+  - Archivos: `internal/gateway/{cors.go,sizelimit.go}`, tests
+  - Hecho cuando: tests por CA, incluido el body chunked que supera el límite sin llegar completo al upstream.
+  - Depende de: Fase 2
+
+- [ ] **T-25** — Contrato de autenticación y scopes · S · [P]
+  - Qué: `auth.Provider`, `Identity`, `Registry`, tipo `none`, tipo desconocido → 401, chequeo de scopes (todos), identidad en el contexto; etapa Auth en el pipeline.
+  - Cubre: HU-10 (CA-10.1 a CA-10.5)
+  - Archivos: `internal/auth/{provider.go,registry.go,scopes.go}`, `internal/gateway/auth.go`, tests
+  - Hecho cuando: un proveedor de prueba registrado con un tipo nuevo autentica sin tocar el pipeline; tests de scopes y de contexto.
+  - Depende de: Fase 2
+
+- [ ] **T-26** — Filtros de headers y anti-suplantación · S
+  - Qué: borrar `X-User-ID`/`X-User-Scopes` entrantes; filtros `InjectUserHeaders`, `AddRequestHeader`, `RemoveRequestHeader` en orden; nombre desconocido ignorado.
+  - Cubre: HU-11 (CA-11.1 a CA-11.4)
+  - Archivos: `internal/gateway/filters.go`, tests
+  - Hecho cuando: tests por CA con upstream falso que registra los headers.
+  - Depende de: T-25
+
+- [ ] **T-27** — JWT con secreto HMAC · M
+  - Qué: proveedor `jwt` con `golang-jwt/jwt/v5`: `WithValidMethods`, `exp` obligatorio, leeway 60 s, `iss`/`aud` opcionales, `scopes`/`scope`, mensajes 401 de CA-08.4/08.5.
+  - Cubre: HU-08 (CA-08.1, CA-08.4, CA-08.5, CA-08.6)
+  - Archivos: `internal/auth/jwt.go`, `jwt_test.go`
+  - Hecho cuando: tests de tabla con reloj inyectable (59 s / 61 s, `none`, firma mala, `nbf`, `iss`, `aud`).
+  - Depende de: T-25
+
+- [ ] **T-28** — JWKS con caché · M
+  - Qué: descarga con timeout 5 s, caché 10 min, refresco forzado por `kid` desconocido como máximo 1/min con `singleflight`, parseo RSA/EC con stdlib, claves anteriores ante fallo, 401 si nunca se descargó; no afecta arranque ni `/readyz`.
+  - Cubre: HU-08 (CA-08.2, CA-08.3, CA-08.7)
+  - Archivos: `internal/auth/jwks.go`, `jwks_test.go`
+  - Hecho cuando: tests con `httptest` y reloj inyectable para refresco, `kid` desconocido, límite por minuto y JWKS caído.
+  - Depende de: T-27
+
+- [ ] **T-29** — Cliente Redis con arranque degradado · S · [P]
+  - Qué: `platform/redisx`: cliente con timeout de 50 ms por operación en el camino caliente; en `app`, si Redis no responde al arrancar, log ERROR y reconexión en segundo plano.
+  - Cubre: HU-26 (CA-26.2), HU-32 (CA-32.4)
+  - Archivos: `internal/platform/redisx/client.go`, `internal/app/app.go`, tests de integración
+  - Hecho cuando: integración con Redis detenido: el proceso arranca, `/readyz` 200 y, al levantar Redis, se conecta.
+  - Depende de: Fase 2
+
+- [ ] **T-30** — API keys: crear, listar y revocar · M
+  - Qué: `apikeys`: `gw_` + 64 hex de `crypto/rand`, SHA-256 en la base, validaciones, listado sin clave ni hash, revocación con borrado de caché `apikey:<hash>`; endpoints en `admin` con auditoría sin secretos.
+  - Cubre: HU-21 (CA-21.1 a CA-21.4)
+  - Archivos: `internal/apikeys/{key.go,repo.go,service.go}`, `internal/admin/apikeys.go`, tests de integración
+  - Hecho cuando: tests de integración por CA; la auditoría no contiene la clave ni el hash.
+  - Depende de: T-29
+
+- [ ] **T-31** — API keys en el pipeline · M
+  - Qué: proveedor `apikey`: `X-API-Key` o `?api_key=` (se quita de la query), caché 60 s (incluye "no existe"), fallback a la base con Redis caído, motivos 401, restricción por `service_id` (403 antes que scopes), `last_used_at` en segundo plano (timeout 2 s).
+  - Cubre: HU-09 (CA-09.1 a CA-09.9)
+  - Archivos: `internal/apikeys/lookup.go`, `internal/auth/apikey.go`, tests (miniredis + integración)
+  - Hecho cuando: tests por CA, incluido TTL con `FastForward`, Redis detenido y revocación con efecto inmediato.
+  - Depende de: T-25, T-30
+
+- [ ] **T-32** — Rotación de API keys · S
+  - Qué: `POST /gateway/apikeys/{id}/rotate` con `grace_seconds`, copia de atributos, `rotated_from`, vencimiento de la vieja e invalidación de su caché.
+  - Cubre: HU-22 (CA-22.1 a CA-22.4)
+  - Archivos: `internal/apikeys/rotate.go`, `internal/admin/apikeys.go`, tests
+  - Hecho cuando: con `grace_seconds = 60` y reloj inyectable, ambas pasan a los 59 s y la vieja da 401 `API key is expired` a los 61 s.
+  - Depende de: T-31
+
+## Fase 4 · Resiliencia
+
+- [ ] **T-33** — Métricas base · M · [P]
+  - Qué: registro propio con las 9 métricas de fuente §11.2, colectores Go y de proceso, buckets de CA-29.3, `/metrics` en admin (sin `register`), `service = unknown`, `gateway_config_version` desde el Reloader.
+  - Cubre: HU-29 (CA-29.1, CA-29.2, CA-29.3, CA-29.6)
+  - Archivos: `internal/obs/metrics.go`, `internal/admin/metrics.go`, `internal/gateway/logging.go`, tests
+  - Hecho cuando: test que raspa `/metrics` y verifica nombres, etiquetas y buckets; `/metrics` en 8080 da 404; integración con 2 instancias: versiones distintas antes de recargar e iguales después.
+  - Depende de: Fase 3
+
+- [ ] **T-34** — Rate limit: ventana deslizante en Redis · M · [P]
+  - Qué: `ratelimit.Limiter` con script Lua (ZSET por clave, ambos límites en un `EVALSHA`, hora del gateway), cálculo de `Retry-After` y de cupo restante.
+  - Cubre: HU-12 (CA-12.1, CA-12.2, CA-12.3, CA-12.5)
+  - Archivos: `internal/ratelimit/{sliding_window.lua,limiter.go}`, tests (miniredis + integración)
+  - Hecho cuando: test de 60 requests en 0–59 s, 429 en 59,9 s y paso en 60,1 s; integración con 2 limitadores contra el mismo Redis.
+  - Depende de: Fase 3
+
+- [ ] **T-35** — Rate limit: etapa del pipeline · M
+  - Qué: etapa RateLimit: cliente por `user_id` o IP (`TRUSTED_PROXIES`), límite de ruta + consumidor, headers `X-RateLimit-*` del más ajustado, 429 con `Retry-After`, falla abierta con métrica.
+  - Cubre: HU-12 (CA-12.4, CA-12.5, CA-12.6, CA-12.7, CA-12.8)
+  - Archivos: `internal/gateway/ratelimit.go`, tests
+  - Hecho cuando: tests por CA; con Redis detenido pasa y `gateway_ratelimit_store_errors_total` sube 1.
+  - Depende de: T-33, T-34
+
+- [ ] **T-36** — Circuit breaker por servicio · S · [P]
+  - Qué: `resilience.Breakers` en memoria: cerrado/abierto/semiabierto con una sola prueba, cooldown desde el último fallo, parámetros que cambian en caliente.
+  - Cubre: HU-14 (CA-14.1, CA-14.2, CA-14.3, CA-14.4, CA-14.6)
+  - Archivos: `internal/resilience/breaker.go`, `breaker_test.go`
+  - Hecho cuando: tests con reloj inyectable de cada transición y de concurrencia en semiabierto con `-race`.
+  - Depende de: Fase 3
+
+- [ ] **T-37** — Expulsión pasiva y presupuesto de reintentos · S · [P]
+  - Qué: `resilience.Ejector` (5 errores consecutivos → fuera 30 s) y `Budgets` (20 % de requests en 10 s por servicio).
+  - Cubre: HU-03 (CA-03.2 unitario), HU-13 (CA-13.8 unitario)
+  - Archivos: `internal/resilience/{ejector.go,budget.go}`, tests
+  - Hecho cuando: tests con reloj inyectable: vuelve a los 30 s exactos; con 100 requests y 20 reintentos, `TryRetry` da false.
+  - Depende de: Fase 3
+
+- [ ] **T-38** — Balanceo entre instancias · M
+  - Qué: `Transport` propio: round-robin sobre instancias sanas (no expulsadas), todas si ninguna está sana, otra instancia en el reintento, `upstream_url` si la lista está vacía, timeout por intento (`≤ 0` → 5 s).
+  - Cubre: HU-03 (CA-03.1 a CA-03.5), HU-13 (CA-13.7)
+  - Archivos: `internal/gateway/{transport.go,balancer.go}`, tests
+  - Hecho cuando: tests con 3 `httptest.Server` por CA.
+  - Depende de: T-37
+
+- [ ] **T-39** — Reintentos, plazo total y tope de body · M
+  - Qué: reintentos ante red/timeout/502/503/504 con backoff 50/100 ms, regla de idempotencia con `httptrace.WroteHeaders`, body guardado solo si ≤ 1 MB (`retryBodyMaxBytes`, D-23) y `GetBody`, streaming en el resto, presupuesto, `REQUEST_DEADLINE_MS` → 504, 502 `upstream unavailable`.
+  - Cubre: HU-13 (CA-13.1 a CA-13.6, CA-13.8, CA-13.9, CA-13.10)
+  - Archivos: `internal/gateway/{transport.go,retry.go}`, tests
+  - Hecho cuando: tests por CA, incluidos 1 048 576 bytes (reintenta), 1 048 577 bytes (un intento) y chunked (un intento, streaming verificado sin leer entero).
+  - Depende de: T-38
+
+- [ ] **T-40** — Breaker en el proxy y métricas de fallo · M
+  - Qué: consultar el breaker por intento (503 `service unavailable` si está abierto), definir fallo según RN-11, breaker compartido por servicio, etiqueta `reason` y gauge del breaker.
+  - Cubre: HU-14 (CA-14.1 de punta a punta, CA-14.5, CA-14.7), HU-29 (CA-29.4, CA-29.5 parte breaker)
+  - Archivos: `internal/gateway/{transport.go,proxy.go}`, `internal/obs/collector.go`, tests
+  - Hecho cuando: un test por cada `reason` (`timeout`, `connection`, `5xx`, `circuit_open`, `deadline`); 3 + 2 fallos en dos rutas abren el circuito.
+  - Depende de: T-33, T-36, T-39
+
+- [ ] **T-41** — Health poller: lock y chequeos · M · [P]
+  - Qué: `health.Poller` cada 30 s con lock `lock:health-poller` (45 s, renovado), unión de instancias por servicio, GET en paralelo con timeout 5 s, conteo en `health:instances`, `pg_notify('gateway_health')`, se detiene con el contexto; sin Redis no corre.
+  - Cubre: HU-15 (CA-15.1, CA-15.2, CA-15.5, CA-15.7, CA-15.8)
+  - Archivos: `internal/health/{poller.go,store.go}`, tests (`synctest` + integración)
+  - Hecho cuando: integración con 2 pollers: uno chequea y el otro toma el lock al vencer; apagado sin chequeos a medio hacer.
+  - Depende de: T-29
+
+- [ ] **T-42** — Salud aplicada al tráfico · M
+  - Qué: desactivar el servicio (`health`) cuando todas sus instancias superan el umbral y reactivarlo solo; auditoría `health-poller` y logs WARN; snapshot local (aviso + cada 30 s) usado por el balanceo; gauge `gateway_upstream_healthy`.
+  - Cubre: HU-15 (CA-15.3, CA-15.4, CA-15.6), HU-03 (CA-03.6, CA-03.7), HU-29 (CA-29.5 parte salud)
+  - Archivos: `internal/health/{apply.go,snapshot.go}`, `internal/gateway/balancer.go`, tests de integración
+  - Hecho cuando: integración: instancia en umbral excluida en otra instancia del gateway; un solo fallo no la excluye; `manual` no se reactiva.
+  - Depende de: T-38, T-41
+
+- [ ] **T-43** — Proxy de WebSocket · M
+  - Qué: upgrade por `ReverseProxy` (headers `Sec-WebSocket-*`, `wss` con upstream `https`), 502 `websocket proxy failed` + fallo al breaker, sin timeout de escritura, registro de conexiones tomadas para el apagado.
+  - Cubre: HU-05 (CA-05.1 a CA-05.6), HU-28 (CA-28.5 parte WebSocket)
+  - Archivos: `internal/gateway/{websocket.go,hijack.go}`, tests; ruta WS en `examples/echo`
+  - Hecho cuando: tests con un upstream WS falso (eco bidireccional, handshake fallido, TLS, conexión que supera 1 s de timeout de escritura y sigue abierta); el log registra 101.
+  - Depende de: T-40
+
+## Fase 5 · Auditoría y operación
+
+- [ ] **T-44** — Auditoría: rechazos y consulta · M · [P]
+  - Qué: auditar escrituras rechazadas (401 `anonymous`, 403 con rol, 400) desde el middleware; `GET /gateway/audit` con filtros, cursor `base64url(at:id)`, `limit` 100 / tope 1000; revisar que toda escritura audite sin secretos.
+  - Cubre: HU-23 (CA-23.1 a CA-23.5)
+  - Archivos: `internal/audit/{query.go,cursor.go}`, `internal/admin/{audit.go,roles.go}`, tests de integración
+  - Hecho cuando: tests de integración de cada filtro, paginación hasta `next_cursor = null`, `limit` inválido, filas conservadas tras borrar un servicio y una prueba por cada acción de §7.3.
+  - Depende de: Fase 4
+
+- [ ] **T-45** — Logs completos · S · [P]
+  - Qué: una línea `request` con todos los campos de CA-28.1, path sin query, nivel por status, eventos de ciclo de vida, administración y poller.
+  - Cubre: HU-28 (CA-28.1, CA-28.2, CA-28.3, CA-28.5 parte streaming, CA-28.6)
+  - Archivos: `internal/gateway/logging.go`, `internal/obs/log.go`, tests
+  - Hecho cuando: tests que capturan el JSON: una línea por request (RNF-12), sin `api_key`, niveles correctos y eventos presentes.
+  - Depende de: Fase 4
+
+- [ ] **T-46** — Trazas OpenTelemetry · M · [P]
+  - Qué: `otlptracehttp` + `ParentBased(TraceIDRatioBased)`, propagador W3C, spans raíz/Auth/RateLimit/intento, `traceparent` al upstream, `trace_id` en el log; sin endpoint no hay trazas.
+  - Cubre: HU-31 (CA-31.1 a CA-31.4)
+  - Archivos: `internal/obs/trace.go`, `internal/gateway/*.go`, tests con exportador en memoria
+  - Hecho cuando: tests de muestreo (1, 0, `traceparent` respetado), spans esperados y header propagado; `make build` sigue < 20 MB.
+  - Depende de: Fase 4
+
+- [ ] **T-47** — Apagado ordenado y timeouts de servidor · M · [P]
+  - Qué: SIGTERM/SIGINT → `/readyz` 503 `shutting down`, `public.Shutdown` con 15 s, cierre de conexiones tomadas, luego poller, listener, admin y pools; timeouts 10/60/120 s y 5 s.
+  - Cubre: HU-26 (CA-26.5, CA-26.6, CA-26.7), HU-32 (CA-32.3 `shutting down`)
+  - Archivos: `internal/app/{app.go,shutdown.go}`, tests de integración
+  - Hecho cuando: integración: request de 10 s termina bien, conexión nueva rechazada, admin responde durante el drenaje; a los 15 s se corta (RNF-06).
+  - Depende de: Fase 4
+
+- [ ] **T-48** — Prometheus y reglas de alerta · M · [P]
+  - Qué: `deploy/prometheus/{prometheus.yml,alerts.yml,alerts_test.yml}` con las 10 alertas de fuente §11.3; Prometheus v3 en el compose (9091, token de lectura como secreto, 15 s); `make rules` y paso `promtool` en CI.
+  - Cubre: HU-30 (CA-30.1 a CA-30.4)
+  - Archivos: `deploy/prometheus/*`, `compose.yaml`, `Makefile`, `.github/workflows/ci.yml`
+  - Hecho cuando: `make rules` pasa `check rules` y `test rules` (cada alerta dispara a su duración y no un intervalo antes); el target aparece `up` en la UI.
+  - Depende de: Fase 4
+
+## Fase 6 · Deseables
+
+Cada una agrega su propia migración. Las dependencias entre ellas son solo por el orden de las migraciones y por los campos compartidos en `catalog`.
+
+- [ ] **T-49** — Enrutamiento por host · M
+  - Qué: migración con `routes.host`; validación (sin puerto ni `*`) en API y en `x-gateway-host`; filtro por host en `Lookup` y preferencia por host específico.
+  - Cubre: HU-35 (CA-35.1 a CA-35.4)
+  - Archivos: `internal/platform/db/migrations/00002_route_host.sql`, `internal/catalog/*`, `internal/routing/table.go`, tests
+  - Hecho cuando: tests por CA en `routing` y validación en API (400) y registro (502).
+  - Depende de: Fase 5
+
+- [ ] **T-50** — Canary por header o cookie · M
+  - Qué: migración con `canary_match`; validación en API y `x-gateway-canary-match`; selección según RN-02.
+  - Cubre: HU-34 (CA-34.1 a CA-34.5)
+  - Archivos: `migrations/00003_canary_match.sql`, `internal/catalog/*`, `internal/routing/weight.go`, tests
+  - Hecho cuando: tests por CA.
+  - Depende de: T-49
+
+- [ ] **T-51** — Listas de IPs por ruta · M
+  - Qué: migración con `ip_allow`/`ip_deny` (`cidr[]`); validación con `netip.ParsePrefix`; etapa IPFilter entre RouteMatch y Auth.
+  - Cubre: HU-39 (CA-39.1 a CA-39.5)
+  - Archivos: `migrations/00004_route_ip_lists.sql`, `internal/catalog/*`, `internal/gateway/ipfilter.go`, tests
+  - Hecho cuando: tests por CA, incluida IP detrás de proxy confiable.
+  - Depende de: T-50
+
+- [ ] **T-52** — Caché de respuestas · M
+  - Qué: migración con `cache_enabled`; caché en Redis dentro de Proxy según CA-36.1–36.4 (clave con `Vary`, tope 1 MB), `X-Cache`, falla abierta.
+  - Cubre: HU-36 (CA-36.1 a CA-36.7)
+  - Archivos: `migrations/00005_route_cache.sql`, `internal/gateway/cache.go`, tests (miniredis)
+  - Hecho cuando: tests por CA con `FastForward` para el vencimiento.
+  - Depende de: T-51
+
+- [ ] **T-53** — Compresión de respuestas · S · [P]
+  - Qué: gzip (stdlib) y br (`andybalholm/brotli`) según `Accept-Encoding`, tipos y tamaño; excluye ya comprimidas, SSE, gRPC y WebSocket.
+  - Cubre: HU-37 (CA-37.1 a CA-37.4)
+  - Archivos: `internal/gateway/compress.go`, tests
+  - Hecho cuando: tests por CA, incluida la igualdad byte a byte tras descomprimir; imagen < 20 MB.
+  - Depende de: Fase 5
+
+- [ ] **T-54** — Schemas OpenAPI en el descubrimiento · M
+  - Qué: migración con `services.validate_requests` y `routes.request_schema`; con `kin-openapi`, guardar el schema de cada operación con `$ref` internos resueltos, WARN por `$ref` externos, 502 por `$ref` interno inexistente.
+  - Cubre: HU-40 (CA-40.1, CA-40.2, CA-40.5)
+  - Archivos: `migrations/00006_request_validation.sql`, `internal/catalog/{openapi.go,schema.go}`, tests
+  - Hecho cuando: tests con specs de prueba para cada caso de `$ref`.
+  - Depende de: T-52
+
+- [ ] **T-55** — Etapa de validación de requests · M
+  - Qué: etapa entre RateLimit y Filters: parámetros de path/query/header y body `application/json`; 400 `invalid request: <detalle>`; body intacto para el upstream.
+  - Cubre: HU-40 (CA-40.3, CA-40.4, CA-40.5, CA-40.6, CA-40.7)
+  - Archivos: `internal/gateway/validate.go`, tests
+  - Hecho cuando: tests por CA, incluido el orden (sin credencial → 401 antes que 400).
+  - Depende de: T-54
+
+- [ ] **T-56** — TLS y mTLS hacia upstreams · M
+  - Qué: migración con `services.tls_profile`; carga de `TLS_PROFILES_DIR/<perfil>/{ca,cert,key}.pem`, `Transport` por perfil, 400 por perfil inexistente, sin opción para saltar verificación.
+  - Cubre: HU-38 (CA-38.1 a CA-38.5)
+  - Archivos: `migrations/00007_service_tls_profile.sql`, `internal/gateway/tls.go`, `internal/catalog/register.go`, tests con certificados generados en el test
+  - Hecho cuando: tests por CA; búsqueda de la clave privada en logs, base y auditoría sin resultados.
+  - Depende de: T-54
+
+- [ ] **T-57** — h2c y HTTP/2 hacia upstreams · M
+  - Qué: `http.Protocols` con h2c en el puerto público; migración con `services.http2`; h2 por ALPN o h2c según el servicio.
+  - Cubre: HU-41 (CA-41.1, CA-41.2)
+  - Archivos: `migrations/00008_service_http2.sql`, `internal/gateway/{server.go,transport.go}`, tests
+  - Hecho cuando: tests con cliente h2c y upstreams h2 (TLS) y h2c.
+  - Depende de: T-56
+
+- [ ] **T-58** — gRPC a través del gateway · M
+  - Qué: conservar `TE`/`Trailer` y trailers `grpc-*`; cortes en formato gRPC (RN-22) en `httpx.Error`; streams exentos de deadline y timeout de escritura; status HTTP equivalente en logs y métricas. E2e en el compose.
+  - Cubre: HU-41 (CA-41.3 a CA-41.6)
+  - Archivos: `internal/gateway/grpc.go`, `internal/platform/httpx/error.go`, `examples/echo` (servicio gRPC de prueba), tests y `test/e2e/grpc_test.go`
+  - Hecho cuando: tests de unario y los tres tipos de streaming con tiempos reducidos a 1 s; mapeo de cada código de RN-22.
+  - Depende de: T-57
+
+## Fase 7 · Pulido
+
+Sin interfaz gráfica: accesibilidad y estados vacíos de UI no aplican (RNF-13); los listados vacíos `[]` ya están en sus tareas.
+
+- [ ] **T-59** — Revisión de seguridad · S · [P]
+  - Qué: checklist de la skill `seguridad` contra RNF-07/RNF-08 (secretos, tiempo constante, query y credenciales fuera de logs/métricas/auditoría, 9090 solo interno, SSRF de `register` documentado); `gosec` y `govulncheck` sin hallazgos abiertos.
+  - Cubre: — (RNF-07, RNF-08)
+  - Archivos: lo que surja; `docs/04-tareas.md` (nota)
+  - Hecho cuando: checklist completo y hallazgos corregidos o registrados como `B-xx`.
+  - Depende de: Fase 6
+
+- [ ] **T-60** — Rendimiento · S · [P]
+  - Qué: prueba de carga k6 contra `echo` (p99 agregado < 5 ms a 1 000 req/s, informativa); repetir benchmark RNF-01 y CA-25.3; revisar memoria con bodies de reintento.
+  - Cubre: — (RNF-01, §14)
+  - Archivos: `test/load/k6.js`, `README.md` (resultados)
+  - Hecho cuando: resultados anotados; si algo no cumple, tarea o `/cambio` propuesto.
+  - Depende de: Fase 6
+
+- [ ] **T-61** — Trazabilidad de criterios · S · [P]
+  - Qué: script (`make trace`) que lista los CA del núcleo de `02-spec.md` y verifica que exista un `TestCA_xx_y` por cada uno.
+  - Cubre: — (RNF-11)
+  - Archivos: `scripts/catrace.go`, `Makefile`
+  - Hecho cuando: `make trace` pasa sin CA faltantes.
+  - Depende de: Fase 6
+
+- [ ] **T-62** — Simplificación · S
+  - Qué: skill `simplificar`: duplicación, código muerto, abstracciones de más y atajos `ponytail:` revisados, sin cambiar comportamiento.
+  - Cubre: —
+  - Archivos: lo que surja
+  - Hecho cuando: suites unitaria, integración y e2e en verde; diff revisado.
+  - Depende de: T-59, T-60, T-61
+
+- [ ] **T-63** — Documentación · S
+  - Qué: README completo (arranque, variables, endpoints, roles, compose, perfil `multi`, alertas, `host.docker.internal`), comentarios del porqué donde falten y CHANGELOG inicial.
+  - Cubre: — (CA-33.3 revisado)
+  - Archivos: `README.md`, `CHANGELOG.md`
+  - Hecho cuando: siguiendo el README desde cero se levanta el compose y se hace una request 200.
+  - Depende de: T-62
+
+## Correcciones
+Bugs `B-xx` registrados por `/arreglar`.
+
+## Cobertura de criterios de aceptación
+
+| CA | Tareas |
+|---|---|
+| CA-01.1 – CA-01.8 | T-08 (CA-01.6 también T-11) |
+| CA-02.1 – CA-02.5 | T-15 |
+| CA-03.1, 03.3, 03.4, 03.5 | T-38 |
+| CA-03.2 | T-37, T-38 |
+| CA-03.6, 03.7 | T-42 |
+| CA-04.1 – CA-04.7 | T-12 |
+| CA-05.1 – CA-05.6 | T-43 |
+| CA-06.1 – CA-06.6 | T-24 |
+| CA-07.1 – CA-07.3 | T-24 |
+| CA-08.1, 08.4, 08.5, 08.6 | T-27 |
+| CA-08.2, 08.3, 08.7 | T-28 |
+| CA-09.1 – CA-09.9 | T-31 |
+| CA-10.1 – CA-10.5 | T-25 |
+| CA-11.1 – CA-11.4 | T-26 |
+| CA-12.1, 12.2, 12.3 | T-34 |
+| CA-12.5 | T-34, T-35 |
+| CA-12.4, 12.6, 12.7, 12.8 | T-35 |
+| CA-13.1 – CA-13.6, 13.9, 13.10 | T-39 |
+| CA-13.7 | T-38 |
+| CA-13.8 | T-37, T-39 |
+| CA-14.1 | T-36, T-40 |
+| CA-14.2, 14.3, 14.4, 14.6 | T-36 |
+| CA-14.5, 14.7 | T-40 |
+| CA-15.1, 15.2, 15.5, 15.7, 15.8 | T-41 |
+| CA-15.3, 15.4, 15.6 | T-42 |
+| CA-16.1 – CA-16.6 | T-09 |
+| CA-16.7 | T-10 |
+| CA-16.8 | T-13 |
+| CA-17.1, 17.4, 17.5 | T-10 |
+| CA-17.2, 17.3, 17.6 | T-20 |
+| CA-17.7 – CA-17.11 | T-21 |
+| CA-18.1, 18.2, 18.6, 18.7, 18.8, 18.9 | T-16 |
+| CA-18.3 | T-16, T-17 |
+| CA-18.4, 18.5 | T-17 |
+| CA-19.1 – CA-19.4 | T-18 |
+| CA-19.5 | T-22 |
+| CA-20.1 – CA-20.4 | T-19 |
+| CA-21.1 – CA-21.4 | T-30 |
+| CA-22.1 – CA-22.4 | T-32 |
+| CA-23.1 | T-09, T-44 |
+| CA-23.2 – CA-23.5 | T-44 |
+| CA-24.1 – CA-24.7 | T-13 |
+| CA-25.1 | T-13, T-14 |
+| CA-25.2, 25.3, 25.6 | T-11 |
+| CA-25.4 | T-22, T-23 |
+| CA-25.5 | T-22 |
+| CA-26.1 | T-14 |
+| CA-26.2 | T-29 |
+| CA-26.3, 26.4 | T-06 |
+| CA-26.5, 26.6, 26.7 | T-47 |
+| CA-27.1 – CA-27.7 | T-02 |
+| CA-28.1, 28.2, 28.3, 28.6 | T-45 |
+| CA-28.4 | T-07 |
+| CA-28.5 | T-43, T-45 |
+| CA-29.1, 29.2, 29.3, 29.6 | T-33 |
+| CA-29.4 | T-40 |
+| CA-29.5 | T-40, T-42 |
+| CA-30.1 – CA-30.4 | T-48 |
+| CA-31.1 – CA-31.4 | T-46 |
+| CA-32.1, 32.2 | T-13 |
+| CA-32.3 | T-13, T-47 |
+| CA-32.4 | T-29 |
+| CA-33.1 | T-03, T-14 |
+| CA-33.2, 33.3 | T-14 |
+| CA-33.4 | T-23 |
+| CA-34.1 – CA-34.5 | T-50 |
+| CA-35.1 – CA-35.4 | T-49 |
+| CA-36.1 – CA-36.7 | T-52 |
+| CA-37.1 – CA-37.4 | T-53 |
+| CA-38.1 – CA-38.5 | T-56 |
+| CA-39.1 – CA-39.5 | T-51 |
+| CA-40.1, 40.2 | T-54 |
+| CA-40.5 | T-54, T-55 |
+| CA-40.3, 40.4, 40.6, 40.7 | T-55 |
+| CA-41.1, 41.2 | T-57 |
+| CA-41.3 – CA-41.6 | T-58 |
+
+RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 → T-03, T-04 · 06 → T-47 · 07/08 → T-59 · 09 → T-04 · 10 → T-12 · 11 → T-61 · 12 → T-45, T-48 · 14 → T-33.
+
+## Historial de cambios
+
+| Versión | Fecha | Cambio |
+|---|---|---|
+| 0.1 | 2026-10-17 | Borrador inicial: 8 fases, 63 tareas; incluye C-01 (CA-13.9, CA-13.10 en T-39). |
