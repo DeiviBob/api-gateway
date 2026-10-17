@@ -1,9 +1,9 @@
 # Plan de tareas — API Gateway
 
-> Estado: APROBADO | Versión: 1.2 | Fecha: 2026-10-17
-> Basado en: 02-spec.md v1.3 · 03-arquitectura.md v1.3
+> Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
+> Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 27 / 78 tareas
+**Progreso:** 27 / 79 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -213,14 +213,14 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
 
 - [ ] **T-16** — Rutas manuales: crear, listar y borrar · M · [P]
   - Qué: `POST/GET/DELETE /gateway/routes`, validación de campos, métodos normalizados, 409 por índice único, 404 por id inválido, auditoría; helper común de escritura (500 `internal error` / `table rebuild failed` con auditoría `error`).
-  - Cubre: HU-18 (CA-18.1, CA-18.2, CA-18.3, CA-18.6, CA-18.7, CA-18.8, CA-18.9)
+  - Cubre: HU-18 (CA-18.1, CA-18.2, CA-18.3, CA-18.6, CA-18.7, CA-18.8, CA-18.9, CA-18.10 en el alta con el chequeo de T-73 · C-04)
   - Archivos: `internal/catalog/routes.go`, `internal/admin/routes.go`, tests de integración
   - Hecho cuando: tests de integración por cada CA, incluido el fallo de reconstrucción simulado.
   - Depende de: Fase 1
 
 - [ ] **T-17** — Rutas: edición parcial · S
   - Qué: `PATCH /gateway/routes/{id}` con `map[string]json.RawMessage`, campos no editables, `pinned_fields` en rutas descubiertas, 409 si queda igual a otra.
-  - Cubre: HU-18 (CA-18.3 en edición, CA-18.4, CA-18.5)
+  - Cubre: HU-18 (CA-18.3 en edición, CA-18.4, CA-18.5, CA-18.10 al editar `path_pattern` · C-04)
   - Archivos: `internal/catalog/routes.go`, `internal/admin/routes.go`, tests
   - Hecho cuando: tests de subconjunto de campos, cada campo no editable y `pinned_fields`.
   - Depende de: T-16
@@ -249,6 +249,7 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
 - [ ] **T-21** — Re-registro: sincronización de rutas descubiertas · M
   - Qué: diff spec ↔ rutas `openapi`: crear, actualizar respetando `pinned_fields`, borrar las que salen, `initial_weight` solo al crear, no pisar manuales (WARN), cambio de prefijo con ids nuevos, todo en una transacción.
   - Cubre: HU-17 (CA-17.7 a CA-17.11)
+  - Nota C-04: la sincronización pasa por el chequeo de RN-27 de T-73 (409 sin cambios).
   - Archivos: `internal/catalog/sync.go`, `sync_integration_test.go`
   - Hecho cuando: tests de integración por cada CA, incluido un fallo inyectado a mitad que deja todo igual.
   - Depende de: T-17, T-20
@@ -266,6 +267,12 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Archivos: `compose.yaml`, `test/e2e/propagation_test.go`
   - Hecho cuando: el e2e cambia un peso en `gateway` y `gateway-2` lo aplica en < 5 s.
   - Depende de: T-18, T-22
+- [ ] **T-73** — Prefijos anidados entre servicios: 409 en `register` · S · C-04
+  - Qué: `catalog.ErrConflict` y un chequeo compartido (RN-27): prefijo estático de cada ruta del servicio contra los de las rutas de los demás servicios (activos o no), anidado en límite de segmento y distinto → `route conflicts with service "<nombre>"`; idéntico se acepta. Corre en la transacción de `Register` después del `UPDATE config_state` (S-35). `admin` lo traduce a 409.
+  - Cubre: HU-16 (CA-16.9), RN-27
+  - Archivos: `internal/catalog/{register.go,conflict.go}`, `internal/admin/register.go`, tests
+  - Hecho cuando: test unitario de la comparación (anidado, `/`, idéntico, `/ordersbis`, prefijo con `{`); integración: registro anidado → 409 sin cambios en la base; canary con el mismo prefijo → 201; test de admin con 409.
+  - Depende de: T-09, T-10, T-13
 
 ## Fase 3 · Borde y autenticación
 
@@ -680,12 +687,14 @@ Bugs `B-xx` registrados por `/arreglar`.
 | CA-16.1 – CA-16.6 | T-09 |
 | CA-16.7 | T-10 |
 | CA-16.8 | T-13 |
+| CA-16.9 | T-73 |
 | CA-17.1, 17.4, 17.5 | T-10 |
 | CA-17.2, 17.3, 17.6 | T-20 |
 | CA-17.7 – CA-17.11 | T-21 |
 | CA-18.1, 18.2, 18.6, 18.7, 18.8, 18.9 | T-16 |
 | CA-18.3 | T-16, T-17 |
 | CA-18.4, 18.5 | T-17 |
+| CA-18.10 | T-16, T-17 |
 | CA-19.1 – CA-19.4 | T-18 |
 | CA-19.5 | T-22 |
 | CA-20.1 – CA-20.4 | T-19 |
@@ -746,3 +755,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.1 | 2026-10-17 | Detalle: tercera `/verificar` de la Fase 0 (APTO): se agregan B-06, B-07 y T-70 (hallazgos 1 a 3 de `/ponytail-review`; H-01, H-03 y H-08). |
 | 1.1 | 2026-10-17 | Detalle: cuarta `/verificar` de la Fase 0 (APTO): se agregan B-08 (redacción: H-01, H-03, H-06), B-09 (tests: H-02, H-04, H-05) y T-71 (CI e imagen: H-07, H-08, H-10, H-11). |
 | 1.2 | 2026-10-17 | C-03: se agrega T-72 (Fase 1); referencia a spec v1.3 y arquitectura v1.3. |
+| 1.3 | 2026-10-17 | C-04: se agrega T-73 (Fase 2); T-16 y T-17 suman CA-18.10; nota en T-21; referencia a spec v1.4 y arquitectura v1.4. |

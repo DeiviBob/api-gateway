@@ -1,7 +1,7 @@
 # Arquitectura — API Gateway
 
-> Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
-> Basada en: 02-spec.md v1.3 · Fuente: `docs/fuente/especificacion-api-gateway.md`
+> Estado: APROBADO | Versión: 1.4 | Fecha: 2026-10-17
+> Basada en: 02-spec.md v1.4 · Fuente: `docs/fuente/especificacion-api-gateway.md`
 
 ## 1. Resumen de la solución
 
@@ -255,9 +255,9 @@ Las respuestas de error son texto plano (RN-21). Errores comunes: 401 (CA-24.1),
 
 | Método | Ruta | Entrada | Salida | Errores propios | HU |
 |---|---|---|---|---|---|
-| POST | `/gateway/register` | `name`, `upstream_url` + opcionales de CA-16.3 | 201 `{status, routes}` | 400 campos; 502 `registration failed: …` | 16, 17 |
+| POST | `/gateway/register` | `name`, `upstream_url` + opcionales de CA-16.3 | 201 `{status, routes}` | 400 campos; 409 `route conflicts with service "<nombre>"` (RN-27); 502 `registration failed: …` | 16, 17 |
 | GET | `/gateway/routes` | — | 200 `[ruta]` (desde la tabla en memoria) | — | 18 |
-| POST | `/gateway/routes` | `service_name`, `path_pattern` + campos de ruta | 201 ruta | 400 campo; 409 `route already exists`; 404 servicio | 18 |
+| POST | `/gateway/routes` | `service_name`, `path_pattern` + campos de ruta | 201 ruta | 400 campo; 409 `route already exists`; 409 `route conflicts with service "<nombre>"` (RN-27); 404 servicio | 18 |
 | PATCH | `/gateway/routes/{id}` | subconjunto de campos | 200 ruta | 400 `field "<campo>" is not editable`; 404; 409 | 18 |
 | DELETE | `/gateway/routes/{id}` | — | 200 `{status:"deleted"}` | 404 | 18 |
 | PATCH | `/gateway/routes/{id}/weight` | `{weight}` | 200 `{status, weight}` | 400 rango; 404 | 19 |
@@ -337,6 +337,7 @@ El listener usa una conexión dedicada del pool. Al reconectar, recarga ambas co
 - **Entradas:** path normalizado y `%2F`/`%2E`, `;`/`\` crudos, `%5C` y `%00` → 400 antes de enrutar (RN-25, C-03); el upstream recibe los demás reservados codificados tal como llegaron (B-16). Bodies limitados con `MaxBytesReader` en ambos puertos. JSON validado campo por campo en `catalog` y `apikeys`. URLs solo `http`/`https`. CIDR con `netip.ParsePrefix`. `host` sin `*`.
 - **Suplantación:** se borran `X-User-ID` y `X-User-Scopes` del cliente (RN-09). `X-Forwarded-For` y `-Proto` solo se toman en cuenta si la conexión viene de `TRUSTED_PROXIES`.
 - **Smuggling:** el servidor de Go rechaza requests con CL/TE ambiguos y el proxy quita los headers hop-by-hop.
+- **Prefijos entre servicios (RN-27, C-04):** `catalog` rechaza con `ErrConflict` (409) una ruta cuyo prefijo estático queda anidado con el de otro servicio, en `Register` y en el alta y edición de rutas, con un solo chequeo compartido dentro de la transacción y después del `UPDATE config_state` (S-35). Riesgo aceptado: otro servicio con el mismo prefijo exacto entra al reparto por peso con su `initial_weight`; el rol `register` es de confianza, como en el SSRF.
 - **SSRF en `register`:** el gateway hace GET a la `upstream_url` que le mandan. Se acepta porque solo lo pueden llamar los roles `register`/`admin`, que son de confianza. Queda anotado como riesgo.
 - **TLS a upstreams (HU-38):** los perfiles se leen como archivos de `TLS_PROFILES_DIR/<perfil>/{ca.pem,cert.pem,key.pem}`. La clave privada nunca llega a la base, a los logs ni a la auditoría. No existe opción para saltar la verificación.
 - **Secretos:** solo en variables de entorno o `.env` (fuera de git). `.env.example` sin valores reales. El linter corre `gosec` y CI corre `govulncheck`.
@@ -549,3 +550,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.2 | 2026-10-17 | Detalle (T-12): `gateway` lee las constantes del pool de `config`; la regla `depguard` del camino caliente excluye los `_test` (usan el tipo `catalog.Route`, sin base). `routing.Route` embebe `catalog.Route` (T-11). |
 | 1.2 | 2026-10-17 | Detalle (B-14): `routing` (sin sus `_test`) tampoco puede importar `platform/db` ni `pgx`: regla `depguard` `hot-path-routing` (RNF-01). |
 | 1.3 | 2026-10-17 | C-03: referencia a la spec v1.3; §9 suma `;`/`\` crudos, `%5C` y `%00` al 400 de path. |
+| 1.4 | 2026-10-17 | C-04: referencia a la spec v1.4; §9 suma el chequeo de prefijos entre servicios (`catalog.ErrConflict`, 409) y su riesgo aceptado; la tabla de API suma el 409 en `register` y rutas. |

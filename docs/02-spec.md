@@ -1,6 +1,6 @@
 # Especificación — API Gateway
 
-> Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
+> Estado: APROBADO | Versión: 1.4 | Fecha: 2026-10-17
 > Basada en: 01-relevamiento.md v1.0 · Fuente: `docs/fuente/especificacion-api-gateway.md` (cita como "fuente §n")
 
 ## 1. Resumen
@@ -84,7 +84,7 @@ Origen: Enrutamiento (fuente §6.1) · Prioridad: Debe
 Como **operador admin**, quiero repartir el tráfico entre dos rutas con el mismo prefijo según su peso, para liberar versiones de forma gradual.
 Origen: Enrutamiento (fuente §6.2, §9.5) · Prioridad: Debe
 
-- **CA-02.1** — Dado dos rutas con el mismo prefijo y pesos 95 y 5, cuando llegan 10 000 requests, entonces la proporción de cada una queda a ±2 puntos de 95 % y 5 % (S-14).
+- **CA-02.1** — Dado dos rutas con el mismo prefijo (del mismo servicio o de dos servicios, como la v2 de fuente §9.5; RN-27) y pesos 95 y 5, cuando llegan 10 000 requests, entonces la proporción de cada una queda a ±2 puntos de 95 % y 5 % (S-14).
 - **CA-02.2** — Dado una ruta con peso 0, cuando llegan requests, entonces no recibe ninguna.
 - **CA-02.3** — Dado que la suma de pesos es 0, cuando llega una request, entonces se usa la candidata con `created_at` más antiguo (desempate por `id`).
 - **CA-02.4** — Dado que v1 solo acepta GET y v2 acepta GET y POST, cuando llega un POST, entonces el reparto se hace solo entre las candidatas que pasan el filtro de método (v2).
@@ -268,6 +268,7 @@ Origen: Registro (fuente §8 register) · Prioridad: Debe
 - **CA-16.6** — Dado `auto_discover: false`, entonces solo se actualiza el servicio; sus rutas se gestionan con HU-18.
 - **CA-16.7** — Dado `version` en el body e `info.version` en el OpenAPI, cuando difieren, entonces gana el del body; si falta, el del spec.
 - **CA-16.8** — Dado un registro exitoso, entonces la tabla se reconstruye antes de responder y queda en auditoría.
+- **CA-16.9** — Dado un `register` cuyo `public_prefix` o rutas descubiertas quedan anidados con rutas de otro servicio (RN-27: `/api/v1/orders/admin` bajo `/api/v1/orders`, o `/` con cualquiera), entonces 409 `route conflicts with service "<nombre>"` y no cambia nada (RN-16). Un prefijo idéntico se acepta (canary, fuente §9.5) (C-04).
 
 ### HU-17 — Auto-descubrimiento desde OpenAPI
 Como **servicio**, quiero que mis rutas se creen desde mi OpenAPI con `x-gateway-*`, para declararlas junto al código.
@@ -297,6 +298,7 @@ Origen: API de administración (fuente §8) · Prioridad: Debe
 - **CA-18.6** — Dado `DELETE /gateway/routes/{id}`, entonces 200 `{"status":"deleted"}`; si era descubierta, se recrea en el próximo registro salvo que se quite del spec.
 - **CA-18.7** — Dado `GET /gateway/routes`, entonces 200 con las rutas en memoria (solo servicios activos) y los campos de fuente §8 más los deseables; sin rutas, `[]`.
 - **CA-18.8** — Dado un `id` inexistente o con formato inválido, entonces 404 `route not found`; JSON ilegible o campo obligatorio ausente, 400 `invalid request body`.
+- **CA-18.10** — Dado `POST` o `PATCH /gateway/routes` que deja una ruta anidada con una de otro servicio (RN-27), entonces 409 `route conflicts with service "<nombre>"` y no cambia nada (C-04).
 - **CA-18.9** — Dado cualquier escritura de HU-16 a HU-22, cuando falla la base de datos, entonces 500 `internal error` y no cambia nada; cuando la base guardó el cambio pero falla la reconstrucción de la tabla, entonces 500 `table rebuild failed`, el cambio queda guardado, se publica el aviso igual, la instancia reintenta en la recarga de respaldo y la auditoría registra `result = error` (S-04).
 
 ### HU-19 — Cambiar peso, rate limit y upstreams en caliente
@@ -573,6 +575,7 @@ Origen: Deseables (fuente §13) · Prioridad: Debería
 | RN-23 | **Formato de 401 público:** `unauthorized: <motivo>` para todo fallo de autenticación; 403 de scopes: `unauthorized: insufficient scopes`. |
 | RN-24 | **Extensiones OpenAPI:** `x-gateway-auth` (`jwt`), `x-gateway-scopes` ([]), `x-gateway-rate-limit` (0), `x-gateway-timeout` (5000), `x-gateway-filters` ([]); deseables: `x-gateway-host` (ninguno), `x-gateway-canary-match` (ninguno), `x-gateway-ip-allow` ([]), `x-gateway-ip-deny` ([]), `x-gateway-cache` (false). Entre paréntesis, el valor si falta. |
 | RN-25 | **Path:** se normaliza (`.`, `..`, `//`) antes de enrutar; `%2F`/`%2E` codificados, `;` y `\` sin codificar, `%5C` y `%00` → 400 (C-03). El upstream recibe el path normalizado. |
+| RN-27 | **Prefijos entre servicios:** el prefijo estático (RN-01) de una ruta no puede quedar dentro del de una ruta de otro servicio, ni al revés, en límite de segmento; un prefijo idéntico sí (canary). Se compara solo el prefijo, contra todos los servicios (S-33, S-34) (C-04). |
 | RN-26 | **Excepciones de streaming:** WebSocket y gRPC quedan exentos del timeout de escritura y de `REQUEST_DEADLINE_MS`; en gRPC, `timeout_ms` solo cuenta hasta recibir los headers de respuesta y no se reintenta después de enviar (S-21). |
 
 ## 7. Requisitos no funcionales
@@ -691,6 +694,9 @@ No hay interfaz gráfica. Puntos de entrada:
 | S-29 | RNF-01 usa 1 000 rutas como tamaño de prueba (no está en la fuente). | RNF-01 |
 | S-31 | 1 MB = 1 048 576 bytes en el tope de reintentos. Con un solo intento, si se agota el plazo (CA-13.6) sigue rigiendo el 504 (C-01). | CA-13.9, 13.10 |
 | S-32 | No se admiten matrix params (`/users;id=1`): un `;` crudo da 400 porque Tomcat y Spring lo resuelven (`..;` como `..`). Quien lo necesite manda `%3B`, que llega codificado (C-03). | CA-01.8 |
+| S-33 | RN-27 compara solo el prefijo estático, sin métodos ni host: es más estricto y evita casos borde (host vacío vale para todos) (C-04). | RN-27 |
+| S-34 | RN-27 compara contra las rutas de todos los servicios, también los inactivos, para que reactivar uno no deje prefijos anidados (C-04). | RN-27 |
+| S-35 | El chequeo de RN-27 corre en la transacción después del `UPDATE config_state`, cuyo bloqueo de fila serializa a los escritores: dos registros simultáneos no pasan los dos (C-04). | CA-16.9, 18.10 |
 | S-30 | Generales: un binario con dos servidores, Go; los servicios exponen `/openapi.json` y `health_path`; un balanceador termina TLS; Prometheus es el único sistema de métricas; por ahora solo local; deseables después del núcleo. | — |
 
 ## 11. Preguntas abiertas
@@ -714,3 +720,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 1.2 | 2026-10-17 | C-02: JWKS solo por https y con `JWT_ISSUER`/`JWT_AUDIENCE` obligatorios. Se agregan CA-27.8 y CA-27.9; cambian CA-08.5, CA-08.6 y RNF-07. |
 | 1.2 | 2026-10-17 | Corrección de detalle desde `/verificar` (H-22): CA-27.5 aclara que una variable real vacía cuenta como no definida (ya implementado en B-04). |
 | 1.3 | 2026-10-17 | C-03: 400 `invalid path` también ante `;` y `\` sin codificar, `%5C` y `%00` (H-03 de la sexta verificación). Cambian CA-01.8, RN-25 y D-05; se agrega S-32. |
+| 1.4 | 2026-10-17 | C-04: 409 si una ruta queda anidada con una de otro servicio (H-01 de la sexta verificación). Se agregan RN-27, CA-16.9, CA-18.10, S-33 a S-35; se aclara CA-02.1. |
