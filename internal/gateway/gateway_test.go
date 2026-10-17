@@ -153,6 +153,28 @@ func TestCA_04_5_ForwardedHeadersAndNoHopByHop(t *testing.T) {
 	}
 }
 
+// B-17: an h2c upgrade would open an HTTP/2 tunnel past routing; only websocket (HU-05) goes through.
+func TestCA_04_5_OnlyWebSocketUpgradeReachesUpstream(t *testing.T) {
+	url, got := upstream(t)
+	h, _ := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})
+	for upgrade, want := range map[string]string{"h2c": "", "foo": "", "WebSocket": "WebSocket"} {
+		w := do(h, "GET", "/x", func(r *http.Request) {
+			r.Header.Set("Connection", "Upgrade, HTTP2-Settings")
+			r.Header.Set("Upgrade", upgrade)
+			r.Header.Set("HTTP2-Settings", "AAMAAABkAAQCAAAAAAIAAAAA")
+		})
+		if w.Code != http.StatusTeapot {
+			t.Errorf("%s: status = %d, want the upstream's 418", upgrade, w.Code)
+		}
+		if u := got.Header.Get("Upgrade"); u != want {
+			t.Errorf("%s: upstream Upgrade = %q, want %q", upgrade, u, want)
+		}
+		if want == "" && (got.Header.Get("Connection") != "" || got.Header.Get("HTTP2-Settings") != "") {
+			t.Errorf("%s: upstream received Connection %q, HTTP2-Settings %q", upgrade, got.Header.Get("Connection"), got.Header.Get("HTTP2-Settings"))
+		}
+	}
+}
+
 func TestCA_04_6_ForwardedProtoOnlyFromTrustedProxy(t *testing.T) {
 	url, got := upstream(t)
 	route := catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url}

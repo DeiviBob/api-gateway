@@ -37,6 +37,11 @@ func newProxy(trusted []netip.Prefix, log *slog.Logger) http.Handler {
 			pr.Out.URL.Path, pr.Out.URL.RawPath = upstreamPath(m.path, m.raw, m.route.PublicPrefix, m.route.StripPrefix)
 			pr.SetURL(target)
 			setForwarded(pr, trusted)
+			// ReverseProxy re-adds any Upgrade; h2c would tunnel past routing, so only websocket (HU-05) passes (B-17).
+			if !strings.EqualFold(pr.Out.Header.Get("Upgrade"), "websocket") {
+				pr.Out.Header.Del("Upgrade")
+				pr.Out.Header.Del("Connection")
+			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			for k := range resp.Header {
