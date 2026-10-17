@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net"
 	"net/netip"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/joho/godotenv"
 )
@@ -37,6 +39,7 @@ const (
 	defaultRedis    = "localhost:6379"
 	defaultMaxBody  = 10 << 20
 	defaultDeadline = 15000 * time.Millisecond
+	maxDeadline     = time.Hour // keeps the ms→Duration conversion far from overflow
 	defaultSampling = 0.1
 )
 
@@ -79,7 +82,8 @@ type Config struct {
 func Load(envFile string) (Config, error) {
 	fileEnv, err := godotenv.Read(envFile)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return Config{}, fmt.Errorf("read %s: %w", envFile, err)
+		// godotenv quotes the rest of the file in its error, secrets included.
+		return Config{}, fmt.Errorf("read %s: %w: malformed file (details hidden to avoid leaking values)", envFile, ErrInvalid)
 	}
 	return parse(func(k string) (string, bool) {
 		if v, ok := os.LookupEnv(k); ok {
@@ -105,8 +109,8 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		RedisPass:          r.get("REDIS_PASS"),
 		CORSOrigins:        r.origins("CORS_ORIGINS"),
 		CORSAllowHeaders:   list(r.get("CORS_ALLOW_HEADERS")),
-		MaxBodyBytes:       r.positiveInt("MAX_BODY_BYTES", defaultMaxBody),
-		RequestDeadline:    time.Duration(r.positiveInt("REQUEST_DEADLINE_MS", defaultDeadline.Milliseconds())) * time.Millisecond,
+		MaxBodyBytes:       r.positiveInt("MAX_BODY_BYTES", defaultMaxBody, math.MaxInt64),
+		RequestDeadline:    time.Duration(r.positiveInt("REQUEST_DEADLINE_MS", defaultDeadline.Milliseconds(), maxDeadline.Milliseconds())) * time.Millisecond,
 		TrustedProxies:     r.prefixes("TRUSTED_PROXIES"),
 		OTLPEndpoint:       r.httpURL("OTEL_EXPORTER_OTLP_ENDPOINT"),
 		TraceSampleRatio:   r.ratio("OTEL_TRACES_SAMPLER_ARG", defaultSampling),
@@ -128,6 +132,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		[2]string{"ADMIN_TOKEN", c.AdminToken},
 		[2]string{"ADMIN_READONLY_TOKEN", c.AdminReadonlyToken},
 		[2]string{"REGISTER_TOKEN", c.RegisterToken},
+		[2]string{"JWT_SECRET", string(c.JWTSecret)},
 	)
 
 	if err := errors.Join(r.errs...); err != nil {
@@ -166,6 +171,8 @@ func (r *reader) token(name string, required bool) string {
 		r.fail(name, ErrMissing, "must be set")
 	case v != "" && len([]rune(v)) < minTokenChars:
 		r.fail(name, ErrTooShort, fmt.Sprintf("needs at least %d characters", minTokenChars))
+	case strings.ContainsFunc(v, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }):
+		r.fail(name, ErrInvalid, "must not contain blanks or control characters")
 	}
 	return v
 }
@@ -195,17 +202,21 @@ func (r *reader) port(name string) int {
 		r.fail(name, ErrInvalid, "must be an integer between 1 and 65535")
 		return 0
 	}
+	if p == AdminPort {
+		r.fail(name, ErrInvalid, fmt.Sprintf("must differ from the admin port %d", AdminPort))
+		return 0
+	}
 	return p
 }
 
-func (r *reader) positiveInt(name string, def int64) int64 {
+func (r *reader) positiveInt(name string, def, maxValue int64) int64 {
 	v := r.get(name)
 	if v == "" {
 		return def
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || n <= 0 {
-		r.fail(name, ErrInvalid, "must be a positive integer")
+	if err != nil || n <= 0 || n > maxValue {
+		r.fail(name, ErrInvalid, fmt.Sprintf("must be an integer between 1 and %d", maxValue))
 		return 0
 	}
 	return n
@@ -217,7 +228,7 @@ func (r *reader) ratio(name string, def float64) float64 {
 		return def
 	}
 	f, err := strconv.ParseFloat(v, 64)
-	if err != nil || f < 0 || f > 1 {
+	if err != nil || !(f >= 0 && f <= 1) { // also rejects NaN
 		r.fail(name, ErrInvalid, "must be a number between 0 and 1")
 		return 0
 	}
@@ -229,8 +240,9 @@ func (r *reader) hostPort(name, def string) string {
 	if v == "" {
 		return def
 	}
-	if _, _, err := net.SplitHostPort(v); err != nil {
-		r.fail(name, ErrInvalid, "must be host:port")
+	host, port, err := net.SplitHostPort(v)
+	if p, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || p < 1 || p > 65535 {
+		r.fail(name, ErrInvalid, "must be host:port with a port between 1 and 65535")
 	}
 	return v
 }
@@ -266,6 +278,10 @@ func (r *reader) prefixes(name string) []netip.Prefix {
 			r.fail(name, ErrInvalid, "each entry must be a CIDR such as 10.0.0.0/8")
 			return nil
 		}
+		if p.Bits() == 0 {
+			r.fail(name, ErrInvalid, "a /0 prefix would trust any client's X-Forwarded-For")
+			return nil
+		}
 		out = append(out, p.Masked())
 	}
 	return out
@@ -273,7 +289,7 @@ func (r *reader) prefixes(name string) []netip.Prefix {
 
 func isHTTPURL(s string) bool {
 	u, err := url.Parse(s)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
 }
 
 // list splits a comma-separated value, trimming blanks and dropping empties.

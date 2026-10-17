@@ -484,7 +484,8 @@ Sin interfaz gráfica: accesibilidad y estados vacíos de UI no aplican (RNF-13)
 ## Correcciones
 Bugs `B-xx` registrados por `/arreglar`.
 
-- [ ] **B-01** — Config: no filtrar secretos y cerrar la validación de CA-27.2 · S
+- [x] **B-01** — Config: no filtrar secretos y cerrar la validación de CA-27.2 · S · causa: `Load` envolvía el error de godotenv (que cita el resto del archivo) y los validadores de `parse` no acotaban rangos (deadline, NaN, puerto de Redis, /0, `PORT` = admin, host vacío) ni incluían `JWT_SECRET` en `distinct` · test: `internal/config/config_test.go`
+  - Supuestos: tope de `REQUEST_DEADLINE_MS` = 3 600 000 (1 h; la spec no fija uno). H-08 se resuelve con aviso de comillas simples en `.env.example` + test de que se conservan literales.
   - Qué: error genérico ante un `.env` mal formado (H-01); cota de `REQUEST_DEADLINE_MS` (H-02); `NaN` en el sampler (H-03); host y puerto de `REDIS_ADDR` (H-04); aviso o lectura sin expansión de `$` (H-08); `JWT_SECRET` en el chequeo de distintos (H-10); rechazar `TRUSTED_PROXIES` /0 (H-13); tokens con espacios o caracteres de control, `PORT == 9090`, `u.Hostname()` (H-14).
   - Cubre: CA-27.2, CA-27.3, S-10 · `docs/05-verificacion.md`
   - Archivos: `internal/config/config.go`, `config_test.go`, `.env.example`

@@ -107,6 +107,16 @@ func TestCA_27_2_InvalidFormat(t *testing.T) {
 		{"JWT_JWKS_URL", "ftp://idp.example.com/jwks"},
 		{"OTEL_EXPORTER_OTLP_ENDPOINT", "otel-collector:4318"},
 		{"REDIS_ADDR", "redis"},
+		{"REDIS_ADDR", "redis:abc"},               // H-04
+		{"REDIS_ADDR", "redis:0"},                 // H-04
+		{"REDIS_ADDR", ":6379"},                   // H-04
+		{"PORT", "9090"},                          // H-14: collides with AdminPort
+		{"JWT_JWKS_URL", "https://:443"},          // H-14
+		{"REQUEST_DEADLINE_MS", "10000000000000"}, // H-02: overflowed to a negative deadline
+		{"REQUEST_DEADLINE_MS", "3600001"},        // H-02
+		{"OTEL_TRACES_SAMPLER_ARG", "NaN"},        // H-03
+		{"TRUSTED_PROXIES", "0.0.0.0/0"},          // H-13
+		{"TRUSTED_PROXIES", "10.0.0.0/8,::/0"},    // H-13
 		{"CORS_ORIGINS", "https://app.example.com/path"},
 		{"CORS_ORIGINS", "app.example.com"},
 	}
@@ -156,6 +166,68 @@ func TestCA_27_3_DuplicateTokens(t *testing.T) {
 		t.Run(tt.variable, func(t *testing.T) {
 			assertRejected(t, tt.env, tt.variable, ErrDuplicate)
 		})
+	}
+}
+
+// H-10: the HMAC secret must not double as an admin token.
+func TestCA_27_3_JWTSecretDistinctFromTokens(t *testing.T) {
+	assertRejected(t, with(validEnv(), "JWT_SECRET", tokenA), "JWT_SECRET", ErrDuplicate)
+}
+
+// H-14
+func TestCA_27_3_TokenWithBlankOrControlChars(t *testing.T) {
+	for _, v := range []string{strings.Repeat(" ", 32), tokenB + "\n", tokenB[:16] + " " + tokenB[:16], tokenB + "\x00"} {
+		t.Run(strings.ToValidUTF8(v, "?"), func(t *testing.T) {
+			assertRejected(t, with(validEnv(), "REGISTER_TOKEN", v), "REGISTER_TOKEN", ErrInvalid)
+		})
+	}
+}
+
+func TestRequestDeadlineUpperBoundAccepted(t *testing.T) {
+	cfg, err := parse(lookupFrom(with(validEnv(), "REQUEST_DEADLINE_MS", "3600000")))
+	if err != nil || cfg.RequestDeadline != time.Hour {
+		t.Fatalf("parse() = %v, %v; want 1h, nil", cfg.RequestDeadline, err)
+	}
+}
+
+func writeEnvFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// H-01: godotenv quotes the rest of the file in its parse error.
+func TestLoad_MalformedDotEnvDoesNotLeakSecrets(t *testing.T) {
+	path := writeEnvFile(t, "ADMIN-TOKEN=oops\nJWT_SECRET=TOPSECRET"+secret+"\n")
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("Load() error = nil, want an error")
+	}
+	if strings.Contains(err.Error(), "TOPSECRET") || strings.Contains(err.Error(), "oops") {
+		t.Fatalf("Load() error = %q, leaks file contents", err)
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Fatalf("Load() error = %q, want it to name %s", err, path)
+	}
+}
+
+// H-08: single-quoted values are kept literal, as .env.example tells.
+func TestLoad_SingleQuotedSecretKeepsDollar(t *testing.T) {
+	const literal = "abcdefgh$HOME_ijklmnopqrstuvwxyz0123456789"
+	t.Setenv("JWT_SECRET", "") // keep the real environment out of the way
+	if err := os.Unsetenv("JWT_SECRET"); err != nil {
+		t.Fatal(err)
+	}
+	path := writeEnvFile(t, "POSTGRES_DSN=postgres://x/db\nADMIN_TOKEN="+tokenA+"\nJWT_SECRET='"+literal+"'\n")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if string(cfg.JWTSecret) != literal {
+		t.Fatalf("JWTSecret = %q, want %q", cfg.JWTSecret, literal)
 	}
 }
 
