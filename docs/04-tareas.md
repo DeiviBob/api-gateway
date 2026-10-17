@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.0 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.1 · 03-arquitectura.md v1.1
 
-**Progreso:** 2 / 63 tareas
+**Progreso:** 3 / 63 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -31,12 +31,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Depende de: T-01
   - Nota: `config.Load(envFile)` usa `godotenv.Read` (v1.5.1) + `os.LookupEnv` primero: las reales ganan sin mutar el entorno. Errores acumulados con `errors.Join`, `VAR: <centinela>: detalle`, sin mostrar valores. Supuestos: `POSTGRES_DSN` no se valida en formato (lo hace pgx al conectar, T-06); con JWKS el secreto se ignora; `TLS_PROFILES_DIR` queda para HU-38.
 
-- [ ] **T-03** — Imagen `scratch` y chequeo de tamaño · S · [P]
+- [x] **T-03** — Imagen `scratch` y chequeo de tamaño · S · [P]
   - Qué: Dockerfile multi-stage (`CGO_ENABLED=0`, `-trimpath -ldflags "-s -w"`, CA certs, `USER 65532`); flag `-healthcheck` (GET `localhost:9090/healthz`); `make build` falla si la imagen pesa ≥ 20 MB.
   - Cubre: HU-33 (CA-33.1, parte de tamaño y certificados)
   - Archivos: `Dockerfile`, `.dockerignore`, `cmd/gateway/main.go`, `Makefile`
   - Hecho cuando: `make build` construye y reporta < 20 MB; `-healthcheck` sale ≠ 0 sin servidor.
   - Depende de: T-01
+  - Nota: imagen de 2,5 MB (`docker image inspect .Size`, comprimido con el store de containerd; ~6 MB sin comprimir), `USER 65532:65532`, CA certs de `golang:1.27.2`. `-healthcheck` probado con `httptest` y en el contenedor (exit 1 sin servidor). La llamada HTTPS a un upstream público (§13) queda para CI/T-04 cuando haya proxy.
 
 - [ ] **T-04** — Pipeline de CI · S
   - Qué: GitHub Actions: lint (incluye gofumpt), `go test -race`, integración (Docker del runner), `govulncheck`, `docker build` + tamaño. `promtool` se suma en T-48.
