@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 19 / 77 tareas
+**Progreso:** 20 / 77 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -131,12 +131,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-02
   - Nota: `db.Migrate`/`MigrateDown` (goose `Provider` + `SessionLocker` sobre `pgx/stdlib`, lock `db.LockID`, sondea cada 1 s hasta 2 min); `NewPool` (pgxpool + ping); `InTx` (commit/rollback). `00001_init` con las tablas del núcleo de §6. Tests de integración con testcontainers `postgres:18`: up-down-up con esquema idéntico (columnas, índices y constraints), 4 migradores concurrentes aplican 1 vez, y un migrador bloquea mientras otra sesión tiene el lock. Versiones: pgx v5.11.0, goose v3.29.0, testcontainers-go v0.44.0. Sin atajos `ponytail:`.
 
-- [ ] **T-07** — Utilidades HTTP y logger base · S · [P]
+- [x] **T-07** — Utilidades HTTP y logger base · S · [P]
   - Qué: `platform/httpx`: `Error(w, r, status, msg)` en texto plano, request id (reusa `X-Request-ID` o genera ≥ 64 bits hex), IP del cliente con `TRUSTED_PROXIES`, helpers JSON. `obs`: `slog` JSON a stdout, nivel INFO.
   - Cubre: HU-28 (CA-28.4)
   - Archivos: `internal/platform/httpx/*.go`, `internal/obs/log.go`
   - Hecho cuando: tests de request id (reuso, generado, presente en errores), de IP (con y sin proxy confiable) y de `Error`.
   - Depende de: T-01
+  - Nota: `httpx.WithRequestID` (middleware: reutiliza `X-Request-ID` solo si es imprimible y ≤ 128 bytes, si no genera 128 bits hex; lo pone en request, response y contexto), `RequestID(ctx)`, `Error` (texto plano + id; el espejo gRPC de RN-22 queda para T-58), `ClientIP` (XFF de derecha a izquierda, gana el primer salto no confiable; cadena malformada → IP de la conexión), `WriteJSON`/`DecodeJSON`; `obs.NewLogger(w)` JSON a INFO. Sin atajos `ponytail:`.
 
 - [ ] **T-08** — Tabla de rutas y búsqueda · M · [P]
   - Qué: `routing`: tipos `Route`/`Table`, prefijo estático (RN-01), normalización del path y rechazo de `%2F`/`%2E` (RN-25), constructor que solo incluye servicios activos y ordena por largo de prefijo, `Lookup(method, host, path)` con filtro de método. Benchmark con 1 000 rutas.
