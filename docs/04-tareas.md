@@ -630,6 +630,8 @@ Bugs `B-xx` registrados por `/arreglar`.
 
 - [x] **B-11** — `register` aceptaba credenciales en `upstream_url` (`http://user:pass@svc`) y quedaban en `audit_log.after` y en `routes` · causa: `validate` exigía esquema y host pero no rechazaba el userinfo, como sí hace `config.parseWebURL` desde B-08 (H-02 de la quinta verificación, RNF-07, CA-23.1) · arreglo: `u.User != nil` → 400 `invalid upstream_url` · test: `internal/catalog/register_test.go` (`TestCA_16_4_InvalidFields`)
 
+- [x] **B-12** — Si el cliente cortaba después del commit de `register`, la tabla quedaba vieja · causa: `Reload` usaba `r.Context()`, que se cancela con el cliente; el cambio ya estaba guardado y, sin listener ni recarga cada 30 s todavía, nada reparaba la tabla (H-03 de la quinta verificación, CA-25.2, CA-16.8) · arreglo: recarga con `context.WithoutCancel` y tope propio de 5 s (supuesto: la arquitectura no fija ese tiempo) · test: `internal/admin/admin_test.go` (`TestCA_25_2_ReloadSurvivesClientCancel`)
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |

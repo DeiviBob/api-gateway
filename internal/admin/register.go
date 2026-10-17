@@ -1,12 +1,17 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/platform/httpx"
 )
+
+// reloadTimeout bounds the table rebuild that follows a write.
+const reloadTimeout = 5 * time.Second
 
 // register handles POST /gateway/register and rebuilds the table before answering (CA-16.8).
 func (s *server) register(w http.ResponseWriter, r *http.Request) {
@@ -29,7 +34,10 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// shortcut: the change is saved even if the rebuild fails; the audit row with result=error is T-16 (S-04).
-	if err := s.Tables.Reload(r.Context()); err != nil {
+	// The change is committed: a client that hangs up must not leave the table stale (CA-25.2).
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), reloadTimeout)
+	defer cancel()
+	if err := s.Tables.Reload(ctx); err != nil {
 		s.Log.Error("register: table rebuild failed", "request_id", reqID, "error", err)
 		httpx.Error(w, r, http.StatusInternalServerError, "table rebuild failed")
 		return

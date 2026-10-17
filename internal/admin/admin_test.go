@@ -16,16 +16,20 @@ import (
 )
 
 type fakeRegistry struct {
-	in    catalog.RegisterInput
-	actor string
-	res   catalog.RegisterResult
-	err   error
-	calls int
+	in         catalog.RegisterInput
+	actor      string
+	res        catalog.RegisterResult
+	err        error
+	calls      int
+	afterSaved func() // runs once the change is "committed"
 }
 
 func (f *fakeRegistry) Register(_ context.Context, in catalog.RegisterInput, actor, _ string) (catalog.RegisterResult, error) {
 	f.in, f.actor = in, actor
 	f.calls++
+	if f.afterSaved != nil {
+		f.afterSaved()
+	}
 	return f.res, f.err
 }
 
@@ -37,10 +41,13 @@ type fakeTables struct {
 
 func (f *fakeTables) Current() *routing.Table { return f.cur }
 
-func (f *fakeTables) Reload(context.Context) error {
+func (f *fakeTables) Reload(ctx context.Context) error {
 	f.reloads++
 	if f.err != nil {
 		return f.err
+	}
+	if err := ctx.Err(); err != nil { // like a real query on a cancelled context
+		return err
 	}
 	f.cur = routing.NewTable(int64(f.reloads+1), nil)
 	return nil
@@ -290,5 +297,19 @@ func TestCA_24_7_TooLargeAfterAValidValue(t *testing.T) {
 	w := call(e.h, "POST", "/gateway/register", "Bearer "+adminTok, validBody+strings.Repeat(" ", 100))
 	if w.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("%d %q", w.Code, w.Body.String())
+	}
+}
+
+// B-12: once the change is committed, a client that hangs up must not leave the table stale.
+func TestCA_25_2_ReloadSurvivesClientCancel(t *testing.T) {
+	e := newEnv(t, allTokens, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	e.reg.afterSaved = cancel
+	r := httptest.NewRequestWithContext(ctx, "POST", "/gateway/register", strings.NewReader(validBody))
+	r.Header.Set("Authorization", "Bearer "+adminTok)
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	if e.tables.cur.Version != 2 {
+		t.Errorf("table not rebuilt after the client left: v%d, response %d %q", e.tables.cur.Version, w.Code, w.Body.String())
 	}
 }
