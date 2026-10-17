@@ -1,6 +1,6 @@
 # Especificación — API Gateway
 
-> Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
+> Estado: APROBADO | Versión: 1.2 | Fecha: 2026-10-17
 > Basada en: 01-relevamiento.md v1.0 · Fuente: `docs/fuente/especificacion-api-gateway.md` (cita como "fuente §n")
 
 ## 1. Resumen
@@ -162,8 +162,8 @@ Origen: Auth (fuente §5.3) · Prioridad: Debe
 - **CA-08.2** — Dado `JWT_JWKS_URL`, cuando llega un RS256/ES256 válido, entonces se verifica con la clave elegida por `kid`.
 - **CA-08.3** — Dado el JWKS descargado, cuando pasan 10 min (reloj inyectable), entonces se vuelve a descargar; ante un `kid` desconocido se descarga de inmediato, pero no más de una vez por minuto.
 - **CA-08.4** — Dado `Authorization` ausente, entonces 401 `unauthorized: missing Authorization header`; sin forma `Bearer <token>` (sin distinguir mayúsculas en `Bearer`), 401 `unauthorized: expected 'Bearer <token>'`.
-- **CA-08.5** — Dado un token con algoritmo distinto del configurado (incluido `none`), firma mala, sin `exp`, `exp` vencido hace 61 s, `nbf` 61 s en el futuro, o `iss`/`aud` distintos de los configurados, entonces 401 `unauthorized: invalid token`; con `exp` vencido hace 59 s, pasa.
-- **CA-08.6** — Dado `JWT_ISSUER`/`JWT_AUDIENCE` no configurados, entonces no se exigen esos claims.
+- **CA-08.5** — Dado un token con algoritmo distinto del configurado (incluido `none`), firma mala, sin `exp`, `exp` vencido hace 61 s, `nbf` 61 s en el futuro, o `iss`/`aud` distintos de los configurados o ausentes cuando se exigen, entonces 401 `unauthorized: invalid token`; con `exp` vencido hace 59 s, pasa. Con JWKS, `iss` y `aud` se exigen siempre (CA-27.9).
+- **CA-08.6** — Dado `JWT_SECRET` (HMAC) y `JWT_ISSUER`/`JWT_AUDIENCE` no configurados, entonces no se exigen esos claims.
 - **CA-08.7** — Dado un JWKS que no responde (timeout 5 s), cuando hay que refrescar, entonces se siguen usando las claves anteriores y se registra ERROR; si nunca se pudo descargar, las rutas `jwt` responden 401 `unauthorized: invalid token`. El arranque y `/readyz` no dependen del JWKS (S-07).
 
 ### HU-09 — Autenticación por API key
@@ -394,6 +394,8 @@ Origen: Configuración (fuente §10) · Prioridad: Debe
 - **CA-27.5** — Dado `.env` y variables reales, entonces las reales ganan.
 - **CA-27.6** — Dado las opcionales sin valor, entonces rigen los defaults de fuente §10 más: `REGISTER_TOKEN` (sin valor = rol inexistente) y `CORS_ALLOW_HEADERS` (vacío = solo los headers fijos de CA-06.3).
 - **CA-27.7** — Dado `.env.example`, entonces lista todas las variables sin valores reales.
+- **CA-27.8** — Dado `JWT_JWKS_URL` con un esquema distinto de `https` (incluido `http://`), entonces no arranca y nombra la variable.
+- **CA-27.9** — Dado `JWT_JWKS_URL` sin `JWT_ISSUER` o sin `JWT_AUDIENCE`, entonces no arranca y nombra cada variable que falta.
 
 ### Observabilidad
 
@@ -583,7 +585,7 @@ Origen: Deseables (fuente §13) · Prioridad: Debería
 | RNF-04 | Con Redis detenido: 0 respuestas 5xx causadas por Redis; las requests se atienden como si no hubiera límite ni caché; las API keys válidas pasan validándose en la base. | Test con Redis detenido |
 | RNF-05 | Imagen de contenedor < 20 MB. | Chequeo de tamaño en CI |
 | RNF-06 | Apagado: una request en curso de hasta 15 s termina con su respuesta normal. | Test de apagado (CA-26.5) |
-| RNF-07 | Seguridad: sin secretos en código ni git; API keys solo como hash; tokens comparados en tiempo constante; query string y credenciales fuera de logs, métricas y auditoría; puerto 9090 no publicado en el compose fuera de la red interna; path normalizado (RN-25). | Revisión de seguridad en `/verificar` + tests |
+| RNF-07 | Seguridad: sin secretos en código ni git; API keys solo como hash; tokens comparados en tiempo constante; query string y credenciales fuera de logs, métricas y auditoría; puerto 9090 no publicado en el compose fuera de la red interna; path normalizado (RN-25); JWKS solo por https, con `iss` y `aud` exigidos (CA-27.8, CA-27.9). | Revisión de seguridad en `/verificar` + tests |
 | RNF-08 | Privacidad: se guarda `sub`/nombre de consumidor en logs, trazas y auditoría; no se registra la IP del cliente ni la query. El `actor` de auditoría es un rol, no una persona. La auditoría se conserva sin borrado. La retención de logs y trazas la define el hosting (pregunta abierta 4). | Revisión de campos de log |
 | RNF-09 | Concurrencia: toda la suite pasa con el detector de carreras activado. | CI |
 | RNF-10 | Pool hacia upstreams: 200 conexiones inactivas en total, 20 por host, cierre a los 90 s. | Test de configuración |
@@ -708,3 +710,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 1.0 | 2026-10-17 | Aprobado por el usuario. |
 | 1.0 | 2026-10-17 | Corrección de detalle desde `/arquitectura`: CA-25.6 (versión global, D-06, resuelve la contradicción con CA-29.6) y S-08 (avisos por PostgreSQL, D-05). |
 | 1.1 | 2026-10-17 | C-01: tope de 1 MB en el body para reintentos. Cambian CA-13.1, CA-13.3, CA-13.4 y RN-10; se agregan CA-13.9, CA-13.10 y S-31. |
+| 1.2 | 2026-10-17 | C-02: JWKS solo por https y con `JWT_ISSUER`/`JWT_AUDIENCE` obligatorios. Se agregan CA-27.8 y CA-27.9; cambian CA-08.5, CA-08.6 y RNF-07. |

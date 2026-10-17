@@ -1,7 +1,7 @@
 # Arquitectura — API Gateway
 
-> Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
-> Basada en: 02-spec.md v1.1 · Fuente: `docs/fuente/especificacion-api-gateway.md`
+> Estado: APROBADO | Versión: 1.2 | Fecha: 2026-10-17
+> Basada en: 02-spec.md v1.2 · Fuente: `docs/fuente/especificacion-api-gateway.md`
 
 ## 1. Resumen de la solución
 
@@ -332,7 +332,7 @@ El listener usa una conexión dedicada del pool. Al reconectar, recarga ambas co
 ## 9. Seguridad y datos personales
 
 - **Administración:** el token se compara con `subtle.ConstantTimeCompare` contra cada token configurado, sin cortar al primero que coincide (CA-24.6). Los roles se resuelven en un middleware según RN-13. Un rol sin variable configurada no existe. El puerto 9090 solo se publica en `127.0.0.1` en el compose y en Kubernetes queda como `ClusterIP` con NetworkPolicy.
-- **JWT:** el método se fija con `WithValidMethods` (`HS256`, o `RS256`+`ES256` si hay JWKS) y se rechaza `none`. Además: `WithExpirationRequired`, `WithLeeway(60s)`, `WithIssuer` y `WithAudience` si están configurados.
+- **JWT:** el método se fija con `WithValidMethods` (`HS256`, o `RS256`+`ES256` si hay JWKS) y se rechaza `none`. Además: `WithExpirationRequired`, `WithLeeway(60s)`, `WithIssuer` y `WithAudience`: con JWKS siempre (`config` garantiza que existen, CA-27.9); con HMAC, solo si están configurados.
 - **API keys:** 32 bytes de `crypto/rand`, y en la base solo queda SHA-256 hex (alcanza por la entropía de 256 bits; no hace falta un hash lento). La clave en claro se muestra una vez. `?api_key=` se quita de la query antes de reenviar y nunca se loguea.
 - **Entradas:** path normalizado y `%2F`/`%2E` → 400 antes de enrutar (RN-25). Bodies limitados con `MaxBytesReader` en ambos puertos. JSON validado campo por campo en `catalog` y `apikeys`. URLs solo `http`/`https`. CIDR con `netip.ParsePrefix`. `host` sin `*`.
 - **Suplantación:** se borran `X-User-ID` y `X-User-Scopes` del cliente (RN-09). `X-Forwarded-For` y `-Proto` solo se toman en cuenta si la conexión viene de `TRUSTED_PROXIES`.
@@ -353,8 +353,8 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | `ADMIN_READONLY_TOKEN` | Rol de lectura (opcional) | `<64 hex aleatorios>` |
 | `REGISTER_TOKEN` | Rol de registro (opcional) | `<64 hex aleatorios>` |
 | `JWT_SECRET` | HMAC-SHA256 (≥ 32 bytes) | `<secreto aleatorio>` |
-| `JWT_JWKS_URL` | JWKS del IdP (si está, gana) | `https://idp.example.com/.well-known/jwks.json` |
-| `JWT_ISSUER` / `JWT_AUDIENCE` | Claims exigidos (opcionales) | `https://idp.example.com/` / `api` |
+| `JWT_JWKS_URL` | JWKS del IdP (si está, gana); solo `https://` (CA-27.8) | `https://idp.example.com/.well-known/jwks.json` |
+| `JWT_ISSUER` / `JWT_AUDIENCE` | Claims exigidos: obligatorios con JWKS, opcionales con HMAC (CA-27.9) | `https://idp.example.com/` / `api` |
 | `PORT` | Puerto público | `8080` |
 | `REDIS_ADDR` / `REDIS_PASS` | Redis | `redis:6379` / `` |
 | `CORS_ORIGINS` | Orígenes permitidos, separados por coma (`*` = cualquiera, sin credenciales) | `https://app.example.com` |
@@ -544,3 +544,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.0 | 2026-10-17 | Aprobado por el usuario. |
 | 1.1 | 2026-10-17 | C-01: se actualiza la referencia a la spec v1.1 y la consecuencia de D-23 (CA-13.9, CA-13.10). |
 | 1.1 | 2026-10-17 | Detalle (T-01): golangci-lint v2.15 (última estable al instalar) en vez de v2.14; módulo `github.com/deivi/api-gateway` con `go 1.27.2`. |
+| 1.2 | 2026-10-17 | C-02: referencia a la spec v1.2; JWKS solo por https y `WithIssuer`/`WithAudience` siempre con JWKS. |

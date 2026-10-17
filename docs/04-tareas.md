@@ -1,9 +1,9 @@
 # Plan de tareas — API Gateway
 
-> Estado: APROBADO | Versión: 1.0 | Fecha: 2026-10-17
-> Basado en: 02-spec.md v1.1 · 03-arquitectura.md v1.1
+> Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
+> Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 8 / 66 tareas
+**Progreso:** 8 / 67 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -54,6 +54,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Hecho cuando: `graphify query "config"` devuelve nodos de `internal/config`; el hook queda instalado.
   - Depende de: T-01 a T-04
   - Nota: grafo de 93 nodos con graphify 0.9.84; hooks `post-commit` y `post-checkout` + merge driver de `graph.json`. Los hooks viven en `.git/hooks` (no se versionan): quien clone corre `graphify hook install`.
+
+- [ ] **T-64** — Config: JWKS solo por https, con issuer y audience · S · C-02
+  - Qué: `JWT_JWKS_URL` con esquema distinto de `https` → no arranca; con `JWT_JWKS_URL`, faltan `JWT_ISSUER` o `JWT_AUDIENCE` → no arranca y nombra cada una. `.env.example` con el aviso.
+  - Cubre: HU-27 (CA-27.8, CA-27.9)
+  - Archivos: `internal/config/config.go`, `config_test.go`, `.env.example`
+  - Hecho cuando: tests por CA (`http://`, otro esquema, sin issuer, sin audience, sin ambos); `TestCA_27_4_*` pasan con `https://` y los dos claims.
+  - Depende de: T-02
 
 ## Fase 1 · Esqueleto funcionando
 
@@ -211,17 +218,17 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-25
 
 - [ ] **T-27** — JWT con secreto HMAC · M
-  - Qué: proveedor `jwt` con `golang-jwt/jwt/v5`: `WithValidMethods`, `exp` obligatorio, leeway 60 s, `iss`/`aud` opcionales, `scopes`/`scope`, mensajes 401 de CA-08.4/08.5.
+  - Qué: proveedor `jwt` con `golang-jwt/jwt/v5`: `WithValidMethods`, `exp` obligatorio, leeway 60 s, `iss`/`aud` opcionales solo con HMAC (C-02), `scopes`/`scope`, mensajes 401 de CA-08.4/08.5.
   - Cubre: HU-08 (CA-08.1, CA-08.4, CA-08.5, CA-08.6)
   - Archivos: `internal/auth/jwt.go`, `jwt_test.go`
   - Hecho cuando: tests de tabla con reloj inyectable (59 s / 61 s, `none`, firma mala, `nbf`, `iss`, `aud`).
   - Depende de: T-25
 
 - [ ] **T-28** — JWKS con caché · M
-  - Qué: descarga con timeout 5 s, caché 10 min, refresco forzado por `kid` desconocido como máximo 1/min con `singleflight`, parseo RSA/EC con stdlib, claves anteriores ante fallo, 401 si nunca se descargó; no afecta arranque ni `/readyz`.
-  - Cubre: HU-08 (CA-08.2, CA-08.3, CA-08.7)
+  - Qué: descarga con timeout 5 s, caché 10 min, refresco forzado por `kid` desconocido como máximo 1/min con `singleflight`, parseo RSA/EC con stdlib, claves anteriores ante fallo, 401 si nunca se descargó; no afecta arranque ni `/readyz`. Con JWKS, `iss` y `aud` siempre exigidos (C-02).
+  - Cubre: HU-08 (CA-08.2, CA-08.3, CA-08.5 con JWKS, CA-08.7)
   - Archivos: `internal/auth/jwks.go`, `jwks_test.go`
-  - Hecho cuando: tests con `httptest` y reloj inyectable para refresco, `kid` desconocido, límite por minuto y JWKS caído.
+  - Hecho cuando: tests con `httptest.NewTLSServer` y reloj inyectable para refresco, `kid` desconocido, límite por minuto, JWKS caído y token sin `iss` o sin `aud` → 401.
   - Depende de: T-27
 
 - [ ] **T-29** — Cliente Redis con arranque degradado · S · [P]
@@ -521,7 +528,7 @@ Bugs `B-xx` registrados por `/arreglar`.
 | CA-06.1 – CA-06.6 | T-24 |
 | CA-07.1 – CA-07.3 | T-24 |
 | CA-08.1, 08.4, 08.5, 08.6 | T-27 |
-| CA-08.2, 08.3, 08.7 | T-28 |
+| CA-08.2, 08.3, 08.7 | T-28 (CA-08.5 con JWKS también T-28) |
 | CA-09.1 – CA-09.9 | T-31 |
 | CA-10.1 – CA-10.5 | T-25 |
 | CA-11.1 – CA-11.4 | T-26 |
@@ -562,6 +569,7 @@ Bugs `B-xx` registrados por `/arreglar`.
 | CA-26.3, 26.4 | T-06 |
 | CA-26.5, 26.6, 26.7 | T-47 |
 | CA-27.1 – CA-27.7 | T-02 |
+| CA-27.8, CA-27.9 | T-64 |
 | CA-28.1, 28.2, 28.3, 28.6 | T-45 |
 | CA-28.4 | T-07 |
 | CA-28.5 | T-43, T-45 |
@@ -597,3 +605,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 0.1 | 2026-10-17 | Borrador inicial: 8 fases, 63 tareas; incluye C-01 (CA-13.9, CA-13.10 en T-39). |
 | 1.0 | 2026-10-17 | Aprobado por el usuario. |
 | 1.0 | 2026-10-17 | `/verificar` Fase 0: se agregan B-01, B-02 y B-03 (hallazgos de `05-verificacion.md`). |
+| 1.1 | 2026-10-17 | C-02: se agrega T-64 (Fase 0) y se ajustan T-27 y T-28; referencia a spec v1.2 y arquitectura v1.2. |
