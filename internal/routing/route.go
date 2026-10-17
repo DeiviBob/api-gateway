@@ -3,18 +3,13 @@ package routing
 import (
 	"slices"
 	"strings"
-	"time"
+
+	"github.com/deivi/api-gateway/internal/catalog"
 )
 
-// Route is one entry of the table. Later tasks add the proxy, auth and limit fields.
+// Route is one entry of the table: the stored route plus what lookup precomputes.
 type Route struct {
-	ID             string
-	ServiceID      string
-	ServiceActive  bool
-	PathPattern    string
-	AllowedMethods []string // empty = any method (CA-01.4)
-	Weight         int
-	CreatedAt      time.Time
+	catalog.Route
 
 	prefix string // static prefix of PathPattern, set by NewTable
 }

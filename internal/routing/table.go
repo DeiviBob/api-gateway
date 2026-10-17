@@ -3,22 +3,23 @@ package routing
 import (
 	"cmp"
 	"slices"
+
+	"github.com/deivi/api-gateway/internal/catalog"
 )
 
 // Table is immutable once built, so readers need no lock.
 type Table struct {
-	routes []Route // longest static prefix first
+	Version int64   // global config version it was built from (CA-25.6)
+	routes  []Route // longest static prefix first
 }
 
 // NewTable keeps only routes of active services (CA-01.6) and sorts them by prefix length.
-func NewTable(routes []Route) *Table {
-	t := &Table{routes: make([]Route, 0, len(routes))}
+func NewTable(version int64, routes []catalog.Route) *Table {
+	t := &Table{Version: version, routes: make([]Route, 0, len(routes))}
 	for _, r := range routes {
-		if !r.ServiceActive {
-			continue
+		if r.ServiceActive {
+			t.routes = append(t.routes, Route{Route: r, prefix: staticPrefix(r.PathPattern)})
 		}
-		r.prefix = staticPrefix(r.PathPattern)
-		t.routes = append(t.routes, r)
 	}
 	slices.SortStableFunc(t.routes, func(a, b Route) int { return cmp.Compare(len(b.prefix), len(a.prefix)) })
 	return t

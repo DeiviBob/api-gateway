@@ -3,10 +3,12 @@ package routing
 import (
 	"errors"
 	"testing"
+
+	"github.com/deivi/api-gateway/internal/catalog"
 )
 
-func route(pattern string, methods ...string) Route {
-	return Route{ID: pattern, PathPattern: pattern, AllowedMethods: methods, ServiceActive: true}
+func route(pattern string, methods ...string) catalog.Route {
+	return catalog.Route{ID: pattern, PathPattern: pattern, AllowedMethods: methods, ServiceActive: true}
 }
 
 func lookup(tbl *Table, method, path string) (*Route, bool) {
@@ -14,7 +16,7 @@ func lookup(tbl *Table, method, path string) (*Route, bool) {
 }
 
 func TestCA_01_1_LongestPrefixWins(t *testing.T) {
-	tbl := NewTable([]Route{route("/api/v1/users"), route("/api/v1/users/admin")})
+	tbl := NewTable(1, []catalog.Route{route("/api/v1/users"), route("/api/v1/users/admin")})
 	got, ok := lookup(tbl, "GET", "/api/v1/users/admin/settings")
 	if !ok || got.PathPattern != "/api/v1/users/admin" {
 		t.Fatalf("got %v, %v", got, ok)
@@ -22,7 +24,7 @@ func TestCA_01_1_LongestPrefixWins(t *testing.T) {
 }
 
 func TestCA_01_2_PrefixEndsOnSegmentBoundary(t *testing.T) {
-	tbl := NewTable([]Route{route("/api/v1/users")})
+	tbl := NewTable(1, []catalog.Route{route("/api/v1/users")})
 	if _, ok := lookup(tbl, "GET", "/api/v1/usersettings"); ok {
 		t.Fatal("matched mid-segment")
 	}
@@ -34,7 +36,7 @@ func TestCA_01_2_PrefixEndsOnSegmentBoundary(t *testing.T) {
 }
 
 func TestCA_01_3_MethodFilterIgnoresCase(t *testing.T) {
-	tbl := NewTable([]Route{route("/a", "get")})
+	tbl := NewTable(1, []catalog.Route{route("/a", "get")})
 	if _, ok := lookup(tbl, "GET", "/a"); !ok {
 		t.Error("GET should match")
 	}
@@ -42,14 +44,14 @@ func TestCA_01_3_MethodFilterIgnoresCase(t *testing.T) {
 		t.Error("POST should be discarded")
 	}
 	// A discarded route lets a shorter one answer.
-	tbl = NewTable([]Route{route("/a/b", "GET"), route("/")})
+	tbl = NewTable(1, []catalog.Route{route("/a/b", "GET"), route("/")})
 	if got, ok := lookup(tbl, "POST", "/a/b"); !ok || got.PathPattern != "/" {
 		t.Errorf("got %v, %v", got, ok)
 	}
 }
 
 func TestCA_01_4_EmptyMethodsAcceptAny(t *testing.T) {
-	tbl := NewTable([]Route{route("/a")})
+	tbl := NewTable(1, []catalog.Route{route("/a")})
 	for _, m := range []string{"GET", "DELETE", "PATCH"} {
 		if _, ok := lookup(tbl, m, "/a"); !ok {
 			t.Errorf("%s should match", m)
@@ -68,7 +70,7 @@ func TestCA_01_5_StaticPrefix(t *testing.T) {
 			t.Errorf("staticPrefix(%q) = %q, want %q", pattern, got, want)
 		}
 	}
-	tbl := NewTable([]Route{route("/api/v1/users/{id}/orders")})
+	tbl := NewTable(1, []catalog.Route{route("/api/v1/users/{id}/orders")})
 	if _, ok := lookup(tbl, "GET", "/api/v1/users/42/anything"); !ok {
 		t.Error("placeholder must not be validated or extracted")
 	}
@@ -77,7 +79,7 @@ func TestCA_01_5_StaticPrefix(t *testing.T) {
 func TestCA_01_6_InactiveServiceNotInTable(t *testing.T) {
 	r := route("/a")
 	r.ServiceActive = false
-	if _, ok := lookup(NewTable([]Route{r}), "GET", "/a"); ok {
+	if _, ok := lookup(NewTable(1, []catalog.Route{r}), "GET", "/a"); ok {
 		t.Fatal("inactive service routed")
 	}
 }

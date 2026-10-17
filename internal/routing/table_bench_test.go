@@ -5,14 +5,16 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/deivi/api-gateway/internal/catalog"
 )
 
 func bigTable() *Table {
-	routes := make([]Route, 1000)
+	routes := make([]catalog.Route, 1000)
 	for i := range routes {
 		routes[i] = route(fmt.Sprintf("/svc%d/v1/items/{id}", i))
 	}
-	return NewTable(routes)
+	return NewTable(1, routes)
 }
 
 func BenchmarkLookup1000(b *testing.B) {

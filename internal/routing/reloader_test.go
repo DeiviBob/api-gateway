@@ -1,0 +1,137 @@
+package routing
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/deivi/api-gateway/internal/catalog"
+)
+
+// versionedLoader returns, on each call, a new version whose route ids all carry that version.
+func versionedLoader(n int) (Loader, *atomic.Int64) {
+	var v atomic.Int64
+	return func(context.Context) (int64, []catalog.Route, error) {
+		ver := v.Add(1)
+		routes := make([]catalog.Route, n)
+		for i := range routes {
+			routes[i] = catalog.Route{ID: fmt.Sprint(ver), ServiceActive: true, PathPattern: fmt.Sprintf("/s%d/", i)}
+		}
+		return ver, routes, nil
+	}, &v
+}
+
+func TestCA_25_3_ConcurrentReadersSeeWholeVersions(t *testing.T) {
+	load, _ := versionedLoader(50)
+	rl := NewReloader(load)
+	ctx := context.Background()
+	if err := rl.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := make(chan struct{})
+	var reloads sync.WaitGroup
+	reloads.Go(func() {
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				if err := rl.Reload(ctx); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	})
+
+	const readers = 100
+	lat := make([][]time.Duration, readers)
+	var wg sync.WaitGroup
+	deadline := time.Now().Add(time.Second)
+	for i := range readers {
+		wg.Go(func() {
+			for time.Now().Before(deadline) {
+				start := time.Now()
+				tbl := rl.Current()
+				_, ok := tbl.Lookup("GET", "", "/s7/x")
+				lat[i] = append(lat[i], time.Since(start))
+				runtime.Gosched() // real readers block on I/O; spinning would starve the reloader
+				if !ok {
+					t.Error("lookup failed")
+					return
+				}
+				want := fmt.Sprint(tbl.Version)
+				for _, r := range tbl.routes {
+					if r.ID != want {
+						t.Errorf("route of version %s in table %s", r.ID, want)
+						return
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(stop)
+	reloads.Wait()
+
+	all := slices.Concat(lat...)
+	slices.Sort(all)
+	if p99 := all[len(all)*99/100]; p99 >= time.Millisecond {
+		t.Errorf("p99 = %v over %d reads", p99, len(all))
+	}
+	t.Logf("%d reads, %d reloads", len(all), rl.Current().Version)
+	if rl.Current().Version < 500 { // ~1 000 ticks in 1 s; the ticker drops the ones a slow reload overlaps
+		t.Errorf("only %d reloads", rl.Current().Version)
+	}
+}
+
+func TestCA_25_2_ReloadDiscardsOlderVersions(t *testing.T) {
+	versions := []int64{3, 2, 3, 5}
+	var calls int
+	rl := NewReloader(func(context.Context) (int64, []catalog.Route, error) {
+		v := versions[calls]
+		calls++
+		return v, []catalog.Route{{ID: fmt.Sprint(v), ServiceActive: true, PathPattern: "/"}}, nil
+	})
+	if rl.Current() != nil {
+		t.Fatal("table before the first load")
+	}
+	for _, want := range []int64{3, 3, 3, 5} {
+		if err := rl.Reload(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := rl.Current(); got.Version != want || got.routes[0].ID != fmt.Sprint(want) {
+			t.Errorf("version = %d (route %s), want %d", got.Version, got.routes[0].ID, want)
+		}
+	}
+}
+
+func TestReloadErrorKeepsCurrentTable(t *testing.T) {
+	fail := errors.New("db down")
+	load, _ := versionedLoader(1)
+	broken := false
+	rl := NewReloader(func(ctx context.Context) (int64, []catalog.Route, error) {
+		if broken {
+			return 0, nil, fail
+		}
+		return load(ctx)
+	})
+	if err := rl.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	broken = true
+	if err := rl.Reload(context.Background()); !errors.Is(err, fail) {
+		t.Fatalf("err = %v", err)
+	}
+	if rl.Current().Version != 1 {
+		t.Error("table lost on error")
+	}
+}

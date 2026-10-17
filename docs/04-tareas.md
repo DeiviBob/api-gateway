@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 23 / 77 tareas
+**Progreso:** 24 / 77 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -163,12 +163,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-09
   - Nota: `catalog.discover` (GET `<upstream>/openapi.json`, cliente con timeout 10 s, tope `MaxBodyBytes`, una ruta por operación, ignora claves no-método) y `ErrDiscovery` (`registration failed: <motivo>`, sin la URL del upstream). `Register` pasó a método de `catalog.Registry` (`NewRegistry(db, maxBody)`): descarga antes de abrir la tx y, si falla, no cambia nada; versión del body gana sobre `info.version`. Supuesto: `auto_discover` ausente = `true` (los tests de T-09 ahora mandan `false`). Atajo (`shortcut:` en `insertDiscovered`): solo inserta rutas nuevas con `ON CONFLICT DO NOTHING`; actualizar, borrar, `pinned_fields`, manuales y cambio de prefijo son de T-21. Extensiones `x-gateway-*` son de T-20.
 
-- [ ] **T-11** — Recarga atómica de la tabla · M
+- [x] **T-11** — Recarga atómica de la tabla · M
   - Qué: `routing.Reloader`: lee servicios activos y rutas de `catalog` + versión, construye y reemplaza con `atomic.Pointer` bajo mutex, descarta versiones ≤ a la cargada; `Current()`.
   - Cubre: HU-25 (CA-25.2, CA-25.3, CA-25.6), HU-01 (CA-01.6 con datos reales)
   - Archivos: `internal/routing/reloader.go`, `reloader_test.go`, `reloader_integration_test.go`
   - Hecho cuando: test de 100 lectores + recarga cada 1 ms durante 1 s con `-race`, versión uniforme por lectura y p99 < 1 ms; integración: servicio inactivo fuera de la tabla.
   - Depende de: T-08, T-09
+  - Nota: `routing.Reloader` (`NewReloader(Loader)`, `Reload` con carga + reemplazo bajo mutex, descarta versión ≤ cargada y conserva la tabla si falla; `Current` con `atomic.Pointer`, `nil` antes de la primera carga). `Table.Version` lleva la versión de config (la métrica `gateway_config_version` es de T-33). `catalog.Route` es el modelo único y `routing.Route` lo embebe (sin duplicar campos; `gateway` no importa `catalog`). `catalog.LoadActive` lee versión y rutas activas en una sola sentencia (misma foto). En el test de CA-25.3 los lectores ceden la CPU entre lecturas (`runtime.Gosched`): sin eso el reloader casi no corre con `-race`; resultado ~780 k lecturas y ~1 000 recargas en 1 s. Sin atajos `ponytail:`.
 
 - [ ] **T-12** — Pipeline mínimo y proxy · M
   - Qué: `gateway`: logging (request id + writer con `Hijacker`/`Flusher`/`Unwrap`), RouteMatch (normaliza, 400/404), Proxy con `ReverseProxy.Rewrite` (strip de prefijo, `X-Forwarded-*`, `X-Request-ID`), `Transport` con pool 200/20/90 s, un solo `upstream_url`, `ErrorHandler` a 502.
