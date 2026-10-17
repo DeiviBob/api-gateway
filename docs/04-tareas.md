@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.0 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.1 · 03-arquitectura.md v1.1
 
-**Progreso:** 3 / 63 tareas
+**Progreso:** 4 / 63 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -37,14 +37,15 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Archivos: `Dockerfile`, `.dockerignore`, `cmd/gateway/main.go`, `Makefile`
   - Hecho cuando: `make build` construye y reporta < 20 MB; `-healthcheck` sale ≠ 0 sin servidor.
   - Depende de: T-01
-  - Nota: imagen de 2,5 MB (`docker image inspect .Size`, comprimido con el store de containerd; ~6 MB sin comprimir), `USER 65532:65532`, CA certs de `golang:1.27.2`. `-healthcheck` probado con `httptest` y en el contenedor (exit 1 sin servidor). La llamada HTTPS a un upstream público (§13) queda para CI/T-04 cuando haya proxy.
+  - Nota: imagen de 2,5 MB (`docker image inspect .Size`, comprimido con el store de containerd; ~6 MB sin comprimir), `USER 65532:65532`, CA certs de `golang:1.27.2`. `-healthcheck` probado con `httptest` y en el contenedor (exit 1 sin servidor). La llamada HTTPS a un upstream público (§13) no aplica todavía: no hay proxy.
 
-- [ ] **T-04** — Pipeline de CI · S
+- [x] **T-04** — Pipeline de CI · S
   - Qué: GitHub Actions: lint (incluye gofumpt), `go test -race`, integración (Docker del runner), `govulncheck`, `docker build` + tamaño. `promtool` se suma en T-48.
   - Cubre: — (RNF-05, RNF-09)
   - Archivos: `.github/workflows/ci.yml`
   - Hecho cuando: el workflow es válido (`actionlint` o corrida local con `act` si está) y los mismos comandos pasan en local.
   - Depende de: T-01, T-03
+  - Nota: 3 jobs (`lint`, `test` con integración y `govulncheck@v1.9.0` vía `go run`, `image` con `make build`); actions fijadas a checkout v7.0.1, setup-go v7.0.0 (`go-version-file`), golangci-lint-action v9.3.0 con lint v2.15.0. Validado con `actionlint` 1.7.12; falta correrlo en GitHub (no hay remoto) y proteger la rama.
 
 - [ ] **T-05** — Preparación de Graphify · S
   - Qué: `.graphifyignore` con `docs/` y `prototipos/`; `graphify update .`; `graphify hook install`.
