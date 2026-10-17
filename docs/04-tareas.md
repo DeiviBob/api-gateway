@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.2 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.3 · 03-arquitectura.md v1.3
 
-**Progreso:** 26 / 78 tareas
+**Progreso:** 27 / 78 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -187,12 +187,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-07, T-10, T-11
   - Nota: `admin.NewHandler(Deps{Tokens, Registry, Tables, DB, MaxBodyBytes, Log})`. Roles: SHA-256 del token comparado con `subtle.ConstantTimeCompare` contra los 3 tokens sin salir antes (no filtra rol ni largo); token vacío nunca matchea; esquema `Bearer` sin distinguir mayúsculas. Orden: probes sin token → roles (401/403) → sin tabla 503 `routes not loaded` salvo `/metrics` (supuesto: D-16 no fija el código) → mux. `/readyz` con ping de 1 s (probado con `synctest`). `register`: 400 (`ErrInvalid`), 502 (`ErrDiscovery`), 500 `internal error` (causa solo al log), 413 vía `MaxBytesReader`; recarga antes del 201. Arreglo en `httpx.DecodeJSON`: ahora envuelve el error tras el valor (antes un body válido + relleno que pasaba el tope daba 400 en vez de 413). Atajo (`shortcut:` en `register.go`): si falla la recarga responde 500 `table rebuild failed` pero la auditoría con `result=error` es de T-16. La auditoría de rechazos (401/403) es de T-44.
 
-- [ ] **T-72** — Path: 400 ante `;`/`\` crudos, `%5C` y `%00` · S · C-03
+- [x] **T-72** — Path: 400 ante `;`/`\` crudos, `%5C` y `%00` · S · C-03
   - Qué: `routing.Normalize` devuelve `ErrInvalidPath` si el path trae `;` o `\` sin codificar, `%5C`/`%5c` o `%00`; `%3B` sigue pasando codificado (B-16).
   - Cubre: HU-01 (CA-01.8), RN-25
   - Archivos: `internal/routing/normalize.go`, `internal/routing/table_test.go`, `internal/gateway/gateway_test.go`
   - Hecho cuando: tests de `Normalize` con `/a/..;/b`, `/admin;x`, `/a\b`, `/a%5c..`, `/a%5C`, `/a%00` → `ErrInvalidPath` y `/files/a%3Bb` aceptado; test de `gateway` con 400 `invalid path` sin llamar al upstream.
   - Depende de: T-08
+  - Nota: dos condiciones en el recorrido byte a byte de `Normalize` (B-16): `;` y `\` crudos → `ErrInvalidPath`, y `%5C`/`%00` junto a `%2F`/`%2E`. `;` salió de la lista de caracteres que pasan crudos. `%3B` sigue llegando codificado al upstream (`TestRN_25_UpstreamKeepsReservedEscapes`). Un NUL crudo no llega: el servidor de Go rechaza los caracteres de control en la URL. Sin atajos `ponytail:`.
 
 - [ ] **T-14** — Arranque, compose y servicio de ejemplo · M
   - Qué: `app`: orden de arranque D-16 (config → admin → base → migraciones → tabla → público), salida ≠ 0 con log ERROR. `compose.yaml` (Postgres, Redis, gateway, `echo`). `examples/echo` con `openapi.json`, `/health` y auto-registro con `REGISTER_TOKEN`. README inicial con `host.docker.internal`. Test e2e de punta a punta.

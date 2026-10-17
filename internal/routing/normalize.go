@@ -17,6 +17,7 @@ var ErrInvalidPath = errors.New("invalid path")
 // upstream will read; and escaped (RFC 3986 §6.2.2: unreserved escapes decoded, hex upper-cased,
 // raw bytes that are not path characters escaped), for the upstream, because reserved escapes
 // like %3B are not equivalent to ';' (H-26). Without %2F both forms have the same segments.
+// Raw ';' and '\', %5C and %00 are rejected too: Tomcat and Spring read "..;" as ".." (C-03).
 func Normalize(escaped string) (decoded, raw string, err error) {
 	var b strings.Builder
 	for i := 0; i < len(escaped); i++ {
@@ -30,7 +31,7 @@ func Normalize(escaped string) (decoded, raw string, err error) {
 			if err != nil {
 				return "", "", ErrInvalidPath
 			}
-			if d := s[0]; d == '/' || d == '.' {
+			if d := s[0]; d == '/' || d == '.' || d == '\\' || d == 0 {
 				return "", "", ErrInvalidPath
 			} else if isUnreserved(d) {
 				b.WriteByte(d)
@@ -38,7 +39,9 @@ func Normalize(escaped string) (decoded, raw string, err error) {
 				fmt.Fprintf(&b, "%%%02X", d)
 			}
 			i += 2
-		case isUnreserved(c) || strings.IndexByte("/!$&'()*+,;=:@", c) >= 0:
+		case c == ';' || c == '\\':
+			return "", "", ErrInvalidPath
+		case isUnreserved(c) || strings.IndexByte("/!$&'()*+,=:@", c) >= 0:
 			b.WriteByte(c)
 		default:
 			fmt.Fprintf(&b, "%%%02X", c)

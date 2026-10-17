@@ -102,12 +102,12 @@ func TestCA_01_7_Normalize(t *testing.T) {
 }
 
 func TestCA_01_8_EncodedSlashAndDotRejected(t *testing.T) {
-	for _, in := range []string{"/a%2Fb", "/a%2fb", "/a/%2E%2E/b", "/a/%2e/b"} {
+	for _, in := range []string{"/a%2Fb", "/a%2fb", "/a/%2E%2E/b", "/a/%2e/b", "/a/..;/b", "/admin;x", `/a\b`, "/a%5c..", "/a%5C", "/a%00"} {
 		if _, _, err := Normalize(in); !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("Normalize(%q) err = %v", in, err)
 		}
 	}
-	for in, want := range map[string]string{"/a%20b": "/a b", "/orders/%61dmin": "/orders/admin", "/a%252Fb": "/a%2Fb"} {
+	for in, want := range map[string]string{"/a%20b": "/a b", "/orders/%61dmin": "/orders/admin", "/a%252Fb": "/a%2Fb", "/files/a%3Bb": "/files/a;b"} {
 		if got, _, err := Normalize(in); err != nil || got != want {
 			t.Errorf("other escapes are decoded: Normalize(%q) = %q, %v; want %q", in, got, err, want)
 		}

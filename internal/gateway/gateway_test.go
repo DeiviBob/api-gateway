@@ -211,6 +211,10 @@ func TestRouteMatchErrors(t *testing.T) {
 		{"GET", "/api/v1/users%2Fadmin", "invalid path\n", 400},       // CA-01.8
 		{"GET", "/api/v1/users%2F..%2Fadmin{", "invalid path\n", 400}, // CA-01.8: a raw `{` must not hide %2F (H-25)
 		{"GET", "/api/v1/users/%2e%2e/x\"", "invalid path\n", 400},
+		{"GET", "/api/v1/users/x/..;/admin", "invalid path\n", 400}, // CA-01.8 (C-03)
+		{"GET", "/api/v1/users;x", "invalid path\n", 400},
+		{"GET", "/api/v1/users/x%5c..", "invalid path\n", 400},
+		{"GET", "/api/v1/users/x%00", "invalid path\n", 400},
 		{"GET", "/api/v1/usersettings", "route not found\n", 404}, // CA-01.2
 		{"POST", "/api/v1/users", "route not found\n", 404},       // CA-01.3
 	}
