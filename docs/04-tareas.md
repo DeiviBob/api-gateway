@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 20 / 77 tareas
+**Progreso:** 21 / 77 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -139,12 +139,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-01
   - Nota: `httpx.WithRequestID` (middleware: reutiliza `X-Request-ID` solo si es imprimible y ≤ 128 bytes, si no genera 128 bits hex; lo pone en request, response y contexto), `RequestID(ctx)`, `Error` (texto plano + id; el espejo gRPC de RN-22 queda para T-58), `ClientIP` (XFF de derecha a izquierda, gana el primer salto no confiable; cadena malformada → IP de la conexión), `WriteJSON`/`DecodeJSON`; `obs.NewLogger(w)` JSON a INFO. Sin atajos `ponytail:`.
 
-- [ ] **T-08** — Tabla de rutas y búsqueda · M · [P]
+- [x] **T-08** — Tabla de rutas y búsqueda · M · [P]
   - Qué: `routing`: tipos `Route`/`Table`, prefijo estático (RN-01), normalización del path y rechazo de `%2F`/`%2E` (RN-25), constructor que solo incluye servicios activos y ordena por largo de prefijo, `Lookup(method, host, path)` con filtro de método. Benchmark con 1 000 rutas.
   - Cubre: HU-01 (CA-01.1 a CA-01.8)
   - Archivos: `internal/routing/{route.go,table.go,normalize.go}`, `*_test.go`, `table_bench_test.go`
   - Hecho cuando: tests de cada CA; benchmark y test de p99 < 1 ms con 1 000 rutas (RNF-01).
   - Depende de: T-01
+  - Nota: `routing.NewTable` (solo rutas con `ServiceActive`, orden estable por largo de prefijo), `Lookup(method, host, path)` con recorrido lineal (el host se ignora hasta HU-35), `Normalize` (`path.Clean` sobre el path escapado, conserva `/` final; `%2F`/`%2E` → `ErrInvalidPath`). `Route` solo trae los campos de enrutamiento; las demás tareas agregan los suyos. Benchmark: ~2 µs/lookup con 1 000 rutas. Atajo `ponytail:` (comentario `shortcut:` en `Lookup`): búsqueda lineal, pasar a trie de segmentos con >10 000 rutas.
 
 - [ ] **T-09** — Registro de servicios (sin descubrimiento) · M
   - Qué: `catalog`: modelos y repos de servicios y rutas (SQL a mano), `Register` con validación, defaults, `/` final del prefijo, upsert `ON CONFLICT (name)` con `FOR UPDATE`, reactivación, `version + 1`, `pg_notify` y fila de auditoría en la misma transacción.

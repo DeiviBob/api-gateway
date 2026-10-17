@@ -1,0 +1,37 @@
+package routing
+
+import (
+	"cmp"
+	"slices"
+)
+
+// Table is immutable once built, so readers need no lock.
+type Table struct {
+	routes []Route // longest static prefix first
+}
+
+// NewTable keeps only routes of active services (CA-01.6) and sorts them by prefix length.
+func NewTable(routes []Route) *Table {
+	t := &Table{routes: make([]Route, 0, len(routes))}
+	for _, r := range routes {
+		if !r.ServiceActive {
+			continue
+		}
+		r.prefix = staticPrefix(r.PathPattern)
+		t.routes = append(t.routes, r)
+	}
+	slices.SortStableFunc(t.routes, func(a, b Route) int { return cmp.Compare(len(b.prefix), len(a.prefix)) })
+	return t
+}
+
+// Lookup returns the candidate with the longest prefix; path must already be normalized.
+// host is accepted for the final signature but only used from HU-35.
+// shortcut: linear scan (p99 well under 1 ms with 1 000 routes), switch to a segment trie past ~10k routes.
+func (t *Table) Lookup(method, _, path string) (*Route, bool) {
+	for i := range t.routes {
+		if t.routes[i].matches(method, path) {
+			return &t.routes[i], true
+		}
+	}
+	return nil, false
+}
