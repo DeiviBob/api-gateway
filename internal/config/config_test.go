@@ -227,8 +227,51 @@ func TestLoad_SingleQuotedSecretKeepsDollar(t *testing.T) {
 	}
 }
 
+// jwksEnv returns the smallest environment that parses with JWKS.
+func jwksEnv() map[string]string {
+	return with(without(validEnv(), "JWT_SECRET"),
+		"JWT_JWKS_URL", "https://idp.example.com/.well-known/jwks.json",
+		"JWT_ISSUER", "https://idp.example.com/",
+		"JWT_AUDIENCE", "api",
+	)
+}
+
+func TestCA_27_8_JWKSRequiresHTTPS(t *testing.T) {
+	for _, v := range []string{"http://idp.example.com/jwks", "HTTP://idp.example.com/jwks", "ftp://idp.example.com/jwks"} {
+		t.Run(v, func(t *testing.T) {
+			assertRejected(t, with(jwksEnv(), "JWT_JWKS_URL", v), "JWT_JWKS_URL", ErrInvalid)
+		})
+	}
+}
+
+func TestCA_27_9_JWKSRequiresIssuerAndAudience(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     map[string]string
+		missing []string
+	}{
+		{"no issuer", without(jwksEnv(), "JWT_ISSUER"), []string{"JWT_ISSUER"}},
+		{"no audience", with(jwksEnv(), "JWT_AUDIENCE", ""), []string{"JWT_AUDIENCE"}},
+		{"neither", without(jwksEnv(), "JWT_ISSUER", "JWT_AUDIENCE"), []string{"JWT_ISSUER", "JWT_AUDIENCE"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, v := range tt.missing {
+				assertRejected(t, tt.env, v, ErrMissing)
+			}
+		})
+	}
+}
+
+// With HMAC the claims stay optional (CA-08.6).
+func TestCA_27_9_SecretNeedsNoIssuerOrAudience(t *testing.T) {
+	if _, err := parse(lookupFrom(validEnv())); err != nil {
+		t.Fatalf("parse() error = %v, want nil", err)
+	}
+}
+
 func TestCA_27_4_JWKSWinsOverSecret(t *testing.T) {
-	env := with(validEnv(), "JWT_JWKS_URL", "https://idp.example.com/.well-known/jwks.json")
+	env := with(jwksEnv(), "JWT_SECRET", secret)
 	cfg, err := parse(lookupFrom(env))
 	if err != nil {
 		t.Fatalf("parse() error = %v", err)
@@ -242,8 +285,7 @@ func TestCA_27_4_JWKSWinsOverSecret(t *testing.T) {
 }
 
 func TestCA_27_4_JWKSAlone(t *testing.T) {
-	env := with(without(validEnv(), "JWT_SECRET"), "JWT_JWKS_URL", "http://idp:8080/jwks")
-	if _, err := parse(lookupFrom(env)); err != nil {
+	if _, err := parse(lookupFrom(jwksEnv())); err != nil {
 		t.Fatalf("parse() error = %v, want nil", err)
 	}
 }

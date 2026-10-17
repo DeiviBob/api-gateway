@@ -106,7 +106,7 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		AdminToken:         r.token("ADMIN_TOKEN", true),
 		AdminReadonlyToken: r.token("ADMIN_READONLY_TOKEN", false),
 		RegisterToken:      r.token("REGISTER_TOKEN", false),
-		JWTJWKSURL:         r.httpURL("JWT_JWKS_URL"),
+		JWTJWKSURL:         r.httpsURL("JWT_JWKS_URL"),
 		JWTIssuer:          r.get("JWT_ISSUER"),
 		JWTAudience:        r.get("JWT_AUDIENCE"),
 		Port:               r.port("PORT"),
@@ -124,7 +124,13 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 	secret := r.get("JWT_SECRET")
 	switch {
 	case c.JWTJWKSURL != "":
-		// JWKS wins; the secret is ignored (CA-27.4).
+		// JWKS wins; the secret is ignored (CA-27.4). A shared IdP signs tokens
+		// for other apps too, so iss and aud must be pinned (CA-27.9).
+		for _, name := range []string{"JWT_ISSUER", "JWT_AUDIENCE"} {
+			if r.get(name) == "" {
+				r.fail(name, ErrMissing, "must be set when JWT_JWKS_URL is")
+			}
+		}
 	case secret == "":
 		r.fail("JWT_SECRET or JWT_JWKS_URL", ErrMissing, "set one of them")
 	case len(secret) < minSecretBytes:
@@ -256,6 +262,15 @@ func (r *reader) httpURL(name string) string {
 	v := r.get(name)
 	if v != "" && !isHTTPURL(v) {
 		r.fail(name, ErrInvalid, "must be an absolute http(s) URL")
+	}
+	return v
+}
+
+// httpsURL keeps keys fetched over the network away from tampering (CA-27.8).
+func (r *reader) httpsURL(name string) string {
+	v := r.get(name)
+	if u, err := url.Parse(v); v != "" && (err != nil || u.Scheme != "https" || u.Hostname() == "") {
+		r.fail(name, ErrInvalid, "must be an absolute https URL")
 	}
 	return v
 }

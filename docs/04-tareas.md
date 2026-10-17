@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 8 / 67 tareas
+**Progreso:** 9 / 67 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -55,12 +55,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Depende de: T-01 a T-04
   - Nota: grafo de 93 nodos con graphify 0.9.84; hooks `post-commit` y `post-checkout` + merge driver de `graph.json`. Los hooks viven en `.git/hooks` (no se versionan): quien clone corre `graphify hook install`.
 
-- [ ] **T-64** — Config: JWKS solo por https, con issuer y audience · S · C-02
+- [x] **T-64** — Config: JWKS solo por https, con issuer y audience · S · C-02
   - Qué: `JWT_JWKS_URL` con esquema distinto de `https` → no arranca; con `JWT_JWKS_URL`, faltan `JWT_ISSUER` o `JWT_AUDIENCE` → no arranca y nombra cada una. `.env.example` con el aviso.
   - Cubre: HU-27 (CA-27.8, CA-27.9)
   - Archivos: `internal/config/config.go`, `config_test.go`, `.env.example`
   - Hecho cuando: tests por CA (`http://`, otro esquema, sin issuer, sin audience, sin ambos); `TestCA_27_4_*` pasan con `https://` y los dos claims.
   - Depende de: T-02
+  - Nota: `reader.httpsURL` exige esquema `https` y host (url.Parse baja el esquema a minúsculas, así que `HTTP://` también se rechaza); con JWKS se exigen `JWT_ISSUER` y `JWT_AUDIENCE` con `ErrMissing` y se nombra cada una. Tests con `jwksEnv()`. El endpoint OTLP sigue con `httpURL` (fuera de C-02).
 
 ## Fase 1 · Esqueleto funcionando
 
