@@ -632,6 +632,8 @@ Bugs `B-xx` registrados por `/arreglar`.
 
 - [x] **B-12** — Si el cliente cortaba después del commit de `register`, la tabla quedaba vieja · causa: `Reload` usaba `r.Context()`, que se cancela con el cliente; el cambio ya estaba guardado y, sin listener ni recarga cada 30 s todavía, nada reparaba la tabla (H-03 de la quinta verificación, CA-25.2, CA-16.8) · arreglo: recarga con `context.WithoutCancel` y tope propio de 5 s (supuesto: la arquitectura no fija ese tiempo) · test: `internal/admin/admin_test.go` (`TestCA_25_2_ReloadSurvivesClientCancel`)
 
+- [x] **B-13** — `%2F`/`%2E` esquivaban el 400 si el path traía un carácter crudo (`/api/v1/public%2F..%2Fadmin{` llegaba al upstream como `/api/v1/admin%7B`) · causa: `routeMatch` pasaba `r.URL.EscapedPath()` a `Normalize`; con `{`, `"`, `|`… `EscapedPath` descarta `RawPath` y re-escapa el path ya decodificado, así que el `%2F` original llegaba como `/` (H-25 de la sexta verificación, CA-01.8) · arreglo: chequear el path tal como llegó, `cmp.Or(r.URL.RawPath, r.URL.EscapedPath())` · test: `internal/gateway/gateway_test.go` (`TestRouteMatchErrors`)
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |

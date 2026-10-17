@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -21,7 +22,8 @@ type match struct {
 // or 404 `route not found`, before any upstream is called.
 func routeMatch(tables Tables, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path, err := routing.Normalize(r.URL.EscapedPath())
+		// RawPath is the path as sent; EscapedPath drops it (and re-escapes a decoded %2F) when it holds a raw `{`, `"`… (H-25).
+		path, err := routing.Normalize(cmp.Or(r.URL.RawPath, r.URL.EscapedPath()))
 		if errors.Is(err, routing.ErrInvalidPath) {
 			httpx.Error(w, r, http.StatusBadRequest, "invalid path")
 			return
