@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.1 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.2 · 03-arquitectura.md v1.2
 
-**Progreso:** 9 / 68 tareas
+**Progreso:** 9 / 71 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -69,6 +69,20 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · 
   - Archivos: `internal/config/config.go`
   - Hecho cuando: los tests de `internal/config` pasan sin cambios; queda una sola función que valida el esquema y el host.
   - Depende de: T-64
+
+- [ ] **T-66** — Config: error de sistema al no poder leer `.env` · S
+  - Qué: si `.env` existe pero no se puede leer (sin permisos, es un directorio), devolver el `*fs.PathError` tal cual (ruta + error del sistema, sin contenido) en vez de "malformed file". El resto de los errores de godotenv sigue genérico (B-01). Hallazgo 2 de `/ponytail-review` de la Fase 0.
+  - Cubre: CA-27.2 (mensaje útil), CA-27.3 (sin filtrar secretos)
+  - Archivos: `internal/config/config.go`, `config_test.go`
+  - Hecho cuando: test con un directorio como `envFile` (y, si el sistema lo permite, un archivo `0o000`) → el error nombra la ruta y la causa del sistema y no contiene `malformed`; `TestLoad_MalformedDotEnvDoesNotLeakSecrets` sigue pasando.
+  - Depende de: T-02
+
+- [ ] **T-67** — depguard: una regla general para `platform` · S
+  - Qué: reemplazar la lista de 13 paquetes de la regla `platform` por `deny` de `github.com/deivi/api-gateway/internal` con `allow` de `$gostd` y `github.com/deivi/api-gateway/internal/platform`, para que un paquete nuevo quede cubierto. Hallazgo 3 de `/ponytail-review` de la Fase 0.
+  - Cubre: — (reglas de dependencia de `docs/03-arquitectura.md` §3)
+  - Archivos: `.golangci.yml`
+  - Hecho cuando: `golangci-lint run ./...` en verde; un import de prueba `platform/db → config` falla con depguard y el import prohibido de T-01 (`gateway → platform/db`) sigue fallando (ambos se quitan); un import `platform/x → platform/y` no falla.
+  - Depende de: T-01
 
 ## Fase 1 · Esqueleto funcionando
 
@@ -523,6 +537,13 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Hecho cuando: `git check-ignore .env.local key.pem` los ignora y `.env.example` sigue versionado.
   - Depende de: T-01
 
+- [ ] **B-04** — Variable de entorno vacía tapa el valor de `.env` · S
+  - Qué: en `load`, una variable real con valor vacío cuenta como no definida: se sigue buscando en `.env` y, si tampoco está, rige el default. Hoy `os.LookupEnv` la da por definida y después `r.get` la trata como vacía (`export PORT=` + `PORT=7000` en `.env` → 8080). Hallazgo 1 de `/ponytail-review` de la Fase 0.
+  - Cubre: CA-27.5, CA-27.6
+  - Archivos: `internal/config/config.go`, `config_test.go`
+  - Hecho cuando: caso nuevo en `TestCA_27_5_*`: real `PORT=""` + `.env` `PORT=7000` → 7000; real `JWT_SECRET=""` + `.env` con secreto → arranca; real vacía sin `.env` → default.
+  - Depende de: T-02
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |
@@ -616,3 +637,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.0 | 2026-10-17 | `/verificar` Fase 0: se agregan B-01, B-02 y B-03 (hallazgos de `05-verificacion.md`). |
 | 1.1 | 2026-10-17 | C-02: se agrega T-64 (Fase 0) y se ajustan T-27 y T-28; referencia a spec v1.2 y arquitectura v1.2. |
 | 1.1 | 2026-10-17 | Detalle: se agrega T-65 (simplificación de URLs en config, de `/ponytail-review`) y la nota de T-28 sobre enmascarar usuario y contraseña de `JWT_JWKS_URL` en logs (RNF-07). |
+| 1.1 | 2026-10-17 | Detalle: `/ponytail-review` de la Fase 0: se agregan B-04 (variable vacía), T-66 (error de lectura de `.env`) y T-67 (regla general de depguard). |
