@@ -303,7 +303,7 @@ type Limit struct{ Key string; RPM int }
 func (l *Limiter) Allow(ctx context.Context, now time.Time, reqID string, limits ...Limit) (Decision, error)
 
 // resilience (local, sin Redis)
-func (b *Breakers) Allow(serviceID string, p BreakerParams) (done func(success bool), err error)
+func (b *Breakers) Allow(serviceID string, p BreakerParams) (done func(Outcome), err error) // Success, Failure, Abandoned
 func (e *Ejector) Report(instance string, ok bool); func (e *Ejector) Ejected(instance string) bool
 func (bu *Budgets) Request(serviceID string); func (bu *Budgets) TryRetry(serviceID string) bool
 ```
@@ -553,3 +553,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.4 | 2026-10-17 | C-04: referencia a la spec v1.4; §9 suma el chequeo de prefijos entre servicios (`catalog.ErrConflict`, 409) y su riesgo aceptado; la tabla de API suma el 409 en `register` y rutas. |
 | 1.4 | 2026-10-17 | Detalle (T-16): texto del 404 de `POST /gateway/routes` (`service "<nombre>" not found`); la ruta de `GET /gateway/routes` es `catalog.Route` (campos de la fuente §8 más `public_prefix`) y `LoadActive` la lee con `json_agg` sobre una sola vista SQL. |
 | 1.4 | 2026-10-18 | Detalle (Fase 3): `auth.Provider` devuelve `*auth.Error` con `Status` (401, o 403 para la clave de otro servicio, S-12) y cualquier otro error es 500; el refresco del JWKS usa un mutex en vez de `singleflight` (mismo efecto, sin dependencia); `last_used_at` se escribe por uso en segundo plano (timeout 2 s), no en lote; `auth` exporta los tipos `jwt`/`apikey`/`none` para que `gateway` no importe `catalog`. |
+| 1.4 | 2026-10-18 | Detalle (T-36): el `done` del breaker recibe `Outcome` (`Success`, `Failure`, `Abandoned`) en vez de `bool`, para que un cliente que corta no cuente como fallo ni como éxito. |

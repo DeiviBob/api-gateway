@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 66 / 102 tareas (T y B)
+**Progreso:** 67 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -401,12 +401,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Hecho cuando: tests por CA; con Redis detenido pasa y `gateway_ratelimit_store_errors_total` sube 1.
   - Depende de: T-33, T-34
 
-- [ ] **T-36** — Circuit breaker por servicio · S · [P]
+- [x] **T-36** — Circuit breaker por servicio · S · [P]
   - Qué: `resilience.Breakers` en memoria: cerrado/abierto/semiabierto con una sola prueba, cooldown desde el último fallo, parámetros que cambian en caliente.
   - Cubre: HU-14 (CA-14.1, CA-14.2, CA-14.3, CA-14.4, CA-14.6)
   - Archivos: `internal/resilience/breaker.go`, `breaker_test.go`
   - Hecho cuando: tests con reloj inyectable de cada transición y de concurrencia en semiabierto con `-race`.
   - Depende de: Fase 3
+  - Nota: `resilience/breaker.go`: `NewBreakers(now)`, `Allow(serviceID, BreakerParams) (done func(Outcome), error)` con `ErrOpen`, `State(serviceID)` (0/1/2 para el gauge). Cooldown medido desde el último fallo; en semiabierto una sola prueba (`probing`). Cada transición sube una generación y los `done` de requests dejadas pasar antes se ignoran (un éxito viejo no cierra un circuito que otro abrió). Cambio de detalle sobre §7.2: `done` recibe `Outcome` (`Success`, `Failure`, `Abandoned`) en vez de `bool`: si el cliente se va, no cuenta ni como fallo (un cliente no puede abrir el circuito cancelando requests) ni como éxito, y una prueba abandonada libera el lugar para la siguiente. Supuesto: `cb_max_failures = 0` desactiva el breaker. Sin atajos `ponytail:`.
 
 - [ ] **T-37** — Expulsión pasiva y presupuesto de reintentos · S · [P]
   - Qué: `resilience.Ejector` (5 errores consecutivos → fuera 30 s) y `Budgets` (20 % de requests en 10 s por servicio).
