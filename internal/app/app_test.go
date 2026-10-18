@@ -142,3 +142,9 @@ func TestCA_26_1_DatabaseDownEndsStart(t *testing.T) {
 		t.Fatalf("run() = %v, want errDatabase", err)
 	}
 }
+
+func TestAuthProvidersRegistersJWTWithSecret(t *testing.T) {
+	if reg := authProviders(config.Config{JWTSecret: []byte("0123456789abcdef0123456789abcdef")}); !reg.Has("jwt") {
+		t.Error("jwt not registered with JWT_SECRET")
+	}
+}

@@ -86,7 +86,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 
 	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, gateway.Options{
 		TrustedProxies: cfg.TrustedProxies, CORSOrigins: cfg.CORSOrigins, CORSAllowHeaders: cfg.CORSAllowHeaders, MaxBodyBytes: cfg.MaxBodyBytes,
-		Auth: authProviders(),
+		Auth: authProviders(cfg),
 	}, log), errc)
 	if err != nil {
 		return err
@@ -102,9 +102,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	}
 }
 
-// authProviders is the registry of the public pipeline; jwt (T-27) and apikey (T-31) join it.
-func authProviders() *auth.Registry {
-	return auth.NewRegistry()
+// authProviders is the registry of the public pipeline; JWKS (T-28) and apikey (T-31) join it.
+func authProviders(cfg config.Config) *auth.Registry {
+	reg := auth.NewRegistry()
+	if cfg.JWTSecret != nil {
+		reg.Register(string(catalog.AuthJWT), auth.NewJWT(auth.JWTConfig{Secret: cfg.JWTSecret, Issuer: cfg.JWTIssuer, Audience: cfg.JWTAudience}))
+	}
+	return reg
 }
 
 // serve listens on addr right away, so a busy port fails the start, and reports a later failure on errc.

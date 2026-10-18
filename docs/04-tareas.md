@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 58 / 102 tareas (T y B)
+**Progreso:** 59 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -327,12 +327,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-25
   - Nota: `routing/filters.go`: `NewTable` decodifica `routes.filters` una vez por recarga (`Route.RequestFilters()`, args solo de texto; un JSON ilegible = sin filtros, no tumba la recarga). `gateway/filters.go`: `applyFilters` corre en el `Rewrite` sobre los headers de salida, antes de los `X-Forwarded-*` (fuente §4.8: "la copia filtrada, más…"): borra `X-User-ID`/`X-User-Scopes` del cliente siempre (también en rutas `none` y sin filtros) y aplica en orden `AddRequestHeader` (`Set`), `RemoveRequestHeader` y `InjectUserHeaders` (solo con identidad en el contexto). Supuestos: `X-User-Scopes` lleva los scopes separados por espacio (como el claim `scope`); un `AddRequestHeader` con nombre que no es token o valor con caracteres de control se ignora (si no, el transport fallaría la request entera); args faltantes = filtro ignorado. Dependencia de test nueva: `google/go-cmp` v0.7.0 (prevista en §2). Sin atajos `ponytail:`.
 
-- [ ] **T-27** — JWT con secreto HMAC · M
+- [x] **T-27** — JWT con secreto HMAC · M
   - Qué: proveedor `jwt` con `golang-jwt/jwt/v5`: `WithValidMethods`, `exp` obligatorio, leeway 60 s, `iss`/`aud` opcionales solo con HMAC (C-02), `scopes`/`scope`, mensajes 401 de CA-08.4/08.5.
   - Cubre: HU-08 (CA-08.1, CA-08.4, CA-08.5, CA-08.6)
   - Archivos: `internal/auth/jwt.go`, `jwt_test.go`
   - Hecho cuando: tests de tabla con reloj inyectable (59 s / 61 s, `none`, firma mala, `nbf`, `iss`, `aud`).
   - Depende de: T-25
+  - Nota: `auth/jwt.go`: `NewJWT(JWTConfig{Secret, Issuer, Audience, Now})` con `golang-jwt/jwt/v5` v5.3.1 (verificado en su código): `WithValidMethods([HS256])` (rechaza `none` y HS384/HS512), `WithExpirationRequired`, `WithLeeway(60s)`, `WithTimeFunc(now)`; `WithIssuer`/`WithAudience` solo si están configurados (CA-08.6; la librería exige el claim cuando se configura). Claims propios: `scopes` (lista) gana sobre `scope` (texto, `strings.Fields`); `scopes` que no es lista → token inválido. Cualquier fallo → 401 `unauthorized: invalid token` sin detalle. `bearerToken` (CA-08.4) queda para el JWKS. Supuesto: un token sin `sub` es inválido (no hay usuario para identidad ni rate limit). `app.authProviders(cfg)` registra `jwt` con `JWT_SECRET`. Sin atajos `ponytail:`.
 
 - [ ] **T-28** — JWKS con caché · M
   - Qué: descarga con timeout 5 s, caché 10 min, refresco forzado por `kid` desconocido como máximo 1/min con `singleflight`, parseo RSA/EC con stdlib, claves anteriores ante fallo, 401 si nunca se descargó; no afecta arranque ni `/readyz`. Con JWKS, `iss` y `aud` siempre exigidos (C-02).
