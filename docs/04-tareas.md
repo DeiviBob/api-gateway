@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 51 / 101 tareas (T y B)
+**Progreso:** 52 / 101 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -269,13 +269,14 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-16
   - Nota: `DiscoveredRoute` = método + `RouteInput` (defaults de `NewRouteInput`, `PathPattern` = path del spec). `operation` vuelca cada extensión del núcleo en su campo (`coreExtensions`, en orden fijo) con un `json.Unmarshal` por campo, así un error de tipo nombra su extensión, y después corre `RouteInput.validate` (los validadores de T-16) y traduce `invalid <campo>` a `invalid <extensión> in <MÉTODO> <path>`; una operación que no es objeto → `invalid operation <MÉTODO> <path>`. Paths y métodos se recorren ordenados para que el error reportado sea siempre el mismo. `insertDiscovered` guarda los campos (sigue el atajo de T-10 hasta T-21). Supuesto: el `<path>` del mensaje es el del spec (el que escribe el autor del servicio), sin `public_prefix`. Todo en `discovery.go` (sin `openapi.go` aparte); las extensiones deseables son de T-49 y siguientes. Sin atajos `ponytail:` nuevos.
 
-- [ ] **T-21** — Re-registro: sincronización de rutas descubiertas · M
+- [x] **T-21** — Re-registro: sincronización de rutas descubiertas · M
   - Qué: diff spec ↔ rutas `openapi`: crear, actualizar respetando `pinned_fields`, borrar las que salen, `initial_weight` solo al crear, no pisar manuales (WARN), cambio de prefijo con ids nuevos, todo en una transacción.
   - Cubre: HU-17 (CA-17.7 a CA-17.11)
   - Nota C-04: la sincronización pasa por el chequeo de RN-27 de T-73 (409 sin cambios).
   - Archivos: `internal/catalog/sync.go`, `sync_integration_test.go`
   - Hecho cuando: tests de integración por cada CA, incluido un fallo inyectado a mitad que deja todo igual.
   - Depende de: T-17, T-20
+  - Nota: `catalog.syncDiscovered` reemplaza a `insertDiscovered` (se va el atajo de T-10) y corre en la transacción de `Register` solo si hubo descubrimiento. Identidad = métodos + `path_pattern` con el prefijo efectivo: existente → `UPDATE` de los campos del spec (`strip_prefix`, `auth_*`, `rate_limit_rpm`, `timeout_ms`, `retry_count`, `filters` y `upstream_url(s)` = el del servicio) salvo los de `pinned_fields`, peso intacto; nueva → `INSERT … ON CONFLICT DO NOTHING RETURNING id` con `initial_weight`, y sin fila es que una manual tiene ese path y métodos (no se crea, `RegisterResult.Warnings`, que admin loguea en WARN); las que sobran → `DELETE`. Un prefijo nuevo cambia la identidad, así que CA-17.10 sale solo (ids nuevos, sin pines). RN-27 sigue corriendo después (C-04). `discover` rechaza `get` y `GET` en el mismo path (`duplicate operation`), porque serían dos juegos de extensiones para una ruta. CA-17.11 se prueba con un trigger que falla en el `INSERT` de `/zz-boom` después de actualizar `/orders`. Supuesto a confirmar: una ruta descubierta cuyo `path_pattern` o métodos se editaron por `PATCH` ya no coincide con el spec, así que el próximo registro la borra y recrea la original (lectura literal de fuente §9.4); si se prefiere conservarla, va por `/cambio`. Sin atajos `ponytail:`.
 
 - [ ] **T-22** — Propagación entre instancias · M · [P]
   - Qué: listener `LISTEN gateway_config` en conexión dedicada con reconexión y backoff (recarga al reconectar), recarga de respaldo cada 30 s que compara la versión antes de reconstruir. Test "cero SQL en el camino caliente" con `pgx.QueryTracer`.

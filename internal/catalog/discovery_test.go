@@ -180,8 +180,13 @@ func TestCA_17_6_InvalidExtension(t *testing.T) {
 			t.Errorf("%s: err = %v, want %q", op, err, want)
 		}
 	}
+	// Two keys of one method would be two sets of extensions for one route.
+	url := serve(t, 200, `{"paths":{"/a":{"get":{},"GET":{}}}}`)
+	if _, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20); err == nil || err.Error() != "registration failed: duplicate operation GET /a" {
+		t.Errorf("err = %v", err)
+	}
 	// An operation that is not an object cannot carry extensions either.
-	url := serve(t, 200, `{"paths":{"/a":{"get":"x"}}}`)
+	url = serve(t, 200, `{"paths":{"/a":{"get":"x"}}}`)
 	if _, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20); err == nil || err.Error() != "registration failed: invalid operation GET /a" {
 		t.Errorf("err = %v", err)
 	}

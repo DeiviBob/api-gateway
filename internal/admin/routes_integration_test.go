@@ -242,8 +242,10 @@ func TestCA_19_1_To_19_4_HotEndpoints(t *testing.T) {
 		{"PATCH", base + "/rate-limit", `{"rate_limit_rpm":60}`, 200, `{"rate_limit_rpm":60,"status":"updated"}`},
 		{"PATCH", base + "/rate-limit", `{"rate_limit_rpm":-1}`, 400, "invalid rate_limit_rpm"},
 		{"PATCH", missing + "/rate-limit", `{"rate_limit_rpm":1}`, 404, "route not found"},
-		{"PUT", base + "/upstreams", `{"upstream_urls":["http://o1:8000","http://o2:8000"]}`, 200,
-			`{"status":"updated","upstream_urls":["http://o1:8000","http://o2:8000"]}`},
+		{
+			"PUT", base + "/upstreams", `{"upstream_urls":["http://o1:8000","http://o2:8000"]}`, 200,
+			`{"status":"updated","upstream_urls":["http://o1:8000","http://o2:8000"]}`,
+		},
 		{"PUT", base + "/upstreams", `{"upstream_urls":[]}`, 400, "upstream_urls cannot be empty"},
 		{"PUT", base + "/upstreams", `{}`, 400, "upstream_urls cannot be empty"},
 		{"PUT", base + "/upstreams", `{"upstream_urls":["o1:8000"]}`, 400, "invalid upstream_urls"},

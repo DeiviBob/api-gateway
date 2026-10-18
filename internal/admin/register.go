@@ -14,6 +14,9 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.Registry.Register(r.Context(), in, string(roleFrom(r)), httpx.RequestID(r.Context()))
+	for _, warning := range res.Warnings { // CA-17.9
+		s.Log.Warn("register: "+warning, "request_id", httpx.RequestID(r.Context()), "service", in.Name)
+	}
 	if s.written(w, r, "register", res.AuditID, err) {
 		httpx.WriteJSON(w, http.StatusCreated, struct {
 			Status string `json:"status"`

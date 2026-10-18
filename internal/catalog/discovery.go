@@ -136,6 +136,12 @@ func discover(ctx context.Context, client *http.Client, upstreamURL string, maxB
 	slices.SortFunc(routes, func(a, b DiscoveredRoute) int {
 		return strings.Compare(a.PathPattern+" "+a.Method, b.PathPattern+" "+b.Method)
 	})
+	// "get" and "GET" are one operation; with two sets of extensions neither can win.
+	for i := 1; i < len(routes); i++ {
+		if a, b := routes[i-1], routes[i]; a.PathPattern == b.PathPattern && a.Method == b.Method {
+			return nil, "", discoveryError(fmt.Sprintf("duplicate operation %s %s", b.Method, b.PathPattern))
+		}
+	}
 	return routes, spec.Info.Version, nil
 }
 
