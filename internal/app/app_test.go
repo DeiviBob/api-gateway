@@ -144,13 +144,13 @@ func TestCA_26_1_DatabaseDownEndsStart(t *testing.T) {
 	}
 }
 
-func TestAuthProvidersRegistersJWT(t *testing.T) {
+func TestAuthProvidersRegistersJWTAndAPIKey(t *testing.T) {
 	for _, cfg := range []config.Config{
 		{JWTSecret: []byte("0123456789abcdef0123456789abcdef")},
 		{JWTJWKSURL: "https://idp.example.com/jwks", JWTIssuer: "https://idp.example.com/", JWTAudience: "api"},
 	} {
-		if reg := authProviders(cfg, obs.NewLogger(io.Discard)); !reg.Has("jwt") {
-			t.Errorf("jwt not registered with %v", cfg)
+		if reg := authProviders(cfg, nil, obs.NewLogger(io.Discard)); !reg.Has("jwt") || !reg.Has("apikey") {
+			t.Errorf("jwt or apikey not registered with %v", cfg)
 		}
 	}
 }

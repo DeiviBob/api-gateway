@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +38,8 @@ type Store struct {
 	Cache redis.Cmdable
 	Now   func() time.Time
 	Log   *slog.Logger
+
+	cacheDown atomic.Bool // Redis failed: a dead Redis logs once instead of on every request
 }
 
 // NewStore builds a Store on the real clock.

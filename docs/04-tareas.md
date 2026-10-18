@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 62 / 102 tareas (T y B)
+**Progreso:** 63 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -360,12 +360,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-29
   - Nota: `apikeys/key.go`: `generate` (`gw_` + hex de 32 bytes de `crypto/rand`), `Hash` (SHA-256 hex), `CacheKey` (`apikey:<hash>`). `apikeys/store.go`: `Store{DB, Cache redis.Cmdable, Now, Log}`, `Key` (vista de listado sin clave ni hash, fechas UTC), `ErrInvalid`/`ErrNotFound`, `invalidateCache` (un error de Redis se loguea en ERROR y la operación sigue: el cambio ya está guardado y la entrada vence en 60 s). `apikeys/service.go`: `Create` (valida y guarda el hash con su auditoría `apikey.create` en la misma transacción; `after` sin `key_hash`), `List` (`json_agg` por `created_at DESC`, `[]` vacío), `Revoke` (`FOR UPDATE`, `is_active = false`, auditoría `apikey.revoke` con `before`/`after`, borra la caché después del commit). Admin: `Deps.APIKeys`, `POST/GET/DELETE /gateway/apikeys` (sin recarga de tabla: las claves no están en ella); 404 `api key not found` también con id mal formado. Supuestos (la spec solo dice 400): falta `name` → `invalid request body`; `invalid service_id` (formato o inexistente, por FK 23503), `invalid expires_at: must be in the future` (también igual a ahora), `invalid rate_limit_rpm`, scope vacío → `invalid scopes`; revocar una ya revocada vuelve a dar 200. Auditar los 400/401/403 es de T-44. `app` arma el cliente Redis antes del servidor de administración (conecta perezoso) y le pasa el `Store`. Sin atajos `ponytail:`. Observación: en una corrida de toda la integración en paralelo falló una vez `routing` (no se reprodujo en 10 corridas; probable p99 de RNF-01 bajo carga), ajeno a esta tarea.
 
-- [ ] **T-31** — API keys en el pipeline · M
+- [x] **T-31** — API keys en el pipeline · M
   - Qué: proveedor `apikey`: `X-API-Key` o `?api_key=` (se quita de la query), caché 60 s (incluye "no existe"), fallback a la base con Redis caído, motivos 401, restricción por `service_id` (403 antes que scopes), `last_used_at` en segundo plano (timeout 2 s).
   - Cubre: HU-09 (CA-09.1 a CA-09.9)
   - Archivos: `internal/apikeys/lookup.go`, `internal/auth/apikey.go`, tests (miniredis + integración)
   - Hecho cuando: tests por CA, incluido TTL con `FastForward`, Redis detenido y revocación con efecto inmediato.
   - Depende de: T-25, T-30
+  - Nota: `apikeys/lookup.go`: `Lookup(ctx, hash)` lee `apikey:<hash>` de Redis; si no está (o Redis falla) va a la base por `key_hash` y cachea el `Record` 60 s (`config.APIKeyCacheTTL`), también el "no existe" (`found:false`); un error de Redis se saltea (RN-03) y se loguea solo en la transición (ERROR al caer, INFO al volver: campo `cacheDown` del `Store`), un error de la base es error. `Touch` escribe `last_used_at` en una goroutine con contexto propio de 2 s (`WithoutCancel`), sin hacer esperar la respuesta (test con la fila bloqueada por otra transacción). `auth/apikey.go`: `NewAPIKey(KeyLookup, now)`; `X-API-Key` gana sobre `?api_key=`; orden: falta → no existe → revocada → vencida (`expires_at` ≤ ahora) → servicio de la clave ≠ servicio de la ruta (403, antes que scopes, S-12) → scopes; recién ahí `Touch` (supuesto: un 403 por scopes no es "uso exitoso", por eso el proveedor chequea los scopes también y el registro los vuelve a chequear sin costo). Identidad `apikey:<name>` con `APIKeyID` y `KeyRPM`. `gateway/proxy.go`: en rutas `apikey` el `Rewrite` saca todo `api_key` de la query (también `api%5Fkey`) dejando el resto byte a byte (`withoutParam`). `auth` exporta `JWT`/`APIKey`/`None` para que `gateway` no importe `catalog` (depguard). `app` registra `apikey` con el `Store`. Sugerencia fuera de alcance: el header `X-API-Key` sí llega al upstream (la spec solo pide quitar el parámetro de la query). Sin atajos `ponytail:`.
 
 - [ ] **T-32** — Rotación de API keys · S
   - Qué: `POST /gateway/apikeys/{id}/rotate` con `grace_seconds`, copia de atributos, `rotated_from`, vencimiento de la vieja e invalidación de su caché.

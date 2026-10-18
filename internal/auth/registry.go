@@ -6,8 +6,12 @@ import (
 	"github.com/deivi/api-gateway/internal/routing"
 )
 
-// None is the auth type of public routes: no credential, no identity (CA-10.1).
-const None = "none"
+// Core auth types; they match catalog's AuthType values.
+const (
+	None   = "none" // public routes: no credential, no identity (CA-10.1)
+	JWT    = "jwt"
+	APIKey = "apikey"
+)
 
 // Registry maps auth types to providers. It is filled at start-up and only read afterwards.
 type Registry struct {

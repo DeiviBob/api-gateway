@@ -420,3 +420,5 @@ func TestCA_04_5_UpstreamH2CSwitchNeverReachesClient(t *testing.T) {
 		t.Errorf("status = %d, want the upstream's plain 200", resp.StatusCode)
 	}
 }
+
+func bytesContain(b []byte, s string) bool { return strings.Contains(string(b), s) }
