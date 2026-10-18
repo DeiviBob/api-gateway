@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -117,5 +118,76 @@ func TestCA_17_5_PathWithoutSlash(t *testing.T) {
 func TestCA_17_1_DownloadTimeoutIs10s(t *testing.T) {
 	if got := NewRegistry(nil, 1).HTTP.Timeout; got != 10*time.Second {
 		t.Errorf("openapi.json timeout = %v, want 10s", got)
+	}
+}
+
+func TestCA_17_3_ExtensionsFillTheRouteOrDefault(t *testing.T) {
+	body, err := os.ReadFile("testdata/orders_openapi.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := discover(context.Background(), http.DefaultClient, serve(t, 200, string(body)), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPath := map[string]DiscoveredRoute{}
+	for _, d := range got {
+		byPath[d.Method+" "+d.PathPattern] = d
+	}
+	if len(got) != 3 {
+		t.Fatalf("routes = %v", pairs("", got))
+	}
+	orders, reports, health := byPath["GET /orders"], byPath["GET /reports"], byPath["GET /health"]
+	if orders.AuthType != AuthJWT || !slices.Equal(orders.AuthScopes, []string{"read:orders"}) || orders.RateLimitRPM != 60 ||
+		orders.TimeoutMS != 3000 || len(orders.Filters) != 1 || orders.Filters[0].Name != "InjectUserHeaders" || orders.RetryCount != 2 {
+		t.Errorf("orders = %+v", orders)
+	}
+	if reports.AuthType != AuthAPIKey || !slices.Equal(reports.AuthScopes, []string{"read:reports"}) || reports.RateLimitRPM != 0 ||
+		reports.TimeoutMS != 5000 || len(reports.Filters) != 0 || reports.RetryCount != 2 {
+		t.Errorf("reports = %+v", reports)
+	}
+	if health.AuthType != AuthNone || len(health.AuthScopes) != 0 || health.TimeoutMS != 5000 {
+		t.Errorf("health = %+v", health)
+	}
+	// Without extensions, every default of RN-24: jwt, no scopes, no limit, 5000 ms, no filters.
+	got, _, err = discover(context.Background(), http.DefaultClient, serve(t, 200, `{"paths":{"/a":{"get":{"summary":"s"}}}}`), 1<<20)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%v, %v", got, err)
+	}
+	if d := got[0]; d.AuthType != AuthJWT || d.AuthScopes == nil || len(d.AuthScopes) != 0 || d.RateLimitRPM != 0 || d.TimeoutMS != 5000 ||
+		d.Filters == nil || len(d.Filters) != 0 || d.RetryCount != 2 || !d.StripPrefix {
+		t.Errorf("defaults = %+v", d)
+	}
+}
+
+func TestCA_17_6_InvalidExtension(t *testing.T) {
+	for op, ext := range map[string]string{
+		`{"x-gateway-auth":"basic"}`:                  "x-gateway-auth",
+		`{"x-gateway-auth":7}`:                        "x-gateway-auth",
+		`{"x-gateway-scopes":"read"}`:                 "x-gateway-scopes",
+		`{"x-gateway-scopes":[1]}`:                    "x-gateway-scopes",
+		`{"x-gateway-rate-limit":-1}`:                 "x-gateway-rate-limit",
+		`{"x-gateway-rate-limit":1.5}`:                "x-gateway-rate-limit",
+		`{"x-gateway-rate-limit":"60"}`:               "x-gateway-rate-limit",
+		`{"x-gateway-timeout":-1}`:                    "x-gateway-timeout",
+		`{"x-gateway-filters":[{"name":""}]}`:         "x-gateway-filters",
+		`{"x-gateway-filters":{"name":"X"}}`:          "x-gateway-filters",
+		`{"x-gateway-timeout":10,"x-gateway-auth":1}`: "x-gateway-auth",
+	} {
+		url := serve(t, 200, `{"paths":{"/orders/{id}":{"parameters":[],"delete":`+op+`}}}`)
+		_, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20)
+		if want := "registration failed: invalid " + ext + " in DELETE /orders/{id}"; !errors.Is(err, ErrDiscovery) || err.Error() != want {
+			t.Errorf("%s: err = %v, want %q", op, err, want)
+		}
+	}
+	// Two keys of one method would be two sets of extensions for one route.
+	url := serve(t, 200, `{"paths":{"/a":{"get":{},"GET":{}}}}`)
+	if _, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20); err == nil || err.Error() != "registration failed: duplicate operation GET /a" {
+		t.Errorf("err = %v", err)
+	}
+	// An operation that is not an object cannot carry extensions either.
+	url = serve(t, 200, `{"paths":{"/a":{"get":"x"}}}`)
+	if _, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20); err == nil || err.Error() != "registration failed: invalid operation GET /a" {
+		t.Errorf("err = %v", err)
 	}
 }

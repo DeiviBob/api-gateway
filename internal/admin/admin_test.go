@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,36 @@ func (f *fakeRegistry) DeleteRoute(_ context.Context, _, actor, _ string) (strin
 	f.actor = actor
 	f.calls++
 	return "audit-d1", f.err
+}
+
+func (f *fakeRegistry) SetWeight(_ context.Context, _ string, _ int, actor, _ string) (string, error) {
+	f.actor = actor
+	f.calls++
+	return "audit-w1", f.err
+}
+
+func (f *fakeRegistry) SetRateLimit(_ context.Context, _ string, _ int, actor, _ string) (string, error) {
+	f.actor = actor
+	f.calls++
+	return "audit-l1", f.err
+}
+
+func (f *fakeRegistry) ReplaceUpstreams(_ context.Context, _ string, _ []string, actor, _ string) (string, error) {
+	f.actor = actor
+	f.calls++
+	return "audit-u2", f.err
+}
+
+func (f *fakeRegistry) DeleteService(_ context.Context, _, actor, _ string) (string, error) {
+	f.actor = actor
+	f.calls++
+	return "audit-s1", f.err
+}
+
+func (f *fakeRegistry) DeactivateService(_ context.Context, _, actor, _ string) (string, error) {
+	f.actor = actor
+	f.calls++
+	return "audit-s2", f.err
 }
 
 func (f *fakeRegistry) MarkAuditError(ctx context.Context, auditID string) error {
@@ -488,5 +519,22 @@ func TestCA_25_2_ReloadSurvivesClientCancel(t *testing.T) {
 	e.h.ServeHTTP(w, r)
 	if e.tables.cur.Version != 2 {
 		t.Errorf("table not rebuilt after the client left: v%d, response %d %q", e.tables.cur.Version, w.Code, w.Body.String())
+	}
+}
+
+func TestCA_17_9_RegisterLogsSkippedOperationsAsWarn(t *testing.T) {
+	var logs bytes.Buffer
+	reg := &fakeRegistry{res: catalog.RegisterResult{Routes: 1, Warnings: []string{"operation GET /a clashes with manual route GET /a; not created"}}}
+	h := NewHandler(Deps{
+		Tokens: allTokens, Registry: reg, Tables: &fakeTables{cur: routing.NewTable(1, nil)}, DB: fakeDB{}, MaxBodyBytes: 64,
+		Log: slog.New(slog.NewJSONHandler(&logs, nil)),
+	})
+	if w := call(h, "POST", "/gateway/register", "Bearer "+registerTok, validBody); w.Code != 201 {
+		t.Fatalf("%d %q", w.Code, w.Body.String())
+	}
+	var line struct{ Level, Msg, Service string }
+	if err := json.Unmarshal(logs.Bytes(), &line); err != nil || line.Level != "WARN" || line.Service != "echo" ||
+		line.Msg != "register: operation GET /a clashes with manual route GET /a; not created" {
+		t.Errorf("log = %s, %v", logs.String(), err)
 	}
 }

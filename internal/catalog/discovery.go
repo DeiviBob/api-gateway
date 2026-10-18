@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -20,10 +21,56 @@ type discoveryError string
 func (e discoveryError) Error() string        { return "registration failed: " + string(e) }
 func (e discoveryError) Is(target error) bool { return target == ErrDiscovery }
 
-// DiscoveredRoute is one operation of the OpenAPI spec; the extensions x-gateway-* arrive in T-20.
+// DiscoveredRoute is one operation of the OpenAPI spec: its fields come from the x-gateway-*
+// extensions or their defaults (RN-24). PathPattern is the spec path; withPrefix adds the public_prefix.
 type DiscoveredRoute struct {
-	Method      string // upper case
-	PathPattern string // spec path; withPrefix adds the public_prefix
+	Method string // upper case
+	RouteInput
+}
+
+// coreExtensions maps each extension of RN-24 to the RouteInput field it fills, in the order they are
+// checked, so the first invalid one is always the same.
+var coreExtensions = []struct{ ext, field string }{
+	{"x-gateway-auth", "auth_type"},
+	{"x-gateway-scopes", "auth_scopes"},
+	{"x-gateway-rate-limit", "rate_limit_rpm"},
+	{"x-gateway-timeout", "timeout_ms"},
+	{"x-gateway-filters", "filters"},
+}
+
+// operation reads the extensions of one operation and validates them with the rules of a manual route
+// (CA-17.3, CA-17.6); retry_count and weight keep their defaults.
+func operation(method, path string, raw json.RawMessage) (DiscoveredRoute, error) {
+	var ext map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &ext); err != nil {
+		return DiscoveredRoute{}, discoveryError(fmt.Sprintf("invalid operation %s %s", method, path))
+	}
+	d := DiscoveredRoute{Method: method, RouteInput: NewRouteInput()}
+	d.ServiceName, d.PathPattern, d.AllowedMethods = "-", path, []string{method} // validate needs a name
+	for _, e := range coreExtensions {
+		v, ok := ext[e.ext]
+		if !ok {
+			continue
+		}
+		// One field per call, so a type error names its extension.
+		field, _ := json.Marshal(map[string]json.RawMessage{e.field: v})
+		if err := json.Unmarshal(field, &d.RouteInput); err != nil {
+			return DiscoveredRoute{}, invalidExtension(e.ext, method, path)
+		}
+	}
+	if err := d.validate(); err != nil {
+		for _, e := range coreExtensions {
+			if err.Error() == "invalid "+e.field {
+				return DiscoveredRoute{}, invalidExtension(e.ext, method, path)
+			}
+		}
+		return DiscoveredRoute{}, discoveryError(fmt.Sprintf("invalid operation %s %s", method, path))
+	}
+	return d, nil
+}
+
+func invalidExtension(ext, method, path string) error {
+	return discoveryError(fmt.Sprintf("invalid %s in %s %s", ext, method, path))
 }
 
 // Keys of a path item that are operations; the rest (parameters, summary, servers…) is ignored (CA-17.4).
@@ -68,20 +115,33 @@ func discover(ctx context.Context, client *http.Client, upstreamURL string, maxB
 	}
 
 	var routes []DiscoveredRoute
-	for path, item := range spec.Paths {
+	// Sorted, so the first invalid operation reported is always the same one.
+	for _, path := range slices.Sorted(maps.Keys(spec.Paths)) {
+		item := spec.Paths[path]
 		// OpenAPI paths start with "/"; without it the key would extend the prefix (/api + x = /apix).
 		if !strings.HasPrefix(path, "/") {
 			return nil, "", discoveryError(fmt.Sprintf("invalid path %q", path))
 		}
-		for key := range item {
+		for _, key := range slices.Sorted(maps.Keys(item)) {
+			op := item[key]
 			if m := strings.ToLower(key); slices.Contains(httpMethods, m) {
-				routes = append(routes, DiscoveredRoute{Method: strings.ToUpper(m), PathPattern: path})
+				d, err := operation(strings.ToUpper(m), path, op)
+				if err != nil {
+					return nil, "", err
+				}
+				routes = append(routes, d)
 			}
 		}
 	}
 	slices.SortFunc(routes, func(a, b DiscoveredRoute) int {
 		return strings.Compare(a.PathPattern+" "+a.Method, b.PathPattern+" "+b.Method)
 	})
+	// "get" and "GET" are one operation; with two sets of extensions neither can win.
+	for i := 1; i < len(routes); i++ {
+		if a, b := routes[i-1], routes[i]; a.PathPattern == b.PathPattern && a.Method == b.Method {
+			return nil, "", discoveryError(fmt.Sprintf("duplicate operation %s %s", b.Method, b.PathPattern))
+		}
+	}
 	return routes, spec.Info.Version, nil
 }
 

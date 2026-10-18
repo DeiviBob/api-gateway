@@ -26,6 +26,8 @@ curl localhost:8080/echo/hello                 # responde echo
 curl localhost:9090/readyz                     # 200 cuando la tabla de rutas está cargada
 ```
 
+Con `docker compose --profile multi up --build` se suma una segunda instancia, `gateway-2`, en `8081` y `127.0.0.1:9092`, sobre la misma base: un cambio hecho en una llega a la otra en menos de 5 s.
+
 Si falta o es inválida una variable, el gateway no arranca y el log nombra cuál.
 
 ## Registrar un servicio que corre en tu máquina
@@ -47,6 +49,6 @@ El gateway descarga `http://host.docker.internal:3000/openapi.json` y crea una r
 |---|---|
 | Tests | `go test -race ./...` |
 | Integración (Docker) | `go test -race -tags integration ./...` |
-| Punta a punta (levanta el compose; usa los puertos 8080 y 9090) | `go test -tags e2e ./test/e2e/...` |
+| Punta a punta (levanta el compose con las dos instancias; usa los puertos 8080, 8081, 9090 y 9092) | `go test -tags e2e ./test/e2e/...` |
 | Lint y formato | `golangci-lint run ./...` |
 | Imagen (< 20 MB) | `make build` |

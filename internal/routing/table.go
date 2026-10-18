@@ -2,6 +2,7 @@ package routing
 
 import (
 	"cmp"
+	"math/rand/v2"
 	"slices"
 
 	"github.com/deivi/api-gateway/internal/catalog"
@@ -11,27 +12,30 @@ import (
 type Table struct {
 	Version int64   // global config version it was built from (CA-25.6)
 	routes  []Route // longest static prefix first
+	intn    func(n int) int
 }
 
 // NewTable keeps only routes of active services (CA-01.6) and sorts them by prefix length.
 func NewTable(version int64, routes []catalog.Route) *Table {
-	t := &Table{Version: version, routes: make([]Route, 0, len(routes))}
+	t := &Table{Version: version, routes: make([]Route, 0, len(routes)), intn: rand.IntN}
 	for _, r := range routes {
 		if r.ServiceActive {
 			t.routes = append(t.routes, Route{Route: r, prefix: staticPrefix(r.PathPattern)})
 		}
 	}
 	slices.SortStableFunc(t.routes, func(a, b Route) int { return cmp.Compare(len(b.prefix), len(a.prefix)) })
+	groupEnds(t.routes)
 	return t
 }
 
-// Lookup returns the candidate with the longest prefix; path must already be normalized.
+// Lookup returns the candidate with the longest prefix, split by weight among the routes that share
+// it (RN-02); path must already be normalized.
 // host is accepted for the final signature but only used from HU-35.
 // shortcut: linear scan (p99 well under 1 ms with 1 000 routes), switch to a segment trie past ~10k routes.
 func (t *Table) Lookup(method, _, path string) (*Route, bool) {
 	for i := range t.routes {
 		if t.routes[i].matches(method, path) {
-			return &t.routes[i], true
+			return t.pick(i, t.routes[i].groupEnd, method), true
 		}
 	}
 	return nil, false

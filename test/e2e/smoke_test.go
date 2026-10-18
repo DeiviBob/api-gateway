@@ -22,6 +22,9 @@ const (
 	project  = "api-gateway-e2e"
 	public   = "http://localhost:8080"
 	adminAPI = "http://localhost:9090"
+	// The second instance of the multi profile (CA-33.4).
+	public2   = "http://localhost:8081"
+	adminAPI2 = "http://localhost:9092"
 )
 
 var adminToken = secret()
@@ -52,9 +55,9 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// compose runs docker compose on the repository's compose.yaml.
+// compose runs docker compose on the repository's compose.yaml, with both gateway instances.
 func compose(args ...string) error {
-	args = append([]string{"compose", "-p", project, "-f", "../../compose.yaml"}, args...)
+	args = append([]string{"compose", "-p", project, "-f", "../../compose.yaml", "--profile", "multi"}, args...)
 	cmd := exec.CommandContext(context.Background(), "docker", args...) //nolint:gosec // G204: args are fixed in this file
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

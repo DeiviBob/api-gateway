@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 47 / 101 tareas (T y B)
+**Progreso:** 55 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -221,12 +221,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
 
 ## Fase 2 · Enrutamiento y administración de rutas
 
-- [ ] **T-15** — Reparto canary por peso · S · [P]
+- [x] **T-15** — Reparto canary por peso · S · [P]
   - Qué: selección por peso entre candidatas del mismo prefijo, peso 0 excluido, suma 0 → `created_at` más antiguo (desempate por `id`), reparto tras filtrar método.
   - Cubre: HU-02 (CA-02.1 a CA-02.5)
   - Archivos: `internal/routing/{weight.go,weight_test.go}`
   - Hecho cuando: 10 000 sorteos con semilla dentro de ±2 puntos; tests de peso 0, suma 0 y método.
   - Depende de: Fase 1
+  - Nota: `NewTable` marca en cada ruta dónde termina su grupo de prefijo estático idéntico (contiguo por el orden por largo); `Lookup` toma la primera que coincide y `Table.pick` sortea entre las del grupo que aceptan el método, sin asignar memoria (dos pasadas). Una sola candidata o suma 0 → `created_at` más antiguo y luego `id` menor. Azar con `math/rand/v2` (`Table.intn`, reemplazable en tests con semilla PCG). CA-02.5 probado con el `Reloader` (versión nueva → el sorteo siguiente usa el peso nuevo); el e2e de admin es de T-18. Sin atajos `ponytail:`.
 
 - [x] **T-16** — Rutas manuales: crear, listar y borrar · M · [P]
   - Qué: `POST/GET/DELETE /gateway/routes`, validación de campos, métodos normalizados, 409 por índice único, 404 por id inválido, auditoría; helper común de escritura (500 `internal error` / `table rebuild failed` con auditoría `error`).
@@ -244,48 +245,54 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-16
   - Nota: `catalog.UpdateRoute` (`route.update`, `before`/`after`): rechaza antes de abrir la transacción cualquier campo fuera de los 10 editables (`path_pattern`, `allowed_methods`, `strip_prefix`, `auth_type`, `auth_scopes`, `rate_limit_rpm`, `timeout_ms`, `retry_count`, `filters`, `weight`) con 400 `field "<campo>" is not editable` (CA-18.5; también `service_name`/`upstream_*`, que no se editan acá). Lee la ruta, le aplica el parche con `json.Unmarshal` sobre un `RouteInput`, reusa `validate`, 23505 → 409 y `checkPrefixConflicts`; bloquea servicio y luego ruta (mismo orden que `CreateRoute`). En `source = openapi` agrega a `pinned_fields` las claves enviadas (supuesto: se fijan las enviadas, hayan cambiado o no; `{}` es un parche válido que igual sube la versión). Un `null` vacía las listas y no toca los escalares. `admin`: helper `pathRouteID` compartido con `DELETE`. El test de pines convierte una ruta en `openapi` por SQL porque las descubiertas llegan con T-21.
 
-- [ ] **T-18** — Peso, rate limit y upstreams en caliente · S
+- [x] **T-18** — Peso, rate limit y upstreams en caliente · S
   - Qué: `PATCH …/weight`, `PATCH …/rate-limit`, `PUT …/upstreams` con sus validaciones, `pinned_fields` y auditoría.
   - Cubre: HU-19 (CA-19.1 a CA-19.4)
   - Archivos: `internal/catalog/routes.go`, `internal/admin/routes.go`, tests
   - Hecho cuando: tests de integración por endpoint; la request siguiente en la misma instancia ve el cambio.
   - Depende de: T-16
+  - Nota: `catalog/hot.go`: `SetWeight` (`route.update_weight`), `SetRateLimit` (`route.update_rate_limit`) y `ReplaceUpstreams` (`route.replace_upstreams`, `upstream_url` = primer elemento) validan antes de abrir la transacción y comparten `hotWrite` (lock servicio → ruta con el nuevo `lockRoute`, que ahora usa también `UpdateRoute`; cambio; pin del campo solo si `source = openapi`; `bumpVersion`; auditoría con `before`/`after`). Sin RN-27: no cambia el path. `validUpstreamURL` sale de `register` y se aplica a cada URL de la lista (sin userinfo, query ni fragmento, RNF-07). Admin: body sin el campo → 400 `invalid request body` (`decodeRequired`); `upstream_urls` ausente o `[]` → 400 `upstream_urls cannot be empty`. Supuestos: rpm negativo → 400 `invalid rate_limit_rpm`; URL inválida → 400 `invalid upstream_urls` (la spec no fija los textos). CA-19.5 entre instancias es de T-22/T-23. Sin atajos `ponytail:`.
 
-- [ ] **T-19** — Baja y desactivación de servicios · S · [P]
+- [x] **T-19** — Baja y desactivación de servicios · S · [P]
   - Qué: `DELETE /gateway/services/{name}` (cascada) y `POST …/deactivate` (`manual`), auditoría.
   - Cubre: HU-20 (CA-20.1 a CA-20.4)
   - Archivos: `internal/catalog/services.go`, `internal/admin/services.go`, tests
   - Hecho cuando: tests de integración de cascada, desactivación (rutas fuera de la tabla), reactivación al registrar y 404.
   - Depende de: Fase 1
+  - Nota: `catalog.DeleteService` (`service.delete`, `before` = fila; rutas y API keys por `ON DELETE CASCADE`) y `DeactivateService` (`service.deactivate`, `is_active = false`, `deactivated_by = manual`) comparten `serviceWrite`: `FOR UPDATE` del servicio, cambio, `bumpVersion` y auditoría; 404 `service "<name>" not found`. Sin chequeo de RN-27: las rutas del servicio se van o quedan todas juntas y la comparación ya incluye inactivos (S-34). La reactivación al registrar ya la hacía el upsert (CA-20.3, probado). `admin/services.go` usa `written` (recarga antes de responder). Sin atajos `ponytail:`.
 
-- [ ] **T-20** — Extensiones `x-gateway-*` del núcleo · S
+- [x] **T-20** — Extensiones `x-gateway-*` del núcleo · S
   - Qué: leer las extensiones de RN-24 (núcleo) con sus defaults y `retry_count` 2; validarlas con los validadores de T-16; 502 `invalid <extensión> in <MÉTODO> <path>`.
   - Cubre: HU-17 (CA-17.2, CA-17.3, CA-17.6)
   - Archivos: `internal/catalog/{openapi.go,discovery.go}`, `testdata/orders_openapi.json`
   - Hecho cuando: el ejemplo de fuente §9.3 crea exactamente las 3 rutas esperadas; tests de cada extensión inválida sin cambios.
   - Depende de: T-16
+  - Nota: `DiscoveredRoute` = método + `RouteInput` (defaults de `NewRouteInput`, `PathPattern` = path del spec). `operation` vuelca cada extensión del núcleo en su campo (`coreExtensions`, en orden fijo) con un `json.Unmarshal` por campo, así un error de tipo nombra su extensión, y después corre `RouteInput.validate` (los validadores de T-16) y traduce `invalid <campo>` a `invalid <extensión> in <MÉTODO> <path>`; una operación que no es objeto → `invalid operation <MÉTODO> <path>`. Paths y métodos se recorren ordenados para que el error reportado sea siempre el mismo. `insertDiscovered` guarda los campos (sigue el atajo de T-10 hasta T-21). Supuesto: el `<path>` del mensaje es el del spec (el que escribe el autor del servicio), sin `public_prefix`. Todo en `discovery.go` (sin `openapi.go` aparte); las extensiones deseables son de T-49 y siguientes. Sin atajos `ponytail:` nuevos.
 
-- [ ] **T-21** — Re-registro: sincronización de rutas descubiertas · M
+- [x] **T-21** — Re-registro: sincronización de rutas descubiertas · M
   - Qué: diff spec ↔ rutas `openapi`: crear, actualizar respetando `pinned_fields`, borrar las que salen, `initial_weight` solo al crear, no pisar manuales (WARN), cambio de prefijo con ids nuevos, todo en una transacción.
   - Cubre: HU-17 (CA-17.7 a CA-17.11)
   - Nota C-04: la sincronización pasa por el chequeo de RN-27 de T-73 (409 sin cambios).
   - Archivos: `internal/catalog/sync.go`, `sync_integration_test.go`
   - Hecho cuando: tests de integración por cada CA, incluido un fallo inyectado a mitad que deja todo igual.
   - Depende de: T-17, T-20
+  - Nota: `catalog.syncDiscovered` reemplaza a `insertDiscovered` (se va el atajo de T-10) y corre en la transacción de `Register` solo si hubo descubrimiento. Identidad = métodos + `path_pattern` con el prefijo efectivo: existente → `UPDATE` de los campos del spec (`strip_prefix`, `auth_*`, `rate_limit_rpm`, `timeout_ms`, `retry_count`, `filters` y `upstream_url(s)` = el del servicio) salvo los de `pinned_fields`, peso intacto; nueva → `INSERT … ON CONFLICT DO NOTHING RETURNING id` con `initial_weight`, y sin fila es que una manual tiene ese path y métodos (no se crea, `RegisterResult.Warnings`, que admin loguea en WARN); las que sobran → `DELETE`. Un prefijo nuevo cambia la identidad, así que CA-17.10 sale solo (ids nuevos, sin pines). RN-27 sigue corriendo después (C-04). `discover` rechaza `get` y `GET` en el mismo path (`duplicate operation`), porque serían dos juegos de extensiones para una ruta. CA-17.11 se prueba con un trigger que falla en el `INSERT` de `/zz-boom` después de actualizar `/orders`. Supuesto a confirmar: una ruta descubierta cuyo `path_pattern` o métodos se editaron por `PATCH` ya no coincide con el spec, así que el próximo registro la borra y recrea la original (lectura literal de fuente §9.4); si se prefiere conservarla, va por `/cambio`. Sin atajos `ponytail:`.
 
-- [ ] **T-22** — Propagación entre instancias · M · [P]
+- [x] **T-22** — Propagación entre instancias · M · [P]
   - Qué: listener `LISTEN gateway_config` en conexión dedicada con reconexión y backoff (recarga al reconectar), recarga de respaldo cada 30 s que compara la versión antes de reconstruir. Test "cero SQL en el camino caliente" con `pgx.QueryTracer`.
   - Cubre: HU-25 (CA-25.4, CA-25.5), HU-19 (CA-19.5), RNF-01 (sin SQL), RNF-02, RNF-03
   - Archivos: `internal/platform/db/listener.go`, `internal/routing/reloader.go`, tests de integración
   - Hecho cuando: integración con 2 instancias en el proceso: escritura en A visible en B < 5 s; sin aviso, B recarga a los 30 s (`synctest`); 0 consultas durante 1 000 requests.
   - Depende de: Fase 1
+  - Nota: `db.Listen` (conexión propia del pool, sacada con `Hijack` para que nunca vuelva al pool; backoff 100 ms → 2 s; llama a `connected` en cada conexión, la primera incluida). `routing/poll.go`: `ReloadIfNewer` (no reconstruye si la versión no es mayor, D-06), `Check` (lee la versión con tope de 5 s y recarga si subió) y `Poll` (cada `PollInterval` = 30 s). `app/propagate.go` lo conecta después de cargar la tabla: aviso con versión → `ReloadIfNewer`; payload ilegible o (re)conexión → `Check`; `catalog.ConfigVersion` es la consulta barata. Tests: `synctest` (no recarga a 30 s − 1 ns, sí a 30 s; sin cambio no reconstruye; un fallo se reintenta al tick siguiente), integración del listener con `pg_terminate_backend` y dos instancias en el proceso (B ve el cambio de A en ~10 ms, también el peso de CA-19.5 y una escritura hecha con el listener caído); RNF-01 con un `pgx.QueryTracer` en el pool de B: 0 sentencias en 1 000 requests por el gateway. Archivos: `poll.go` en vez de tocar `reloader.go`. Sin atajos `ponytail:`.
 
-- [ ] **T-23** — Perfil `multi` del compose · S
+- [x] **T-23** — Perfil `multi` del compose · S
   - Qué: `gateway-2` en el perfil `multi` (8081, `127.0.0.1:9092`); e2e de propagación entre contenedores.
   - Cubre: HU-33 (CA-33.4), HU-25 (CA-25.4 e2e)
   - Archivos: `compose.yaml`, `test/e2e/propagation_test.go`
   - Hecho cuando: el e2e cambia un peso en `gateway` y `gateway-2` lo aplica en < 5 s.
   - Depende de: T-18, T-22
+  - Nota: `gateway-2` hereda todo de `gateway` con un ancla YAML (`<<: *gateway`) y solo cambia `profiles: [multi]` y puertos (`8081`, `127.0.0.1:9092`). El e2e levanta siempre el perfil `multi`; `TestCA_25_4_…` sigue una ruta de `echo` por id (echo tiene 3 y el orden de `GET /gateway/routes` no es estable entre recargas), cambia su peso en `:9090` y `:9092` lo muestra en ~50 ms; `:8081` también responde 200. README con el perfil. En la sesión en la nube el e2e corrió sobre una copia con el CA del proxy en la etapa de build; `TestCA_33_1_…` (example.com por HTTPS) falla ahí por el mismo proxy (x509 dentro del contenedor), no por este cambio: queda para CI o local. Sin atajos `ponytail:`.
 - [x] **T-73** — Prefijos anidados entre servicios: 409 en `register` · S · C-04
   - Qué: `catalog.ErrConflict` y un chequeo compartido (RN-27): prefijo estático de cada ruta del servicio contra los de las rutas de los demás servicios (activos o no), anidado en límite de segmento y distinto → `route conflicts with service "<nombre>"`; idéntico se acepta. Corre en la transacción de `Register` después del `UPDATE config_state` (S-35). `admin` lo traduce a 409.
   - Cubre: HU-16 (CA-16.9), RN-27
@@ -682,6 +689,7 @@ Bugs `B-xx` registrados por `/arreglar`.
 - [x] **B-20** — Un re-`register` sin `public_prefix` conservaba el prefijo guardado (CA-16.5) pero descubría las rutas sin él: quedaba una ruta `/` que atrapaba el tráfico sin ruta, o 409 si había otros servicios · causa: `Register` pasaba a `discover` solo el prefijo del body, antes de la transacción, sin mirar el guardado (H-01 de la décima verificación) · arreglo: `discover` devuelve los paths del spec y `insertDiscovered` les aplica (`withPrefix`) el `public_prefix` efectivo que devuelve el upsert, dentro de la misma transacción · test: `internal/catalog/register_integration_test.go` (`TestCA_16_5_ReRegisterWithoutPrefixDiscoversUnderStoredPrefix`)
 
 - [x] **B-21** — Una query en `upstream_url` (p. ej. `?api_key=`) llegaba a `services`, `routes`, `audit_log.after` y al `GET /gateway/routes` del token readonly, contra RNF-07 · causa: `RegisterInput.validate` rechazaba userinfo pero no query ni fragmento (H-12 de la undécima verificación, Alto); las rutas no aceptan `upstream_url` propio (lo copian del servicio), así que no hay otro punto de entrada · arreglo: `validate` también rechaza `upstream_url` con `?` o `#` (incluidos vacíos, que `url.Parse` descarta) → 400 `invalid upstream_url`; lo opaco ya se rechazaba por `Host` vacío · test: `internal/catalog/register_test.go` (`TestCA_16_4_InvalidFields`: `?api_key=x`, `?`, `#f`, `#`, `http:opaque`) y `internal/catalog/register_integration_test.go` (`TestRNF_07_UpstreamQueryChangesNothing`: sin fila en `services` ni `audit_log`)
+- [x] **B-22** — Tests de integración que a veces se conectaban a Postgres mientras arrancaba (`57P03 the database system is starting up`, `TestCA_26_3_ConfigStateHasSingleRow` en el CI del PR #1) · causa: `testcontainers.WithWaitStrategy(wait.ForListeningPort(…))` **reemplaza** la espera de `tcpostgres.BasicWaitStrategies()` (log "ready to accept connections" ×2, porque la imagen se reinicia tras el init), así que solo se esperaba el puerto, que Docker publica antes de que Postgres termine de arrancar · arreglo: se quita esa línea en `dbtest.Start` y en `startPostgres`; `BasicWaitStrategies` ya espera el log y después el puerto · test: la suite de integración completa con `-count=1`
 
 ## Fase 8 · Refinamiento
 Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan en la matriz de `docs/05-verificacion.md`.

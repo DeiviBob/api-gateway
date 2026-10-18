@@ -1,0 +1,26 @@
+{
+  "openapi": "3.0.3",
+  "info": {"title": "order-service", "version": "1.4.0"},
+  "paths": {
+    "/orders": {
+      "get": {
+        "x-gateway-auth": "jwt",
+        "x-gateway-scopes": ["read:orders"],
+        "x-gateway-rate-limit": 60,
+        "x-gateway-timeout": 3000,
+        "x-gateway-filters": [{"name": "InjectUserHeaders"}]
+      }
+    },
+    "/reports": {
+      "get": {
+        "x-gateway-auth": "apikey",
+        "x-gateway-scopes": ["read:reports"]
+      }
+    },
+    "/health": {
+      "get": {
+        "x-gateway-auth": "none"
+      }
+    }
+  }
+}

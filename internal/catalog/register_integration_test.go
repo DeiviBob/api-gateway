@@ -7,7 +7,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -277,5 +279,62 @@ func TestCA_16_5_ReRegisterWithoutPrefixDiscoversUnderStoredPrefix(t *testing.T)
 	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if want := []string{"GET /api/v1/orders", "GET /api/v1/orders/orders", "POST /api/v1/orders/orders"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("routes = %v, %v; want %v", got, err, want)
+	}
+}
+
+func TestCA_17_2_OrdersExampleCreatesExactlyThreeRoutes(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	body, err := os.ReadFile("testdata/orders_openapi.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := catalog.NewRegistry(pool, 1<<20).Register(ctx,
+		catalog.RegisterInput{Name: "orders", UpstreamURL: openapiServer(t, string(body)), PublicPrefix: ptr("/api/v1/orders")}, "register", "r")
+	if err != nil || res.Routes != 3 {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	_, routes, err := catalog.LoadActive(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]catalog.Route{}
+	for _, r := range routes {
+		got[strings.Join(r.AllowedMethods, ",")+" "+r.PathPattern] = r
+	}
+	orders, reports, health := got["GET /api/v1/orders/orders"], got["GET /api/v1/orders/reports"], got["GET /api/v1/orders/health"]
+	if len(got) != 3 || orders.ID == "" || reports.ID == "" || health.ID == "" {
+		t.Fatalf("routes = %v", got)
+	}
+	if orders.AuthType != catalog.AuthJWT || !slices.Equal(orders.AuthScopes, []string{"read:orders"}) || orders.RateLimitRPM != 60 ||
+		orders.TimeoutMS != 3000 || string(orders.Filters) != `[{"name": "InjectUserHeaders"}]` || orders.RetryCount != 2 {
+		t.Errorf("orders = %+v", orders)
+	}
+	if reports.AuthType != catalog.AuthAPIKey || !slices.Equal(reports.AuthScopes, []string{"read:reports"}) || reports.TimeoutMS != 5000 {
+		t.Errorf("reports = %+v", reports)
+	}
+	if health.AuthType != catalog.AuthNone || len(health.AuthScopes) != 0 || string(health.Filters) != "[]" {
+		t.Errorf("health = %+v", health)
+	}
+}
+
+func TestCA_17_6_InvalidExtensionChangesNothing(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000", AutoDiscover: ptr(false)})
+	var before int64
+	if err := pool.QueryRow(ctx, `SELECT (SELECT version FROM config_state) + (SELECT count(*) FROM audit_log)`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	url := openapiServer(t, `{"paths":{"/a":{"get":{}},"/b":{"post":{"x-gateway-timeout":-5}}}}`)
+	_, err := catalog.NewRegistry(pool, 1<<20).Register(ctx, catalog.RegisterInput{Name: "orders", UpstreamURL: url}, "register", "r")
+	if !errors.Is(err, catalog.ErrDiscovery) || err.Error() != "registration failed: invalid x-gateway-timeout in POST /b" {
+		t.Fatalf("err = %v", err)
+	}
+	var after, routes int64
+	var upstream string
+	if err := pool.QueryRow(ctx, `SELECT (SELECT version FROM config_state) + (SELECT count(*) FROM audit_log), (SELECT count(*) FROM routes),
+		(SELECT upstream_url FROM services)`).Scan(&after, &routes, &upstream); err != nil || after != before || routes != 0 || upstream != "http://orders:8000" {
+		t.Errorf("changed: %d → %d, routes %d, upstream %s, %v", before, after, routes, upstream, err)
 	}
 }

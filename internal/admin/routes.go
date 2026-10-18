@@ -63,3 +63,48 @@ func (s *server) deleteRoute(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 	}
 }
+
+// setWeight handles PATCH /gateway/routes/{id}/weight (CA-19.1).
+func (s *server) setWeight(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathRouteID(w, r)
+	var in struct {
+		Weight *int `json:"weight"`
+	}
+	if !ok || !s.decodeRequired(w, r, &in, func() bool { return in.Weight != nil }) {
+		return
+	}
+	auditID, err := s.Registry.SetWeight(r.Context(), id, *in.Weight, string(roleFrom(r)), httpx.RequestID(r.Context()))
+	if s.written(w, r, "set weight", auditID, err) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "updated", "weight": *in.Weight})
+	}
+}
+
+// setRateLimit handles PATCH /gateway/routes/{id}/rate-limit (CA-19.2).
+func (s *server) setRateLimit(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathRouteID(w, r)
+	var in struct {
+		RPM *int `json:"rate_limit_rpm"`
+	}
+	if !ok || !s.decodeRequired(w, r, &in, func() bool { return in.RPM != nil }) {
+		return
+	}
+	auditID, err := s.Registry.SetRateLimit(r.Context(), id, *in.RPM, string(roleFrom(r)), httpx.RequestID(r.Context()))
+	if s.written(w, r, "set rate limit", auditID, err) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "updated", "rate_limit_rpm": *in.RPM})
+	}
+}
+
+// replaceUpstreams handles PUT /gateway/routes/{id}/upstreams (CA-19.3).
+func (s *server) replaceUpstreams(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathRouteID(w, r)
+	var in struct {
+		URLs []string `json:"upstream_urls"`
+	}
+	if !ok || !s.decode(w, r, &in) {
+		return
+	}
+	auditID, err := s.Registry.ReplaceUpstreams(r.Context(), id, in.URLs, string(roleFrom(r)), httpx.RequestID(r.Context()))
+	if s.written(w, r, "replace upstreams", auditID, err) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "updated", "upstream_urls": in.URLs})
+	}
+}

@@ -39,11 +39,13 @@ type RegisterInput struct {
 	AutoDiscover        *bool   `json:"auto_discover"` // absent = true
 }
 
-// RegisterResult carries N of CA-16.1, the config version this write produced and its audit row.
+// RegisterResult carries N of CA-16.1, the config version this write produced, its audit row and the
+// spec operations skipped because a manual route has them (CA-17.9), for the caller to log.
 type RegisterResult struct {
-	Routes  int
-	Version int64
-	AuditID string
+	Routes   int
+	Version  int64
+	AuditID  string
+	Warnings []string
 }
 
 func (in *RegisterInput) validate() error {
@@ -52,10 +54,7 @@ func (in *RegisterInput) validate() error {
 	if in.Name == "" || in.UpstreamURL == "" {
 		return validationError("name and upstream_url are required")
 	}
-	// No userinfo, query or fragment: the URL is copied to routes and to audit_log, which must hold
-	// no secrets (RNF-07). ContainsAny also catches the empty "?" and "#" that url.Parse drops.
-	if u, err := url.Parse(in.UpstreamURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
-		u.User != nil || strings.ContainsAny(in.UpstreamURL, "?#") {
+	if !validUpstreamURL(in.UpstreamURL) {
 		return validationError("invalid upstream_url")
 	}
 	if p := in.PublicPrefix; p != nil {
@@ -76,6 +75,15 @@ func (in *RegisterInput) validate() error {
 		return validationError("invalid initial_weight")
 	}
 	return nil
+}
+
+// validUpstreamURL accepts http or https with a host and no userinfo, query or fragment: the URL is
+// copied to routes and to audit_log, which must hold no secrets (RNF-07). ContainsAny also catches the
+// empty "?" and "#" that url.Parse drops.
+func validUpstreamURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil &&
+		!strings.ContainsAny(s, "?#")
 }
 
 // The defaults below mirror the column defaults of 00001_init and CA-16.3: they apply only on insert.
@@ -121,7 +129,8 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 		return RegisterResult{}, err
 	}
 	var found []DiscoveredRoute
-	if in.AutoDiscover == nil || *in.AutoDiscover {
+	discovered := in.AutoDiscover == nil || *in.AutoDiscover
+	if discovered {
 		var specVersion string
 		var err error
 		if found, specVersion, err = discover(ctx, r.HTTP, in.UpstreamURL, r.MaxBodyBytes); err != nil {
@@ -145,8 +154,10 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 		if err != nil {
 			return fmt.Errorf("catalog: upsert service %q: %w", in.Name, err)
 		}
-		if err := insertDiscovered(ctx, tx, id, prefix, found); err != nil {
-			return err
+		if discovered {
+			if res.Warnings, err = syncDiscovered(ctx, tx, id, prefix, found); err != nil {
+				return err
+			}
 		}
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM routes WHERE service_id = $1`, id).Scan(&res.Routes); err != nil {
 			return fmt.Errorf("catalog: count routes: %w", err)
@@ -180,18 +191,4 @@ func bumpVersion(ctx context.Context, tx pgx.Tx) (int64, error) {
 		return 0, fmt.Errorf("catalog: notify: %w", err)
 	}
 	return v, nil
-}
-
-// insertDiscovered adds the routes of the spec that do not exist yet, with the defaults of CA-17.1/17.8.
-// shortcut: no update or delete of existing routes (pinned_fields, manual routes, prefix change); T-21 does the full sync.
-func insertDiscovered(ctx context.Context, tx pgx.Tx, serviceID, prefix string, found []DiscoveredRoute) error {
-	for _, d := range found {
-		_, err := tx.Exec(ctx, `INSERT INTO routes (service_id, source, path_pattern, upstream_url, upstream_urls, allowed_methods, weight)
-			SELECT id, 'openapi', $2, upstream_url, ARRAY[upstream_url], ARRAY[$3::text], initial_weight FROM services WHERE id = $1
-			ON CONFLICT (service_id, path_pattern, allowed_methods) DO NOTHING`, serviceID, withPrefix(prefix, d.PathPattern), d.Method)
-		if err != nil {
-			return fmt.Errorf("catalog: insert route %s %s: %w", d.Method, d.PathPattern, err)
-		}
-	}
-	return nil
 }
