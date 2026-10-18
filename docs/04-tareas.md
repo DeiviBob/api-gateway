@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 67 / 102 tareas (T y B)
+**Progreso:** 68 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -409,12 +409,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: Fase 3
   - Nota: `resilience/breaker.go`: `NewBreakers(now)`, `Allow(serviceID, BreakerParams) (done func(Outcome), error)` con `ErrOpen`, `State(serviceID)` (0/1/2 para el gauge). Cooldown medido desde el último fallo; en semiabierto una sola prueba (`probing`). Cada transición sube una generación y los `done` de requests dejadas pasar antes se ignoran (un éxito viejo no cierra un circuito que otro abrió). Cambio de detalle sobre §7.2: `done` recibe `Outcome` (`Success`, `Failure`, `Abandoned`) en vez de `bool`: si el cliente se va, no cuenta ni como fallo (un cliente no puede abrir el circuito cancelando requests) ni como éxito, y una prueba abandonada libera el lugar para la siguiente. Supuesto: `cb_max_failures = 0` desactiva el breaker. Sin atajos `ponytail:`.
 
-- [ ] **T-37** — Expulsión pasiva y presupuesto de reintentos · S · [P]
+- [x] **T-37** — Expulsión pasiva y presupuesto de reintentos · S · [P]
   - Qué: `resilience.Ejector` (5 errores consecutivos → fuera 30 s) y `Budgets` (20 % de requests en 10 s por servicio).
   - Cubre: HU-03 (CA-03.2 unitario), HU-13 (CA-13.8 unitario)
   - Archivos: `internal/resilience/{ejector.go,budget.go}`, tests
   - Hecho cuando: tests con reloj inyectable: vuelve a los 30 s exactos; con 100 requests y 20 reintentos, `TryRetry` da false.
   - Depende de: Fase 3
+  - Nota: `resilience/ejector.go`: `Report(instance, ok)` cuenta errores consecutivos (red, timeout o 5xx los decide quien llama); el 5.º expulsa 30 s y reinicia la cuenta; `Ejected` vuelve a dar false a los 30 s exactos. `resilience/budget.go`: `Request` una vez por request de cliente y `TryRetry` gasta un reintento solo si `reintentos + 1 ≤ 20 % de las requests` de los últimos 10 s (100 requests → 20 reintentos, el 21.º no). Atajo `ponytail:` en `budget.go`: la ventana son 10 cubetas de 1 s (se mueve de a segundos enteros) en vez de timestamps exactos, para no guardar memoria por request.
 
 - [ ] **T-38** — Balanceo entre instancias · M
   - Qué: `Transport` propio: round-robin sobre instancias sanas (no expulsadas), todas si ninguna está sana, otra instancia en el reintento, `upstream_url` si la lista está vacía, timeout por intento (`≤ 0` → 5 s).
