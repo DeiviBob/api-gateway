@@ -1,9 +1,9 @@
 # Plan de tareas — API Gateway
 
-> Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
-> Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
+> Estado: APROBADO | Versión: 1.4 | Fecha: 2026-10-18
+> Basado en: 02-spec.md v1.5 · 03-arquitectura.md v1.5
 
-**Progreso:** 87 / 110 tareas (T y B)
+**Progreso:** 87 / 111 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -145,7 +145,7 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Archivos: `internal/routing/{route.go,table.go,normalize.go}`, `*_test.go`, `table_bench_test.go`
   - Hecho cuando: tests de cada CA; benchmark y test de p99 < 1 ms con 1 000 rutas (RNF-01).
   - Depende de: T-01
-  - Nota: `routing.NewTable` (solo rutas con `ServiceActive`, orden estable por largo de prefijo), `Lookup(method, host, path)` con recorrido lineal (el host se ignora hasta HU-35), `Normalize` (`path.Clean` sobre el path escapado, conserva `/` final; `%2F`/`%2E` → `ErrInvalidPath`). `Route` solo trae los campos de enrutamiento; las demás tareas agregan los suyos. Benchmark: ~2 µs/lookup con 1 000 rutas. Atajo `ponytail:` (comentario `shortcut:` en `Lookup`): búsqueda lineal, pasar a trie de segmentos con >10 000 rutas.
+  - Nota: `routing.NewTable` (solo rutas con `ServiceActive`, orden estable por largo de prefijo), `Lookup(method, host, path)` con recorrido lineal (el host se ignora hasta HU-35), `Normalize` (`path.Clean` sobre el path escapado, conserva `/` final; `%2F`/`%2E` → `ErrInvalidPath`). `Route` solo trae los campos de enrutamiento; las demás tareas agregan los suyos. Benchmark: ~2 µs/lookup con 1 000 rutas. Atajo `ponytail:` (comentario `shortcut:` en `Lookup`): búsqueda lineal, pasar a trie de segmentos con >10 000 rutas. C-05: T-83 cambia la coincidencia (patrón por segmentos, método después del patrón) y ajusta estos tests; la tarea sigue hecha.
 
 - [x] **T-09** — Registro de servicios (sin descubrimiento) · M
   - Qué: `catalog`: modelos y repos de servicios y rutas (SQL a mano), `Register` con validación, defaults, `/` final del prefijo, upsert `ON CONFLICT (name)` con `FOR UPDATE`, reactivación, `version + 1`, `pg_notify` y fila de auditoría en la misma transacción.
@@ -227,7 +227,7 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Archivos: `internal/routing/{weight.go,weight_test.go}`
   - Hecho cuando: 10 000 sorteos con semilla dentro de ±2 puntos; tests de peso 0, suma 0 y método.
   - Depende de: Fase 1
-  - Nota: `NewTable` marca en cada ruta dónde termina su grupo de prefijo estático idéntico (contiguo por el orden por largo); `Lookup` toma la primera que coincide y `Table.pick` sortea entre las del grupo que aceptan el método, sin asignar memoria (dos pasadas). Una sola candidata o suma 0 → `created_at` más antiguo y luego `id` menor. Azar con `math/rand/v2` (`Table.intn`, reemplazable en tests con semilla PCG). CA-02.5 probado con el `Reloader` (versión nueva → el sorteo siguiente usa el peso nuevo); el e2e de admin es de T-18. Sin atajos `ponytail:`.
+  - Nota: `NewTable` marca en cada ruta dónde termina su grupo de prefijo estático idéntico (contiguo por el orden por largo); `Lookup` toma la primera que coincide y `Table.pick` sortea entre las del grupo que aceptan el método, sin asignar memoria (dos pasadas). Una sola candidata o suma 0 → `created_at` más antiguo y luego `id` menor. Azar con `math/rand/v2` (`Table.intn`, reemplazable en tests con semilla PCG). CA-02.5 probado con el `Reloader` (versión nueva → el sorteo siguiente usa el peso nuevo); el e2e de admin es de T-18. Sin atajos `ponytail:`. C-05: T-83 cambia el grupo de prefijo por grupo de patrón; la tarea sigue hecha.
 
 - [x] **T-16** — Rutas manuales: crear, listar y borrar · M · [P]
   - Qué: `POST/GET/DELETE /gateway/routes`, validación de campos, métodos normalizados, 409 por índice único, 404 por id inválido, auditoría; helper común de escritura (500 `internal error` / `table rebuild failed` con auditoría `error`).
@@ -523,7 +523,7 @@ Cada una agrega su propia migración. Las dependencias entre ellas son solo por 
   - Depende de: Fase 5
 
 - [ ] **T-50** — Canary por header o cookie · M
-  - Qué: migración con `canary_match`; validación en API y `x-gateway-canary-match`; selección según RN-02.
+  - Qué: migración con `canary_match`; validación en API y `x-gateway-canary-match`; selección según RN-02 (desde C-05, entre las rutas del mismo patrón).
   - Cubre: HU-34 (CA-34.1 a CA-34.5)
   - Archivos: `migrations/00003_canary_match.sql`, `internal/catalog/*`, `internal/routing/weight.go`, tests
   - Hecho cuando: tests por CA.
@@ -732,7 +732,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 - El gateway no se expone a internet hasta que estén hechas T-25 (Auth) y T-38/T-47 (timeouts) (H-07, H-09).
 - No se cambia el `public_prefix` de un servicio ya registrado hasta T-21 (CA-17.10): las rutas viejas pierden el strip (H-27).
 - Duodécima verificación: las dos condiciones de arriba ya se cumplen (T-21, T-25, T-38, T-47). Se suma una: el gateway no se expone a internet hasta B-23 y B-25 (H-31, H-33). B-23 y B-25 quedaron hechas el 2026-10-18.
-- Decimotercera verificación: B-25 confirmada; B-23 no cerraba el body que gotea ni el WebSocket (H-48, H-49), que cierra B-27 (2026-10-18). Falta que la próxima `/verificar` lo confirme. Se suma otra condición: no declarar rutas con distinto `auth_type`, `auth_scopes` o `rate_limit_rpm` bajo el mismo prefijo estático hasta el `/cambio` de H-50.
+- Decimotercera verificación: B-25 confirmada; B-23 no cerraba el body que gotea ni el WebSocket (H-48, H-49), que cierra B-27 (2026-10-18). Falta que la próxima `/verificar` lo confirme. Se suma otra condición: no declarar rutas con distinto `auth_type`, `auth_scopes` o `rate_limit_rpm` bajo el mismo prefijo estático hasta T-83 (C-05, H-50).
 
 - [ ] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
@@ -794,12 +794,20 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Hecho cuando: las 9 mutaciones dan rojo con `go test -overlay`; suite completa en verde.
   - Depende de: —
 
+- [ ] **T-83** — Coincidencia por patrón y método después del patrón · M · C-05
+  - Qué (H-50): `routing.Route` precalcula la forma del patrón (segmentos después del prefijo, `{…}` sin nombre). `matches` compara ese resto por segmentos sin asignar memoria (CA-01.10, S-36); `Lookup` elige, sin mirar el método, el prefijo más largo y después el patrón más específico; recién ahí filtra por método y, si ninguna ruta de esa forma lo acepta, 404 (CA-01.3, CA-01.11). El grupo de `groupEnds`/`pick` pasa a ser prefijo + forma del patrón (CA-02.1). Ajustar los tests de T-08 y T-15 que dependan del método antes del prefijo.
+  - Cubre: CA-01.3, CA-01.5, CA-01.9, CA-01.10, CA-01.11, CA-02.1, RN-01, RN-02
+  - Archivos: `internal/routing/{route.go,table.go,weight.go}`, `*_test.go`, `table_bench_test.go`; un test de `internal/gateway` para CA-01.9 de punta a punta
+  - Hecho cuando: un test por CA nuevo o cambiado. CA-01.9: 1 000 GET sin token → 1 000 × 401, con las dos rutas en las dos posiciones de la tabla. Casos de CA-01.10: `{` en medio de segmento, path con segmentos de más, `/x/` sin segmento, desempate literal vs `{…}`, `/x/{id}` = `/x/{userId}` en el reparto. `BenchmarkLookup1000` con 0 allocs y p99 de RNF-01 < 1 ms. Las mutaciones M1 y M2 de la decimotercera verificación (H-53) en rojo.
+  - Depende de: —
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |
 |---|---|
-| CA-01.1 – CA-01.8 | T-08 (CA-01.6 también T-11; CA-01.8 también T-72) |
-| CA-02.1 – CA-02.5 | T-15 |
+| CA-01.1 – CA-01.8 | T-08 (CA-01.6 también T-11; CA-01.8 también T-72; CA-01.3 y CA-01.5 también T-83) |
+| CA-01.9 – CA-01.11 | T-83 |
+| CA-02.1 – CA-02.5 | T-15 (CA-02.1 también T-83) |
 | CA-03.1, 03.3, 03.4, 03.5 | T-38 |
 | CA-03.2 | T-37, T-38 |
 | CA-03.6, 03.7 | T-42 |
@@ -902,3 +910,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.3 | 2026-10-18 | Detalle: undécima `/verificar` (H-12 subido a Alto por el usuario): se agregan B-21 (H-12, RNF-07) y la Fase 8 · Refinamiento con T-75 (H-04), T-76 (H-28), T-77 (H-29, bloqueada hasta `/cambio`), T-78 (H-30), T-79 (H-02, H-03, H-17) y T-80 (⚠️ de la matriz); las condiciones de entrega quedan como requisito de la fase. |
 | 1.3 | 2026-10-18 | Detalle: duodécima `/verificar` (NO APTO): se agregan B-23 (H-31), B-24 (H-32), B-25 (H-33), B-26 (H-36), T-81 (H-41) y T-82 (H-40); T-77 suma la toma de tráfico por canary (H-29 a Alto); nueva condición de entrega hasta B-23 y B-25. |
 | 1.3 | 2026-10-18 | Detalle: decimotercera `/verificar` (NO APTO): se agregan B-27 (H-48, H-49, H-52) y B-28 (H-51); se corrige el progreso (H-56); nueva condición de entrega hasta el `/cambio` de H-50. |
+| 1.4 | 2026-10-18 | C-05: se agrega T-83 (Fase 8, H-50); notas en T-08, T-15 y T-50; referencia a spec v1.5 y arquitectura v1.5. |

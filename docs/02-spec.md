@@ -1,6 +1,6 @@
 # Especificación — API Gateway
 
-> Estado: APROBADO | Versión: 1.4 | Fecha: 2026-10-17
+> Estado: APROBADO | Versión: 1.5 | Fecha: 2026-10-18
 > Basada en: 01-relevamiento.md v1.0 · Fuente: `docs/fuente/especificacion-api-gateway.md` (cita como "fuente §n")
 
 ## 1. Resumen
@@ -67,24 +67,27 @@ Origen: los bloques del relevamiento (§3) y su sección en la fuente. Prioridad
 
 ### Enrutamiento
 
-### HU-01 — Resolver la ruta por prefijo más largo
+### HU-01 — Resolver la ruta por prefijo más largo y patrón más específico
 Como **cliente final**, quiero que mi request llegue al servicio correcto según el path y el método, para no conocer la topología interna.
 Origen: Enrutamiento (fuente §6.1) · Prioridad: Debe
 
 - **CA-01.1** — Dado rutas `/api/v1/users` y `/api/v1/users/admin`, cuando pido `/api/v1/users/admin/settings`, entonces va a la segunda.
 - **CA-01.2** — Dado una ruta `/api/v1/users`, cuando pido `/api/v1/usersettings`, entonces 404 `route not found` (el prefijo termina en límite de segmento).
-- **CA-01.3** — Dado una ruta con `allowed_methods: [GET]`, cuando llega un POST al mismo path, entonces esa ruta se descarta (404 si no hay otra); la comparación de método no distingue mayúsculas.
+- **CA-01.3** — Dado una ruta con `allowed_methods: [GET]`, cuando llega un POST al mismo path, entonces esa ruta se descarta; si ninguna ruta con el mismo patrón acepta POST, 404 `route not found`, aunque una ruta menos específica lo acepte (C-05). La comparación de método no distingue mayúsculas.
 - **CA-01.4** — Dado `allowed_methods` vacía, cuando llega cualquier método, entonces la ruta es candidata.
-- **CA-01.5** — Dado `path_pattern` `/api/v1/users/{id}/orders`, cuando se calcula el prefijo estático, entonces es `/api/v1/users/`; los `{...}` no se validan ni se extraen.
+- **CA-01.5** — Dado `path_pattern` `/api/v1/users/{id}/orders`, cuando se calcula el prefijo estático, entonces es `/api/v1/users/`; cada `{...}` vale por un segmento no vacío (CA-01.10) y no se valida ni se extrae.
 - **CA-01.6** — Dado un servicio inactivo, cuando llega una request a sus paths, entonces 404 (sus rutas no están en la tabla).
 - **CA-01.7** — *Seguridad.* Dado un path con segmentos `.`, `..` o barras repetidas, cuando llega, entonces se normaliza antes de buscar la ruta y el upstream recibe el path normalizado: `/api/v1/public/../admin` → `/api/v1/admin`; `/api//v1/./users` → `/api/v1/users`; `/../x` → `/x` (nunca se sale de la raíz).
 - **CA-01.8** — *Seguridad.* Dado `%2F`, `%2f`, `%2E` o `%2e` en el path, o `;` o `\` sin codificar, `%5C`/`%5c` o `%00` (C-03: `/a/..;/b`, `/admin;x`, `/a%5c..`, `/a%00`), cuando llega, entonces 400 `invalid path` y no se busca ruta ni se llama al upstream. `%3B` codificado no se rechaza y llega igual al upstream (`/files/a%3Bb`).
+- **CA-01.9** — *Seguridad.* Dado `/x/{id}` con `auth_type: none` y `/x/{id}/orders` con `jwt`, las dos con peso 100, cuando llegan 1 000 `GET /x/1/orders` sin token, entonces las 1 000 dan 401; `GET /x/1` llega al upstream por `/x/{id}` y `GET /x/1/orders/9` usa `/x/{id}/orders` (H-50, C-05).
+- **CA-01.10** — Dado un `path_pattern`, entonces coincide con un path si el path empieza con su prefijo estático y, desde ahí, cada segmento del patrón coincide con el del path: un literal, idéntico; un segmento con `{…}`, cualquier segmento no vacío que empiece con el texto anterior a la `{`. El path puede tener más segmentos que el patrón. Entre las que coinciden gana el prefijo estático más largo, después el patrón con más segmentos y, si empatan, el que tiene un literal donde el otro tiene `{…}`, comparando de izquierda a derecha (C-05, S-36).
+- **CA-01.11** — *Seguridad.* Dado `/x/{id}` (GET y POST, `none`) y `/x/{id}/orders` (solo GET, `jwt`), cuando llega `POST /x/1/orders`, entonces 404 `route not found` y no se llama al upstream (C-05).
 
 ### HU-02 — Reparto canary por peso
-Como **operador admin**, quiero repartir el tráfico entre dos rutas con el mismo prefijo según su peso, para liberar versiones de forma gradual.
+Como **operador admin**, quiero repartir el tráfico entre dos rutas con el mismo patrón según su peso, para liberar versiones de forma gradual.
 Origen: Enrutamiento (fuente §6.2, §9.5) · Prioridad: Debe
 
-- **CA-02.1** — Dado dos rutas con el mismo prefijo (del mismo servicio o de dos servicios, como la v2 de fuente §9.5; RN-27) y pesos 95 y 5, cuando llegan 10 000 requests, entonces la proporción de cada una queda a ±2 puntos de 95 % y 5 % (S-14).
+- **CA-02.1** — Dado dos rutas con el mismo `path_pattern` (los nombres de los `{…}` no cuentan: `/x/{id}` = `/x/{userId}`; C-05) (del mismo servicio o de dos servicios, como la v2 de fuente §9.5; RN-27) y pesos 95 y 5, cuando llegan 10 000 requests, entonces la proporción de cada una queda a ±2 puntos de 95 % y 5 % (S-14).
 - **CA-02.2** — Dado una ruta con peso 0, cuando llegan requests, entonces no recibe ninguna.
 - **CA-02.3** — Dado que la suma de pesos es 0, cuando llega una request, entonces se usa la candidata con `created_at` más antiguo (desempate por `id`).
 - **CA-02.4** — Dado que v1 solo acepta GET y v2 acepta GET y POST, cuando llega un POST, entonces el reparto se hace solo entre las candidatas que pasan el filtro de método (v2).
@@ -467,7 +470,7 @@ Origen: Despliegue (fuente §12, §12.2) · Prioridad: Debe
 Como **operador admin**, quiero que testers internos fuercen la versión canary con un header o cookie, para probarla antes del reparto por porcentaje.
 Origen: Deseables (fuente §13) · Prioridad: Debería
 
-- **CA-34.1** — Dado una ruta con `canary_match {type: header|cookie, name, value}` y una request que lo cumple (valor exacto), cuando hay candidatas del mismo prefijo, entonces gana esa ruta ignorando los pesos.
+- **CA-34.1** — Dado una ruta con `canary_match {type: header|cookie, name, value}` y una request que lo cumple (valor exacto), cuando hay candidatas del mismo patrón (RN-01), entonces gana esa ruta ignorando los pesos.
 - **CA-34.2** — Dado una request que no lo cumple, entonces la ruta se trata como cualquier otra por peso.
 - **CA-34.3** — Dado varias rutas que cumplen la condición, entonces se reparte entre ellas por peso.
 - **CA-34.4** — Dado un `canary_match` con `type` inválido o `name` vacío, entonces 400 (API) o 502 (registro, CA-17.6).
@@ -550,8 +553,8 @@ Origen: Deseables (fuente §13) · Prioridad: Debería
 
 | ID | Regla |
 |---|---|
-| RN-01 | **Prefijo estático:** todo lo anterior al primer `{`; coincide solo en límite de segmento. Gana el más largo; el peso solo desempata (HU-01, HU-02). |
-| RN-02 | **Orden de selección:** normalizar path → filtrar por método y host → prefijo más largo → host específico sobre sin host → `canary_match` → peso → (suma 0) `created_at` más antiguo. |
+| RN-01 | **Prefijo estático y patrón:** el prefijo estático es todo lo anterior al primer `{`; una ruta coincide si el path empieza con él, en límite de segmento, y el resto del patrón coincide por segmentos (CA-01.10). Gana el prefijo más largo y después el patrón más específico; el peso solo reparte entre rutas con el mismo patrón (HU-01, HU-02, C-05). |
+| RN-02 | **Orden de selección:** normalizar path → filtrar por host → rutas cuyo patrón coincide (RN-01) → prefijo más largo → patrón más específico → host específico sobre sin host → método (si ninguna ruta de ese patrón lo acepta, 404; no se cae a una ruta menos específica) → `canary_match` → peso → (suma 0) `created_at` más antiguo (C-05). |
 | RN-03 | **Fallas cerradas:** auth desconocida → 401. **Fallas abiertas:** Redis caído → rate limit pasa, API keys van a la base, caché se omite. |
 | RN-04 | **Estado local:** circuit breaker, expulsión pasiva y presupuesto de reintentos son locales a cada instancia. |
 | RN-05 | **Estado compartido (Redis):** contadores de rate limit, caché de API keys, caché de respuestas, lock del poller y salud por instancia. |
@@ -697,6 +700,7 @@ No hay interfaz gráfica. Puntos de entrada:
 | S-33 | RN-27 compara solo el prefijo estático, sin métodos ni host: es más estricto y evita casos borde (host vacío vale para todos) (C-04). | RN-27 |
 | S-34 | RN-27 compara contra las rutas de todos los servicios, también los inactivos, para que reactivar uno no deje prefijos anidados (C-04). | RN-27 |
 | S-35 | El chequeo de RN-27 corre en la transacción después del `UPDATE config_state`, cuyo bloqueo de fila serializa a los escritores: dos registros simultáneos no pasan los dos (C-04). | CA-16.9, 18.10 |
+| S-36 | Coincidencia por patrón (C-05): con `{` en medio de un segmento (`/v{n}/items`) el segmento se compara por segmentos y no por límite del prefijo, así que `/v2/items` coincide (antes no). El patrón agrupa por su forma: los nombres de `{…}` no cuentan. Los literales distinguen mayúsculas, como el prefijo: un upstream que no las distingue puede servir `/x/1/ORDERS` con la ruta de `/x/{id}` (riesgo aceptado). Un path sin el segmento que pide el `{…}` (`/x/` para `/x/{id}`) no coincide. | CA-01.10, RN-01 |
 | S-30 | Generales: un binario con dos servidores, Go; los servicios exponen `/openapi.json` y `health_path`; un balanceador termina TLS; Prometheus es el único sistema de métricas; por ahora solo local; deseables después del núcleo. | — |
 
 ## 11. Preguntas abiertas
@@ -723,3 +727,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 1.4 | 2026-10-17 | C-04: 409 si una ruta queda anidada con una de otro servicio (H-01 de la sexta verificación). Se agregan RN-27, CA-16.9, CA-18.10, S-33 a S-35; se aclara CA-02.1. |
 | 1.4 | 2026-10-17 | Aclaración de RN-27 en T-73 (decidida con el usuario): un anidado no es conflicto si el servicio con el prefijo más corto también tiene el más profundo; sin esto, un canary con el mismo spec daba 409, contra CA-16.9. |
 | 1.4 | 2026-10-18 | Corrección de detalle desde `/arreglar` B-19 (H-01 de la novena verificación): CA-18.10 nombra también el `DELETE`, que RN-27 ya prohibía (un borrado no puede dejar un anidado). |
+| 1.5 | 2026-10-18 | C-05 (H-50 de la decimotercera verificación): el patrón se compara por segmentos y el peso solo reparte entre rutas del mismo patrón; la ruta más específica por path decide y, si no acepta el método, 404. Cambian HU-01, CA-01.3, CA-01.5, HU-02, CA-02.1, CA-34.1, RN-01 y RN-02; se agregan CA-01.9 a CA-01.11 y S-36. |

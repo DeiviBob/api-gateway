@@ -1,7 +1,7 @@
 # Arquitectura — API Gateway
 
-> Estado: APROBADO | Versión: 1.4 | Fecha: 2026-10-17
-> Basada en: 02-spec.md v1.4 · Fuente: `docs/fuente/especificacion-api-gateway.md`
+> Estado: APROBADO | Versión: 1.5 | Fecha: 2026-10-18
+> Basada en: 02-spec.md v1.5 · Fuente: `docs/fuente/especificacion-api-gateway.md`
 
 ## 1. Resumen de la solución
 
@@ -97,7 +97,7 @@ flowchart LR
 
 1. `logging` crea el `request_id`, el span raíz y un writer que conserva `Hijacker`, `Flusher` y `Unwrap`.
 2. CORS, después el límite de tamaño (`http.MaxBytesReader`).
-3. Normalización (RN-25), después `table.Lookup(method, host, path)`. La tabla está ordenada por largo de prefijo y se recorre en forma lineal. Con 1 000 rutas son microsegundos; se optimiza solo si el benchmark de RNF-01 falla (D-09).
+3. Normalización (RN-25), después `table.Lookup(method, host, path)`. La tabla está ordenada por largo de prefijo y se recorre en forma lineal. Cada ruta precalcula su prefijo estático y la forma de su patrón (los `{…}` sin nombre); `Lookup` compara el resto del patrón por segmentos sin asignar memoria, elige el patrón más específico entre los de prefijo más largo y recién ahí filtra por método y sortea por peso entre las rutas de esa misma forma (RN-01, RN-02, C-05). Con 1 000 rutas son microsegundos; se optimiza solo si el benchmark de RNF-01 falla (D-09).
 4. Auth → RateLimit (un `EVALSHA` con las 1–2 claves) → Filters.
 5. Proxy: `ReverseProxy` con `Rewrite` (path, `X-Forwarded-*`, `traceparent`, `X-Request-ID`) y un `Transport` propio que, en cada intento, consulta el breaker, elige la instancia (round-robin sobre las sanas según health ∧ no expulsada) y aplica timeout, backoff, presupuesto y plazo total. `ModifyResponse` descarta `Access-Control-*`. `ErrorHandler` traduce a 502, 503 o 504.
 
@@ -561,3 +561,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.4 | 2026-10-18 | Detalle (T-48): Prometheus `v3.15.0` en el compose en `127.0.0.1:9091` (`ADMIN_READONLY_TOKEN` obligatorio en el compose); `make rules` corre `promtool check config` + `test rules` y CI suma el job `rules`; las alertas de p99 se expresan como "más del 1 % sobre el bucket `le`" porque `histogram_quantile` no supera el último bucket. |
 | 1.4 | 2026-10-18 | Detalle (T-46, CI del PR 4): exportador OTLP/HTTP JSON propio en vez de `otlptracehttp` (gRPC y protobuf llevaban la imagen a 29 MB); `obs.NewTracing(endpoint, ratio)` sin contexto ni error; RNF-05 se mide con `docker export` porque `docker save` exporta capas comprimidas con el store de containerd. |
 | 1.4 | 2026-10-18 | Detalle (B-27): 400/408 para los errores del body del cliente en el puerto público; el plazo de la request usa `WithCancelCause` + `AfterFunc` para mirar el body antes de cancelar. |
+| 1.5 | 2026-10-18 | C-05: referencia a la spec v1.5; §4 describe la coincidencia por patrón, el grupo de peso por forma del patrón y el método después del patrón (H-50). |
