@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -15,15 +16,17 @@ const clockLeeway = 60 * time.Second
 
 // JWTConfig selects how tokens are verified.
 type JWTConfig struct {
-	Secret   []byte // HMAC-SHA256 (JWT_SECRET)
-	Issuer   string // empty = iss not checked (only allowed with HMAC, CA-08.6)
+	Secret   []byte // HMAC-SHA256 (JWT_SECRET); ignored when Keys is set
+	Keys     *JWKS  // RS256/ES256 keys of JWT_JWKS_URL
+	Issuer   string // empty = iss not checked (only allowed with HMAC: config requires both with JWKS, CA-27.9)
 	Audience string // empty = aud not checked (idem)
 	Now      func() time.Time
 }
 
 type jwtProvider struct {
 	parser *jwt.Parser
-	key    jwt.Keyfunc
+	secret []byte
+	keys   *JWKS
 }
 
 // NewJWT is the jwt provider: the algorithm is pinned, exp is required and both exp and nbf get 60 s of
@@ -33,8 +36,12 @@ func NewJWT(c JWTConfig) Provider {
 	if now == nil {
 		now = time.Now
 	}
+	methods := []string{jwt.SigningMethodHS256.Alg()} // never none, never another HMAC size
+	if c.Keys != nil {
+		methods = []string{jwt.SigningMethodRS256.Alg(), jwt.SigningMethodES256.Alg()}
+	}
 	opts := []jwt.ParserOption{
-		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), // never none, never another HMAC size
+		jwt.WithValidMethods(methods),
 		jwt.WithExpirationRequired(),
 		jwt.WithLeeway(clockLeeway),
 		jwt.WithTimeFunc(now),
@@ -45,10 +52,18 @@ func NewJWT(c JWTConfig) Provider {
 	if c.Audience != "" {
 		opts = append(opts, jwt.WithAudience(c.Audience))
 	}
-	secret := c.Secret
-	return &jwtProvider{
-		parser: jwt.NewParser(opts...),
-		key:    func(*jwt.Token) (any, error) { return secret, nil },
+	return &jwtProvider{parser: jwt.NewParser(opts...), secret: c.Secret, keys: c.Keys}
+}
+
+// keyFunc gives the HMAC secret, or the JWKS key named by the token's kid. The library checks that the
+// key type matches the pinned algorithm, so an RSA key never verifies an HS256 token.
+func (p *jwtProvider) keyFunc(ctx context.Context) jwt.Keyfunc {
+	if p.keys == nil {
+		return func(*jwt.Token) (any, error) { return p.secret, nil }
+	}
+	return func(t *jwt.Token) (any, error) {
+		kid, _ := t.Header["kid"].(string)
+		return p.keys.Key(ctx, kid)
 	}
 }
 
@@ -65,7 +80,7 @@ func (p *jwtProvider) Authenticate(r *http.Request, _ *routing.Route) (Identity,
 		return Identity{}, err
 	}
 	var c claims
-	if _, err := p.parser.ParseWithClaims(token, &c, p.key); err != nil || c.Subject == "" {
+	if _, err := p.parser.ParseWithClaims(token, &c, p.keyFunc(r.Context())); err != nil || c.Subject == "" {
 		// The cause stays out of the response; a token without sub has no user to rate limit or log.
 		return Identity{}, Unauthorized("invalid token")
 	}

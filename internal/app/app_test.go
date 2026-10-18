@@ -143,8 +143,13 @@ func TestCA_26_1_DatabaseDownEndsStart(t *testing.T) {
 	}
 }
 
-func TestAuthProvidersRegistersJWTWithSecret(t *testing.T) {
-	if reg := authProviders(config.Config{JWTSecret: []byte("0123456789abcdef0123456789abcdef")}); !reg.Has("jwt") {
-		t.Error("jwt not registered with JWT_SECRET")
+func TestAuthProvidersRegistersJWT(t *testing.T) {
+	for _, cfg := range []config.Config{
+		{JWTSecret: []byte("0123456789abcdef0123456789abcdef")},
+		{JWTJWKSURL: "https://idp.example.com/jwks", JWTIssuer: "https://idp.example.com/", JWTAudience: "api"},
+	} {
+		if reg := authProviders(cfg, obs.NewLogger(io.Discard)); !reg.Has("jwt") {
+			t.Errorf("jwt not registered with %v", cfg)
+		}
 	}
 }

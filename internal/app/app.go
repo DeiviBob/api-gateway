@@ -86,7 +86,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 
 	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, gateway.Options{
 		TrustedProxies: cfg.TrustedProxies, CORSOrigins: cfg.CORSOrigins, CORSAllowHeaders: cfg.CORSAllowHeaders, MaxBodyBytes: cfg.MaxBodyBytes,
-		Auth: authProviders(cfg),
+		Auth: authProviders(cfg, log),
 	}, log), errc)
 	if err != nil {
 		return err
@@ -102,12 +102,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	}
 }
 
-// authProviders is the registry of the public pipeline; JWKS (T-28) and apikey (T-31) join it.
-func authProviders(cfg config.Config) *auth.Registry {
-	reg := auth.NewRegistry()
-	if cfg.JWTSecret != nil {
-		reg.Register(string(catalog.AuthJWT), auth.NewJWT(auth.JWTConfig{Secret: cfg.JWTSecret, Issuer: cfg.JWTIssuer, Audience: cfg.JWTAudience}))
+// authProviders is the registry of the public pipeline; apikey (T-31) joins it. config guarantees either
+// JWT_JWKS_URL (which wins) or JWT_SECRET (CA-27.4).
+func authProviders(cfg config.Config, log *slog.Logger) *auth.Registry {
+	jwtCfg := auth.JWTConfig{Secret: cfg.JWTSecret, Issuer: cfg.JWTIssuer, Audience: cfg.JWTAudience}
+	if cfg.JWTJWKSURL != "" {
+		jwtCfg.Keys = auth.NewJWKS(auth.JWKSConfig{URL: cfg.JWTJWKSURL, Log: log})
 	}
+	reg := auth.NewRegistry()
+	reg.Register(string(catalog.AuthJWT), auth.NewJWT(jwtCfg))
 	return reg
 }
 

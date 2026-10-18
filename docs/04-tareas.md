@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 59 / 102 tareas (T y B)
+**Progreso:** 60 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -335,13 +335,14 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-25
   - Nota: `auth/jwt.go`: `NewJWT(JWTConfig{Secret, Issuer, Audience, Now})` con `golang-jwt/jwt/v5` v5.3.1 (verificado en su código): `WithValidMethods([HS256])` (rechaza `none` y HS384/HS512), `WithExpirationRequired`, `WithLeeway(60s)`, `WithTimeFunc(now)`; `WithIssuer`/`WithAudience` solo si están configurados (CA-08.6; la librería exige el claim cuando se configura). Claims propios: `scopes` (lista) gana sobre `scope` (texto, `strings.Fields`); `scopes` que no es lista → token inválido. Cualquier fallo → 401 `unauthorized: invalid token` sin detalle. `bearerToken` (CA-08.4) queda para el JWKS. Supuesto: un token sin `sub` es inválido (no hay usuario para identidad ni rate limit). `app.authProviders(cfg)` registra `jwt` con `JWT_SECRET`. Sin atajos `ponytail:`.
 
-- [ ] **T-28** — JWKS con caché · M
+- [x] **T-28** — JWKS con caché · M
   - Qué: descarga con timeout 5 s, caché 10 min, refresco forzado por `kid` desconocido como máximo 1/min con `singleflight`, parseo RSA/EC con stdlib, claves anteriores ante fallo, 401 si nunca se descargó; no afecta arranque ni `/readyz`. Con JWKS, `iss` y `aud` siempre exigidos (C-02).
   - Cubre: HU-08 (CA-08.2, CA-08.3, CA-08.5 con JWKS, CA-08.7)
   - Archivos: `internal/auth/jwks.go`, `jwks_test.go`
   - Hecho cuando: tests con `httptest.NewTLSServer` y reloj inyectable para refresco, `kid` desconocido, límite por minuto, JWKS caído y token sin `iss` o sin `aud` → 401.
   - Depende de: T-27
   - Nota: nunca escribir `JWT_JWKS_URL` en logs (ni en errores que terminen en logs) con usuario y contraseña: se enmascaran los dos. `URL.Redacted()` solo enmascara la contraseña, así que hace falta reemplazar `User` entero; el `url.Error` de `http.Client` tampoco oculta el usuario. Test: URL con `user:pass@` y JWKS caído → el log no contiene ni `user` ni `pass` (RNF-07).
+  - Nota: `auth/jwks.go`: `NewJWKS(JWKSConfig{URL, Client, Now, Log, Timeout})` descarga recién con el primer token (arranque y `/readyz` no dependen, S-07). `Key(ctx, kid)`: camino rápido con `RWMutex` si la clave existe y tiene < 10 min; si no, un mutex de refresco (un solo download a la vez y los que esperan reusan el resultado: hace lo de `singleflight` sin sumar la dependencia) y se descarga solo si pasó ≥ 1 min desde el último intento, exitoso o no (cubre "kid desconocido como máximo 1/min" y evita martillar un JWKS caído). Timeout 5 s con contexto propio (`WithoutCancel`), body ≤ 1 MB, claves RSA y EC P-256 parseadas con stdlib (`ecdsa.ParseUncompressedPublicKey` rechaza puntos fuera de la curva), se ignoran `use` ≠ `sig` y otros tipos. Fallo → log ERROR y siguen las claves anteriores; sin claves nunca → 401 `invalid token`. Redirecciones solo a `https`. Logs: `redactURL` deja esquema, host y path y se loguea `url.Error.Err` (no el `url.Error`, que cita el usuario); test con `user:pass@` y query. `NewJWT` con `Keys` fija `RS256`+`ES256` y elige la clave por `kid`; `iss`/`aud` siempre con JWKS (los garantiza `config`, CA-27.9). `app.authProviders(cfg, log)`: JWKS gana sobre el secreto. Sin atajos `ponytail:`.
 
 - [ ] **T-29** — Cliente Redis con arranque degradado · S · [P]
   - Qué: `platform/redisx`: cliente con timeout de 50 ms por operación en el camino caliente; en `app`, si Redis no responde al arrancar, log ERROR y reconexión en segundo plano.
