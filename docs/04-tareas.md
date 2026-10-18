@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 55 / 102 tareas (T y B)
+**Progreso:** 64 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -303,69 +303,78 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
 
 ## Fase 3 · Borde y autenticación
 
-- [ ] **T-24** — CORS y límite de body · S · [P]
+- [x] **T-24** — CORS y límite de body · S · [P]
   - Qué: etapas CORS (orígenes, `*` sin credenciales, preflight 204, `CORS_ALLOW_HEADERS`) y SizeLimit (`Content-Length` y `MaxBytesReader`); `ModifyResponse` descarta `Access-Control-*`.
   - Cubre: HU-06 (CA-06.1 a CA-06.6), HU-07 (CA-07.1 a CA-07.3)
   - Archivos: `internal/gateway/{cors.go,sizelimit.go}`, tests
   - Hecho cuando: tests por CA, incluido el body chunked que supera el límite sin llegar completo al upstream.
   - Depende de: Fase 2
+  - Nota: `gateway.NewHandler(Tables, Options, log)`: `Options` junta `TrustedProxies`, `CORSOrigins`, `CORSAllowHeaders` y `MaxBodyBytes` (de `config`). Orden Logging → CORS → SizeLimit → RouteMatch → Proxy. `cors.go`: sin `Origin` no toca nada; origen ni listado ni `*` → 403 `origin not allowed` (también el preflight); permitido → los 4 headers de CA-06.3 (también en los errores del gateway) y `Allow-Credentials: true` solo si está listado (aunque también haya `*`); `OPTIONS` con origen permitido → 204 + `Max-Age: 3600` sin rutear ni autenticar. Supuesto: un `OPTIONS` sin `Origin` no es preflight y se rutea como cualquier request. `sizelimit.go`: `Content-Length` > límite → 413; si no, `MaxBytesReader`; el `ErrorHandler` del proxy convierte `*http.MaxBytesError` (chunked que supera) en el mismo 413 y el upstream no recibe el body completo. CA-06.6 ya lo hacía `ModifyResponse` (T-12), ahora con test propio. En la nube `docker build` no baja módulos por el proxy: se verificó la imagen con una copia vendorizada (4,9 MB). Sin atajos `ponytail:`.
 
-- [ ] **T-25** — Contrato de autenticación y scopes · S · [P]
+- [x] **T-25** — Contrato de autenticación y scopes · S · [P]
   - Qué: `auth.Provider`, `Identity`, `Registry`, tipo `none`, tipo desconocido → 401, chequeo de scopes (todos), identidad en el contexto; etapa Auth en el pipeline.
   - Cubre: HU-10 (CA-10.1 a CA-10.5)
   - Archivos: `internal/auth/{provider.go,registry.go,scopes.go}`, `internal/gateway/auth.go`, tests
   - Hecho cuando: un proveedor de prueba registrado con un tipo nuevo autentica sin tocar el pipeline; tests de scopes y de contexto.
   - Depende de: Fase 2
+  - Nota: `auth/provider.go`: `Identity`, `Provider` (`Authenticate(r, *routing.Route)`), `*auth.Error` con `Status` y `Reason` (`Unauthorized`/`Forbidden`; el body es `unauthorized: <motivo>`), `WithIdentity`/`FromContext`. `auth/registry.go`: `Registry` (`Register`, `Has`, `Authenticate`): `none` saltea la etapa entera (también los scopes, CA-10.1); tipo sin proveedor → 401 `unsupported auth type`; después del proveedor, `HasScopes` (todos) → 403 `unauthorized: insufficient scopes`. `gateway/auth.go`: etapa Auth después de RouteMatch; `*auth.Error` → su status y texto, cualquier otro error → 500 `internal error` con log ERROR (supuesto: la spec no dice qué hacer si el proveedor no puede consultar su almacén); la identidad queda en el contexto para RateLimit y Filters (en la línea de log entra con T-45). `gateway.Options.Auth`; `app.authProviders()` arma el registro (jwt y apikey llegan con T-27 y T-31). `examples/echo/openapi.json` marca sus operaciones `x-gateway-auth: none` para que el e2e siga en 200 (antes el default `jwt` no se aplicaba). Atajo `ponytail:` en `catalog/routes.go`: `auth_type` sigue validándose contra el set fijo `jwt`/`apikey`/`none`, espejo de lo que registra `app` (catalog no puede importar auth: ciclo auth → routing → catalog).
 
-- [ ] **T-26** — Filtros de headers y anti-suplantación · S
+- [x] **T-26** — Filtros de headers y anti-suplantación · S
   - Qué: borrar `X-User-ID`/`X-User-Scopes` entrantes; filtros `InjectUserHeaders`, `AddRequestHeader`, `RemoveRequestHeader` en orden; nombre desconocido ignorado.
   - Cubre: HU-11 (CA-11.1 a CA-11.4)
   - Archivos: `internal/gateway/filters.go`, tests
   - Hecho cuando: tests por CA con upstream falso que registra los headers.
   - Depende de: T-25
+  - Nota: `routing/filters.go`: `NewTable` decodifica `routes.filters` una vez por recarga (`Route.RequestFilters()`, args solo de texto; un JSON ilegible = sin filtros, no tumba la recarga). `gateway/filters.go`: `applyFilters` corre en el `Rewrite` sobre los headers de salida, antes de los `X-Forwarded-*` (fuente §4.8: "la copia filtrada, más…"): borra `X-User-ID`/`X-User-Scopes` del cliente siempre (también en rutas `none` y sin filtros) y aplica en orden `AddRequestHeader` (`Set`), `RemoveRequestHeader` y `InjectUserHeaders` (solo con identidad en el contexto). Supuestos: `X-User-Scopes` lleva los scopes separados por espacio (como el claim `scope`); un `AddRequestHeader` con nombre que no es token o valor con caracteres de control se ignora (si no, el transport fallaría la request entera); args faltantes = filtro ignorado. Dependencia de test nueva: `google/go-cmp` v0.7.0 (prevista en §2). Sin atajos `ponytail:`.
 
-- [ ] **T-27** — JWT con secreto HMAC · M
+- [x] **T-27** — JWT con secreto HMAC · M
   - Qué: proveedor `jwt` con `golang-jwt/jwt/v5`: `WithValidMethods`, `exp` obligatorio, leeway 60 s, `iss`/`aud` opcionales solo con HMAC (C-02), `scopes`/`scope`, mensajes 401 de CA-08.4/08.5.
   - Cubre: HU-08 (CA-08.1, CA-08.4, CA-08.5, CA-08.6)
   - Archivos: `internal/auth/jwt.go`, `jwt_test.go`
   - Hecho cuando: tests de tabla con reloj inyectable (59 s / 61 s, `none`, firma mala, `nbf`, `iss`, `aud`).
   - Depende de: T-25
+  - Nota: `auth/jwt.go`: `NewJWT(JWTConfig{Secret, Issuer, Audience, Now})` con `golang-jwt/jwt/v5` v5.3.1 (verificado en su código): `WithValidMethods([HS256])` (rechaza `none` y HS384/HS512), `WithExpirationRequired`, `WithLeeway(60s)`, `WithTimeFunc(now)`; `WithIssuer`/`WithAudience` solo si están configurados (CA-08.6; la librería exige el claim cuando se configura). Claims propios: `scopes` (lista) gana sobre `scope` (texto, `strings.Fields`); `scopes` que no es lista → token inválido. Cualquier fallo → 401 `unauthorized: invalid token` sin detalle. `bearerToken` (CA-08.4) queda para el JWKS. Supuesto: un token sin `sub` es inválido (no hay usuario para identidad ni rate limit). `app.authProviders(cfg)` registra `jwt` con `JWT_SECRET`. Sin atajos `ponytail:`.
 
-- [ ] **T-28** — JWKS con caché · M
+- [x] **T-28** — JWKS con caché · M
   - Qué: descarga con timeout 5 s, caché 10 min, refresco forzado por `kid` desconocido como máximo 1/min con `singleflight`, parseo RSA/EC con stdlib, claves anteriores ante fallo, 401 si nunca se descargó; no afecta arranque ni `/readyz`. Con JWKS, `iss` y `aud` siempre exigidos (C-02).
   - Cubre: HU-08 (CA-08.2, CA-08.3, CA-08.5 con JWKS, CA-08.7)
   - Archivos: `internal/auth/jwks.go`, `jwks_test.go`
   - Hecho cuando: tests con `httptest.NewTLSServer` y reloj inyectable para refresco, `kid` desconocido, límite por minuto, JWKS caído y token sin `iss` o sin `aud` → 401.
   - Depende de: T-27
   - Nota: nunca escribir `JWT_JWKS_URL` en logs (ni en errores que terminen en logs) con usuario y contraseña: se enmascaran los dos. `URL.Redacted()` solo enmascara la contraseña, así que hace falta reemplazar `User` entero; el `url.Error` de `http.Client` tampoco oculta el usuario. Test: URL con `user:pass@` y JWKS caído → el log no contiene ni `user` ni `pass` (RNF-07).
+  - Nota: `auth/jwks.go`: `NewJWKS(JWKSConfig{URL, Client, Now, Log, Timeout})` descarga recién con el primer token (arranque y `/readyz` no dependen, S-07). `Key(ctx, kid)`: camino rápido con `RWMutex` si la clave existe y tiene < 10 min; si no, un mutex de refresco (un solo download a la vez y los que esperan reusan el resultado: hace lo de `singleflight` sin sumar la dependencia) y se descarga solo si pasó ≥ 1 min desde el último intento, exitoso o no (cubre "kid desconocido como máximo 1/min" y evita martillar un JWKS caído). Timeout 5 s con contexto propio (`WithoutCancel`), body ≤ 1 MB, claves RSA y EC P-256 parseadas con stdlib (`ecdsa.ParseUncompressedPublicKey` rechaza puntos fuera de la curva), se ignoran `use` ≠ `sig` y otros tipos. Fallo → log ERROR y siguen las claves anteriores; sin claves nunca → 401 `invalid token`. Redirecciones solo a `https`. Logs: `redactURL` deja esquema, host y path y se loguea `url.Error.Err` (no el `url.Error`, que cita el usuario); test con `user:pass@` y query. `NewJWT` con `Keys` fija `RS256`+`ES256` y elige la clave por `kid`; `iss`/`aud` siempre con JWKS (los garantiza `config`, CA-27.9). `app.authProviders(cfg, log)`: JWKS gana sobre el secreto. Sin atajos `ponytail:`.
 
-- [ ] **T-29** — Cliente Redis con arranque degradado · S · [P]
+- [x] **T-29** — Cliente Redis con arranque degradado · S · [P]
   - Qué: `platform/redisx`: cliente con timeout de 50 ms por operación en el camino caliente; en `app`, si Redis no responde al arrancar, log ERROR y reconexión en segundo plano.
   - Cubre: HU-26 (CA-26.2), HU-32 (CA-32.4)
   - Archivos: `internal/platform/redisx/client.go`, `internal/app/app.go`, tests de integración
   - Hecho cuando: integración con Redis detenido: el proceso arranca, `/readyz` 200 y, al levantar Redis, se conecta.
   - Depende de: Fase 2
+  - Nota: `platform/redisx/client.go`: `New(addr, pass)` con dial, lectura, escritura y espera del pool en `HotTimeout` = 50 ms, sin reintentos (`MaxRetries: -1`, `DialerRetries: 1`) y `ContextTimeoutEnabled` (opciones verificadas en el código de go-redis v9.23.0): con Redis colgado una operación termina en ~50 ms (test con un socket que no responde). `Connect` hace un ping y, si falla, log ERROR; `Reconnect` reintenta con backoff 100 ms → 2 s hasta que responde (log INFO `redis connected`) o termina el contexto; el cliente ya reconecta solo en el comando siguiente, así que esto solo avisa. `app.run`: Redis después de las migraciones y antes de la tabla (CA-26.1); la goroutine de reconexión vive en un contexto que se cancela al salir de `run`. Integración (Postgres real + miniredis levantado después en la misma dirección): arranca con Redis caído, `/readyz` 200 y luego se conecta. `testConfig` apunta Redis a un puerto libre. Dependencias nuevas: `redis/go-redis/v9` v9.23.0 y `alicebob/miniredis/v2` v2.40.0 (tests), previstas en §2. Sin atajos `ponytail:`.
 
-- [ ] **T-30** — API keys: crear, listar y revocar · M
+- [x] **T-30** — API keys: crear, listar y revocar · M
   - Qué: `apikeys`: `gw_` + 64 hex de `crypto/rand`, SHA-256 en la base, validaciones, listado sin clave ni hash, revocación con borrado de caché `apikey:<hash>`; endpoints en `admin` con auditoría sin secretos.
   - Cubre: HU-21 (CA-21.1 a CA-21.4)
   - Archivos: `internal/apikeys/{key.go,repo.go,service.go}`, `internal/admin/apikeys.go`, tests de integración
   - Hecho cuando: tests de integración por CA; la auditoría no contiene la clave ni el hash.
   - Depende de: T-29
+  - Nota: `apikeys/key.go`: `generate` (`gw_` + hex de 32 bytes de `crypto/rand`), `Hash` (SHA-256 hex), `CacheKey` (`apikey:<hash>`). `apikeys/store.go`: `Store{DB, Cache redis.Cmdable, Now, Log}`, `Key` (vista de listado sin clave ni hash, fechas UTC), `ErrInvalid`/`ErrNotFound`, `invalidateCache` (un error de Redis se loguea en ERROR y la operación sigue: el cambio ya está guardado y la entrada vence en 60 s). `apikeys/service.go`: `Create` (valida y guarda el hash con su auditoría `apikey.create` en la misma transacción; `after` sin `key_hash`), `List` (`json_agg` por `created_at DESC`, `[]` vacío), `Revoke` (`FOR UPDATE`, `is_active = false`, auditoría `apikey.revoke` con `before`/`after`, borra la caché después del commit). Admin: `Deps.APIKeys`, `POST/GET/DELETE /gateway/apikeys` (sin recarga de tabla: las claves no están en ella); 404 `api key not found` también con id mal formado. Supuestos (la spec solo dice 400): falta `name` → `invalid request body`; `invalid service_id` (formato o inexistente, por FK 23503), `invalid expires_at: must be in the future` (también igual a ahora), `invalid rate_limit_rpm`, scope vacío → `invalid scopes`; revocar una ya revocada vuelve a dar 200. Auditar los 400/401/403 es de T-44. `app` arma el cliente Redis antes del servidor de administración (conecta perezoso) y le pasa el `Store`. Sin atajos `ponytail:`. Observación: en una corrida de toda la integración en paralelo falló una vez `routing` (no se reprodujo en 10 corridas; probable p99 de RNF-01 bajo carga), ajeno a esta tarea.
 
-- [ ] **T-31** — API keys en el pipeline · M
+- [x] **T-31** — API keys en el pipeline · M
   - Qué: proveedor `apikey`: `X-API-Key` o `?api_key=` (se quita de la query), caché 60 s (incluye "no existe"), fallback a la base con Redis caído, motivos 401, restricción por `service_id` (403 antes que scopes), `last_used_at` en segundo plano (timeout 2 s).
   - Cubre: HU-09 (CA-09.1 a CA-09.9)
   - Archivos: `internal/apikeys/lookup.go`, `internal/auth/apikey.go`, tests (miniredis + integración)
   - Hecho cuando: tests por CA, incluido TTL con `FastForward`, Redis detenido y revocación con efecto inmediato.
   - Depende de: T-25, T-30
+  - Nota: `apikeys/lookup.go`: `Lookup(ctx, hash)` lee `apikey:<hash>` de Redis; si no está (o Redis falla) va a la base por `key_hash` y cachea el `Record` 60 s (`config.APIKeyCacheTTL`), también el "no existe" (`found:false`); un error de Redis se saltea (RN-03) y se loguea solo en la transición (ERROR al caer, INFO al volver: campo `cacheDown` del `Store`), un error de la base es error. `Touch` escribe `last_used_at` en una goroutine con contexto propio de 2 s (`WithoutCancel`), sin hacer esperar la respuesta (test con la fila bloqueada por otra transacción). `auth/apikey.go`: `NewAPIKey(KeyLookup, now)`; `X-API-Key` gana sobre `?api_key=`; orden: falta → no existe → revocada → vencida (`expires_at` ≤ ahora) → servicio de la clave ≠ servicio de la ruta (403, antes que scopes, S-12) → scopes; recién ahí `Touch` (supuesto: un 403 por scopes no es "uso exitoso", por eso el proveedor chequea los scopes también y el registro los vuelve a chequear sin costo). Identidad `apikey:<name>` con `APIKeyID` y `KeyRPM`. `gateway/proxy.go`: en rutas `apikey` el `Rewrite` saca todo `api_key` de la query (también `api%5Fkey`) dejando el resto byte a byte (`withoutParam`). `auth` exporta `JWT`/`APIKey`/`None` para que `gateway` no importe `catalog` (depguard). `app` registra `apikey` con el `Store`. Sugerencia fuera de alcance: el header `X-API-Key` sí llega al upstream (la spec solo pide quitar el parámetro de la query). Sin atajos `ponytail:`.
 
-- [ ] **T-32** — Rotación de API keys · S
+- [x] **T-32** — Rotación de API keys · S
   - Qué: `POST /gateway/apikeys/{id}/rotate` con `grace_seconds`, copia de atributos, `rotated_from`, vencimiento de la vieja e invalidación de su caché.
   - Cubre: HU-22 (CA-22.1 a CA-22.4)
   - Archivos: `internal/apikeys/rotate.go`, `internal/admin/apikeys.go`, tests
   - Hecho cuando: con `grace_seconds = 60` y reloj inyectable, ambas pasan a los 59 s y la vieja da 401 `API key is expired` a los 61 s.
   - Depende de: T-31
+  - Nota: `apikeys/rotate.go`: `Rotate(ctx, id, graceSeconds, …)` en una transacción: `FOR UPDATE` de la vieja solo si `is_active` (revocada o inexistente → 404 `api key not found`, CA-22.3), `INSERT … SELECT` que copia nombre, scopes, servicio, límite y vencimiento con `rotated_from`, y `expires_at = least(expires_at, ahora + grace)` en la vieja (`least` ignora NULL: CA-22.2); auditoría `apikey.rotate` con `before` y `after = {old, new}` sin hashes; después del commit borra la caché de la vieja. `ahora` es `Store.Now`, el mismo reloj del proveedor, así CA-22.4 se prueba con reloj inyectable + `FastForward` de miniredis (59 s pasan las dos; 61 s la vieja da `API key is expired`). Admin: `POST /gateway/apikeys/{id}/rotate` con body opcional (`decodeOptional`: vacío = default 86400 s; 413 y 400 como el resto). Supuesto: `grace_seconds` negativo → 400 `invalid grace_seconds`; 0 vale (vence ya). README: sección de autenticación (tipos de `auth_type`, API keys, CORS). Sin atajos `ponytail:`.
 
 ## Fase 4 · Resiliencia
 

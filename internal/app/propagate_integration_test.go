@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/gateway"
 	"github.com/deivi/api-gateway/internal/obs"
@@ -104,8 +105,14 @@ func TestCA_25_4_And_19_5_WriteOnAReachesB(t *testing.T) {
 	if _, err := reg.SetRateLimit(ctx, route.ID, 42, "admin", "r"); err != nil {
 		t.Fatal(err)
 	}
-	within(t, b, func(tbl *routing.Table) bool { r, ok := tbl.Lookup("GET", "", "/orders"); return ok && r.RateLimitRPM == 42 })
-	within(t, a, func(tbl *routing.Table) bool { r, ok := tbl.Lookup("GET", "", "/orders"); return ok && r.RateLimitRPM == 42 })
+	within(t, b, func(tbl *routing.Table) bool {
+		r, ok := tbl.Lookup("GET", "", "/orders")
+		return ok && r.RateLimitRPM == 42
+	})
+	within(t, a, func(tbl *routing.Table) bool {
+		r, ok := tbl.Lookup("GET", "", "/orders")
+		return ok && r.RateLimitRPM == 42
+	})
 }
 
 func TestRNF_01_NoSQLOnTheHotPath(t *testing.T) {
@@ -124,7 +131,7 @@ func TestRNF_01_NoSQLOnTheHotPath(t *testing.T) {
 	}
 	within(t, b, func(tbl *routing.Table) bool { _, ok := tbl.Lookup("GET", "", "/echo"); return ok })
 
-	public := httptest.NewServer(gateway.NewHandler(b.tables, nil, obs.NewLogger(io.Discard)))
+	public := httptest.NewServer(gateway.NewHandler(b.tables, gateway.Options{MaxBodyBytes: 1 << 20, Auth: auth.NewRegistry()}, obs.NewLogger(io.Discard)))
 	defer public.Close()
 	before := b.queries.n.Load()
 	for i := range 1000 {

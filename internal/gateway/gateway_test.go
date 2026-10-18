@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/config"
 	"github.com/deivi/api-gateway/internal/routing"
@@ -49,11 +51,25 @@ func upstream(t *testing.T) (string, *seen) {
 
 func newHandler(t *testing.T, trusted []netip.Prefix, routes ...catalog.Route) (http.Handler, *bytes.Buffer) {
 	t.Helper()
+	return newHandlerOpts(t, Options{TrustedProxies: trusted}, routes...)
+}
+
+// newHandlerOpts fills what a test leaves out: a 10 MB body limit, a registry with only "none" and
+// auth_type none on routes without one.
+func newHandlerOpts(t *testing.T, opts Options, routes ...catalog.Route) (http.Handler, *bytes.Buffer) {
+	t.Helper()
 	for i := range routes {
 		routes[i].ServiceActive = true
+		routes[i].AuthType = cmp.Or(routes[i].AuthType, catalog.AuthNone)
+	}
+	if opts.MaxBodyBytes == 0 {
+		opts.MaxBodyBytes = 10 << 20
+	}
+	if opts.Auth == nil {
+		opts.Auth = auth.NewRegistry()
 	}
 	var logs bytes.Buffer
-	return NewHandler(fixedTables{routing.NewTable(1, routes)}, trusted, slog.New(slog.NewJSONHandler(&logs, nil))), &logs
+	return NewHandler(fixedTables{routing.NewTable(1, routes)}, opts, slog.New(slog.NewJSONHandler(&logs, nil))), &logs
 }
 
 func do(h http.Handler, method, target string, mutate ...func(*http.Request)) *httptest.ResponseRecorder {
@@ -404,3 +420,5 @@ func TestCA_04_5_UpstreamH2CSwitchNeverReachesClient(t *testing.T) {
 		t.Errorf("status = %d, want the upstream's plain 200", resp.StatusCode)
 	}
 }
+
+func bytesContain(b []byte, s string) bool { return strings.Contains(string(b), s) }

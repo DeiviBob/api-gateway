@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/config"
 	"github.com/deivi/api-gateway/internal/platform/httpx"
 )
@@ -36,6 +38,10 @@ func newProxy(trusted []netip.Prefix, log *slog.Logger) http.Handler {
 			// RawPath keeps reserved escapes like %3B, which net/url would send decoded (H-26).
 			pr.Out.URL.Path, pr.Out.URL.RawPath = upstreamPath(m.path, m.raw, m.route.PublicPrefix, m.route.StripPrefix)
 			pr.SetURL(target)
+			if string(m.route.AuthType) == auth.APIKey { // the key never reaches the upstream (CA-09.6)
+				pr.Out.URL.RawQuery = withoutParam(pr.Out.URL.RawQuery, auth.APIKeyParam)
+			}
+			applyFilters(pr.Out.Header, m.route.RequestFilters(), pr.In)
 			setForwarded(pr, trusted)
 			// ReverseProxy re-adds any Upgrade; h2c would tunnel past routing, so only websocket (HU-05) passes (B-17).
 			if !strings.EqualFold(pr.Out.Header.Get("Upgrade"), "websocket") {
@@ -52,6 +58,10 @@ func newProxy(trusted []netip.Prefix, log *slog.Logger) http.Handler {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok { // a chunked body went over the limit (CA-07.2)
+				httpx.Error(w, r, http.StatusRequestEntityTooLarge, bodyTooLarge)
+				return
+			}
 			log.Error("upstream error", "request_id", httpx.RequestID(r.Context()), "error", err)
 			httpx.Error(w, r, http.StatusBadGateway, "upstream unavailable")
 		},
@@ -109,4 +119,21 @@ func isTrusted(peer string, trusted []netip.Prefix) bool {
 		}
 	}
 	return false
+}
+
+// withoutParam drops every name=value pair of name and leaves the rest of the query byte for byte, so
+// the upstream sees the other parameters exactly as the client sent them.
+func withoutParam(rawQuery, name string) string {
+	if rawQuery == "" {
+		return ""
+	}
+	pairs := strings.Split(rawQuery, "&")
+	kept := pairs[:0]
+	for _, p := range pairs {
+		k, _, _ := strings.Cut(p, "=")
+		if dk, err := url.QueryUnescape(k); err != nil || dk != name {
+			kept = append(kept, p)
+		}
+	}
+	return strings.Join(kept, "&")
 }

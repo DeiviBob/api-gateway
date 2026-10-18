@@ -1,0 +1,104 @@
+package gateway
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"github.com/deivi/api-gateway/internal/auth"
+	"github.com/deivi/api-gateway/internal/catalog"
+)
+
+func filterRoute(id, path, authType, filters string) catalog.Route {
+	return catalog.Route{ID: id, PathPattern: path, AuthType: catalog.AuthType(authType), Filters: json.RawMessage(filters)}
+}
+
+func filtersHandler(t *testing.T, routes ...catalog.Route) (http.Handler, *seen) {
+	t.Helper()
+	url, got := upstream(t)
+	reg := auth.NewRegistry()
+	reg.Register("test", userHeader{})
+	for i := range routes {
+		routes[i].UpstreamURL = url
+	}
+	h, _ := newHandlerOpts(t, Options{Auth: reg}, routes...)
+	return h, got
+}
+
+func spoof(user string) func(*http.Request) {
+	return func(r *http.Request) {
+		r.Header.Set("X-User-ID", "admin")
+		r.Header.Set("X-User-Scopes", "everything")
+		if user != "" {
+			r.Header.Set("X-Test-User", user)
+		}
+	}
+}
+
+func TestCA_11_1_ClientIdentityHeadersRemoved(t *testing.T) {
+	h, got := filtersHandler(t,
+		filterRoute("a", "/plain", "none", `[]`),
+		filterRoute("b", "/authed", "test", `[]`))
+	for _, path := range []string{"/plain", "/authed"} {
+		*got = seen{}
+		do(h, "GET", path, spoof("ana"))
+		if got.Header.Get("X-User-ID") != "" || got.Header.Get("X-User-Scopes") != "" {
+			t.Errorf("%s: upstream got X-User-ID %q, X-User-Scopes %q", path, got.Header.Get("X-User-ID"), got.Header.Get("X-User-Scopes"))
+		}
+	}
+}
+
+func TestCA_11_2_InjectUserHeaders(t *testing.T) {
+	inject := `[{"name":"InjectUserHeaders"}]`
+	h, got := filtersHandler(t,
+		filterRoute("a", "/authed", "test", inject),
+		filterRoute("b", "/public", "none", inject))
+	do(h, "GET", "/authed", spoof("ana"))
+	if got.Header.Get("X-User-ID") != "ana" || got.Header.Get("X-User-Scopes") != "read" {
+		t.Errorf("authenticated: X-User-ID %q, X-User-Scopes %q", got.Header.Get("X-User-ID"), got.Header.Get("X-User-Scopes"))
+	}
+	*got = seen{}
+	do(h, "GET", "/public", spoof(""))
+	if _, ok := got.Header["X-User-Id"]; ok {
+		t.Errorf("no user: X-User-ID %q reached the upstream", got.Header.Get("X-User-ID"))
+	}
+	if _, ok := got.Header["X-User-Scopes"]; ok {
+		t.Error("no user: X-User-Scopes reached the upstream")
+	}
+}
+
+func TestCA_11_3_AddAndRemoveInOrder(t *testing.T) {
+	h, got := filtersHandler(t, filterRoute("a", "/", "none", `[
+		{"name":"AddRequestHeader","args":{"name":"X-Env","value":"prod"}},
+		{"name":"RemoveRequestHeader","args":{"name":"X-Debug"}},
+		{"name":"AddRequestHeader","args":{"name":"X-Tenant","value":"one"}},
+		{"name":"AddRequestHeader","args":{"name":"X-Tenant","value":"two"}},
+		{"name":"RemoveRequestHeader","args":{"name":"X-Env"}},
+		{"name":"AddRequestHeader","args":{"name":"X-Bad","value":"a\r\nInjected: 1"}},
+		{"name":"AddRequestHeader","args":{"name":"Bad Name","value":"x"}}
+	]`))
+	w := do(h, "GET", "/x", func(r *http.Request) {
+		r.Header.Set("X-Debug", "1")
+		r.Header.Set("X-Tenant", "client")
+	})
+	if w.Code != http.StatusTeapot {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if got.Header.Get("X-Debug") != "" || got.Header.Get("X-Env") != "" {
+		t.Errorf("removed headers reached the upstream: %v", got.Header)
+	}
+	if v := got.Header.Values("X-Tenant"); len(v) != 1 || v[0] != "two" {
+		t.Errorf("X-Tenant = %q, want the last value set", v)
+	}
+	if got.Header.Get("X-Bad") != "" || got.Header.Get("Injected") != "" {
+		t.Error("an invalid header value was forwarded")
+	}
+}
+
+func TestCA_11_4_UnknownFilterIgnored(t *testing.T) {
+	h, got := filtersHandler(t, filterRoute("a", "/", "none",
+		`[{"name":"Rewrite","args":{"to":"/x"}},{"name":"AddRequestHeader","args":{"name":"X-After","value":"1"}},{"name":"AddRequestHeader"}]`))
+	if w := do(h, "GET", "/x"); w.Code != http.StatusTeapot || got.Header.Get("X-After") != "1" {
+		t.Errorf("%d, X-After %q", w.Code, got.Header.Get("X-After"))
+	}
+}

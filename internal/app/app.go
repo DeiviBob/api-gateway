@@ -12,10 +12,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/deivi/api-gateway/internal/admin"
+	"github.com/deivi/api-gateway/internal/apikeys"
+	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/config"
 	"github.com/deivi/api-gateway/internal/gateway"
 	"github.com/deivi/api-gateway/internal/platform/db"
+	"github.com/deivi/api-gateway/internal/platform/redisx"
 	"github.com/deivi/api-gateway/internal/routing"
 )
 
@@ -35,7 +38,7 @@ const (
 	readHeaderTimeout = 10 * time.Second
 )
 
-// Run starts the gateway in the D-16 order — admin server → database → migrations → route table →
+// Run starts the gateway in the D-16 order — admin server → database → migrations → Redis → route table →
 // public server — and blocks until ctx ends (nil) or a step or a server fails (error).
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	return run(ctx, cfg, log, fmt.Sprintf(":%d", config.AdminPort))
@@ -53,10 +56,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 		return catalog.LoadActive(ctx, pool)
 	})
 
+	// Like the pool, the Redis client connects lazily; it is pinged after the migrations (CA-26.1).
+	rdb := redisx.New(cfg.RedisAddr, cfg.RedisPass)
+	defer func() { _ = rdb.Close() }()
+	keys := apikeys.NewStore(pool, rdb, log)
+
 	errc := make(chan error, 2)
 	adminSrv, err := serve(ctx, adminAddr, admin.NewHandler(admin.Deps{
 		Tokens:       admin.Tokens{Admin: cfg.AdminToken, Readonly: cfg.AdminReadonlyToken, Register: cfg.RegisterToken},
 		Registry:     catalog.NewRegistry(pool, cfg.MaxBodyBytes),
+		APIKeys:      keys,
 		Tables:       tables,
 		DB:           pool,
 		MaxBodyBytes: cfg.MaxBodyBytes,
@@ -76,14 +85,23 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	if err := db.Migrate(ctx, cfg.PostgresDSN); err != nil {
 		return fmt.Errorf("%w: %w", errMigrations, err)
 	}
-	// Redis (T-29) and the health poller (T-41) start here, before the table.
+	// Redis is optional at start: without it the gateway runs degraded and reconnects (CA-26.2, S-08).
+	bg, stopBG := context.WithCancel(ctx)
+	defer stopBG()
+	if !redisx.Connect(ctx, rdb, log) {
+		go redisx.Reconnect(bg, rdb, log)
+	}
+	// The health poller (T-41) starts here, before the table.
 	if err := tables.Reload(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errTable, err)
 	}
 	// From here the table follows the writes of every instance (CA-25.4, CA-25.5).
 	defer propagate(ctx, pool, tables, log)()
 
-	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, cfg.TrustedProxies, log), errc)
+	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, gateway.Options{
+		TrustedProxies: cfg.TrustedProxies, CORSOrigins: cfg.CORSOrigins, CORSAllowHeaders: cfg.CORSAllowHeaders, MaxBodyBytes: cfg.MaxBodyBytes,
+		Auth: authProviders(cfg, keys, log),
+	}, log), errc)
 	if err != nil {
 		return err
 	}
@@ -96,6 +114,19 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	case err := <-errc:
 		return err
 	}
+}
+
+// authProviders is the registry of the public pipeline. config guarantees either JWT_JWKS_URL (which
+// wins) or JWT_SECRET (CA-27.4).
+func authProviders(cfg config.Config, keys auth.KeyLookup, log *slog.Logger) *auth.Registry {
+	jwtCfg := auth.JWTConfig{Secret: cfg.JWTSecret, Issuer: cfg.JWTIssuer, Audience: cfg.JWTAudience}
+	if cfg.JWTJWKSURL != "" {
+		jwtCfg.Keys = auth.NewJWKS(auth.JWKSConfig{URL: cfg.JWTJWKSURL, Log: log})
+	}
+	reg := auth.NewRegistry()
+	reg.Register(auth.JWT, auth.NewJWT(jwtCfg))
+	reg.Register(auth.APIKey, auth.NewAPIKey(keys, time.Now))
+	return reg
 }
 
 // serve listens on addr right away, so a busy port fails the start, and reports a later failure on errc.
