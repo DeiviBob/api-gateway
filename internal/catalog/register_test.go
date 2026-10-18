@@ -39,6 +39,16 @@ func TestCA_16_4_InvalidFields(t *testing.T) {
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "http://svc:1#f" }},
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "http://svc:1#" }},
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "http:opaque" }},
+		// B-26: the poller GETs <instance><health_path>, so it must not change the host or add a query.
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("health") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("@127.0.0.1:18090/latest/meta-data/iam") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/h@x") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/h?x=1") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/h#x") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr(`/h\x`) }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/h\r\nX: 1") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/h\x7f") }},
 	}
 	for _, c := range cases {
 		in := RegisterInput{Name: "a", UpstreamURL: "http://a:1"}
@@ -54,6 +64,7 @@ func TestCA_16_4_InvalidFields(t *testing.T) {
 		{Name: "a", UpstreamURL: "http://a:1", InitialWeight: ptr(0)},
 		{Name: "a", UpstreamURL: "http://a:1", InitialWeight: ptr(100)},
 		{Name: "a", UpstreamURL: "http://a:1", CBMaxFailures: ptr(0)},
+		{Name: "a", UpstreamURL: "http://a:1", HealthPath: ptr("/v1/health-check_ok")},
 	} {
 		if err := ok.validate(); err != nil {
 			t.Errorf("valid input %+v: %v", ok, err)

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -140,6 +141,23 @@ func TestCA_15_1_ChecksEveryInstanceEvery30s(t *testing.T) {
 		cancel()
 		<-done
 	})
+}
+
+func TestCA_15_1_HealthPathCannotChangeHost(t *testing.T) {
+	// B-26: a health_path stored before validation must not send the check, nor the instance URL as
+	// Basic credentials, to another host.
+	up := &upstreams{status: map[string]int{}}
+	bad := catalog.HealthTarget{Name: "x", HealthPath: "@127.0.0.1:18090/latest/meta-data/iam", Threshold: 3, Instances: []string{"http://a:1", "http://b:1/base/"}}
+	p, _ := newPoller(&memStates{}, up, bad)
+	p.checkAll(context.Background(), []catalog.HealthTarget{bad})
+	for _, c := range up.calls {
+		if u, err := url.Parse(c); err != nil || (u.Host != "a:1" && u.Host != "b:1") || u.User != nil {
+			t.Errorf("health check went to %q", c)
+		}
+	}
+	if len(up.calls) != 2 {
+		t.Errorf("calls = %v", up.calls)
+	}
 }
 
 func TestCA_15_1_ChecksRunInParallelWith5sTimeout(t *testing.T) {
