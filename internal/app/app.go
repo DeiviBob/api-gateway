@@ -130,10 +130,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o options) (e
 	defer propagate(bg, pool, tables, log)()
 	snapshot := &health.Snapshot{}
 	defer watchHealth(bg, pool, health.NewStore(rdb), snapshot, log)()
-	tracing, stopTracing, err := obs.NewTracing(ctx, cfg.OTLPEndpoint, cfg.TraceSampleRatio)
-	if err != nil {
-		return err
-	}
+	tracing, stopTracing := obs.NewTracing(cfg.OTLPEndpoint, cfg.TraceSampleRatio)
 	defer func() { // flush the last spans; a collector that is down must not hold the exit
 		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), traceFlushTimeout)
 		defer cancel()

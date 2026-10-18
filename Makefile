@@ -22,11 +22,14 @@ e2e:
 
 # Builds the image and fails if it weighs 20 MB or more (RNF-05), lacks the
 # CA certificates, runs as root or ships a binary that cannot start (CA-33.1).
-# Size is the uncompressed `docker save` tar, so it does not depend on the
-# daemon's image store (.Size is compressed under containerd, not under overlay2). pipefail makes a failing `docker save` fail the build.
+# Size is the uncompressed file system (`docker export` of a container), so it does
+# not depend on the daemon's image store: under containerd `docker save` exports
+# compressed layers. pipefail makes a failing export fail the build.
 build:
 	docker build -t $(IMAGE) .
-	@size=$$(docker save $(IMAGE) | wc -c | tr -d ' '); \
+	@cid=$$(docker create $(IMAGE)); \
+	size=$$(docker export $$cid | wc -c | tr -d ' '); \
+	docker rm $$cid > /dev/null; \
 	echo "image $(IMAGE): $$size bytes (limit $(MAX_IMAGE_BYTES))"; \
 	test $$size -lt $(MAX_IMAGE_BYTES) || { echo "image too large"; exit 1; }
 	@user=$$(docker image inspect -f '{{.Config.User}}' $(IMAGE)); \

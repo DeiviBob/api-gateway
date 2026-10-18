@@ -54,10 +54,7 @@ func withTraceparent(tp string) func(*http.Request) {
 }
 
 func TestCA_31_1_NoEndpointNoTraces(t *testing.T) {
-	tp, _, err := obs.NewTracing(context.Background(), "", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tp, _ := obs.NewTracing("", 1)
 	url, got := traceUpstream(t, 200)
 	h, logs := newHandlerOpts(t, Options{Tracing: tp}, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})
 	do(h, "GET", "/x")

@@ -2,11 +2,9 @@ package obs
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -29,17 +27,13 @@ func Sampler(ratio float64) sdktrace.Sampler {
 // NewTracing exports spans over OTLP/HTTP to endpoint (OTEL_EXPORTER_OTLP_ENDPOINT, a base URL to which
 // the traces path is added, as the variable means in OpenTelemetry). An empty endpoint means no traces at
 // all: a no-op provider that neither records nor exports (CA-31.1). shutdown flushes what is pending.
-func NewTracing(ctx context.Context, endpoint string, ratio float64) (tp trace.TracerProvider, shutdown func(context.Context) error, err error) {
+func NewTracing(endpoint string, ratio float64) (tp trace.TracerProvider, shutdown func(context.Context) error) {
 	if endpoint == "" {
-		return noop.NewTracerProvider(), func(context.Context) error { return nil }, nil
+		return noop.NewTracerProvider(), func(context.Context) error { return nil }
 	}
-	// New does not connect; spans are sent in batches in the background.
-	exp, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(strings.TrimSuffix(endpoint, "/")+"/v1/traces"))
-	if err != nil {
-		return nil, nil, fmt.Errorf("obs: otlp exporter: %w", err)
-	}
-	sdk := NewTracerProvider(ratio, sdktrace.WithBatcher(exp))
-	return sdk, sdk.Shutdown, nil
+	// Nothing connects here; spans are sent in batches in the background.
+	sdk := NewTracerProvider(ratio, sdktrace.WithBatcher(newOTLPExporter(strings.TrimSuffix(endpoint, "/")+"/v1/traces")))
+	return sdk, sdk.Shutdown
 }
 
 // NewTracerProvider is the SDK provider with the gateway's sampler; tests pass an in-memory processor.
