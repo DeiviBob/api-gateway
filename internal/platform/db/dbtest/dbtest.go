@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/deivi/api-gateway/internal/platform/db"
 )
@@ -21,7 +20,6 @@ func Start(t *testing.T) *pgxpool.Pool {
 	ctx := context.Background()
 	c, err := tcpostgres.Run(ctx, "postgres:18",
 		tcpostgres.BasicWaitStrategies(),
-		testcontainers.WithWaitStrategy(wait.ForListeningPort("5432/tcp")),
 	)
 	testcontainers.CleanupContainer(t, c)
 	if err != nil {

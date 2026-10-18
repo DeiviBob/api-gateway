@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 54 / 101 tareas (T y B)
+**Progreso:** 55 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -689,6 +689,7 @@ Bugs `B-xx` registrados por `/arreglar`.
 - [x] **B-20** — Un re-`register` sin `public_prefix` conservaba el prefijo guardado (CA-16.5) pero descubría las rutas sin él: quedaba una ruta `/` que atrapaba el tráfico sin ruta, o 409 si había otros servicios · causa: `Register` pasaba a `discover` solo el prefijo del body, antes de la transacción, sin mirar el guardado (H-01 de la décima verificación) · arreglo: `discover` devuelve los paths del spec y `insertDiscovered` les aplica (`withPrefix`) el `public_prefix` efectivo que devuelve el upsert, dentro de la misma transacción · test: `internal/catalog/register_integration_test.go` (`TestCA_16_5_ReRegisterWithoutPrefixDiscoversUnderStoredPrefix`)
 
 - [x] **B-21** — Una query en `upstream_url` (p. ej. `?api_key=`) llegaba a `services`, `routes`, `audit_log.after` y al `GET /gateway/routes` del token readonly, contra RNF-07 · causa: `RegisterInput.validate` rechazaba userinfo pero no query ni fragmento (H-12 de la undécima verificación, Alto); las rutas no aceptan `upstream_url` propio (lo copian del servicio), así que no hay otro punto de entrada · arreglo: `validate` también rechaza `upstream_url` con `?` o `#` (incluidos vacíos, que `url.Parse` descarta) → 400 `invalid upstream_url`; lo opaco ya se rechazaba por `Host` vacío · test: `internal/catalog/register_test.go` (`TestCA_16_4_InvalidFields`: `?api_key=x`, `?`, `#f`, `#`, `http:opaque`) y `internal/catalog/register_integration_test.go` (`TestRNF_07_UpstreamQueryChangesNothing`: sin fila en `services` ni `audit_log`)
+- [x] **B-22** — Tests de integración que a veces se conectaban a Postgres mientras arrancaba (`57P03 the database system is starting up`, `TestCA_26_3_ConfigStateHasSingleRow` en el CI del PR #1) · causa: `testcontainers.WithWaitStrategy(wait.ForListeningPort(…))` **reemplaza** la espera de `tcpostgres.BasicWaitStrategies()` (log "ready to accept connections" ×2, porque la imagen se reinicia tras el init), así que solo se esperaba el puerto, que Docker publica antes de que Postgres termine de arrancar · arreglo: se quita esa línea en `dbtest.Start` y en `startPostgres`; `BasicWaitStrategies` ya espera el log y después el puerto · test: la suite de integración completa con `-count=1`
 
 ## Fase 8 · Refinamiento
 Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan en la matriz de `docs/05-verificacion.md`.
