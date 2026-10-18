@@ -1,12 +1,14 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/deivi/api-gateway/internal/admin"
 	"github.com/deivi/api-gateway/internal/apikeys"
+	"github.com/deivi/api-gateway/internal/audit"
 	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/config"
@@ -39,17 +42,30 @@ const (
 	dbStartTimeout = 10 * time.Second
 	// reloadTimeout bounds a reload triggered by a notice.
 	reloadTimeout = 5 * time.Second
-	// readHeaderTimeout keeps slow clients from holding connections; the full set of server timeouts is T-47.
-	readHeaderTimeout = 10 * time.Second
+	// traceFlushTimeout bounds sending the pending spans on exit.
+	traceFlushTimeout = 5 * time.Second
 )
 
 // Run starts the gateway in the D-16 order — admin server → database → migrations → Redis → route table →
 // public server — and blocks until ctx ends (nil) or a step or a server fails (error).
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
-	return run(ctx, cfg, log, fmt.Sprintf(":%d", config.AdminPort))
+	return run(ctx, cfg, log, options{adminAddr: fmt.Sprintf(":%d", config.AdminPort)})
 }
 
-func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr string) error {
+// options are what tests change: where admin listens, and a shorter grace (S-01).
+type options struct {
+	adminAddr string
+	grace     time.Duration // 0 = config.ShutdownGrace
+}
+
+func run(ctx context.Context, cfg config.Config, log *slog.Logger, o options) (err error) {
+	adminAddr, grace := o.adminAddr, cmp.Or(o.grace, config.ShutdownGrace)
+	// Registered first, so it runs after every other deferred close; a failure is logged by the caller.
+	defer func() {
+		if err == nil {
+			log.Info("gateway stopped")
+		}
+	}()
 	// pgxpool connects lazily, so the admin server can hold the pool before the database answers;
 	// nothing uses it until the table loads (/readyz and the API answer 503 before that).
 	pool, err := pgxpool.New(ctx, cfg.PostgresDSN)
@@ -69,21 +85,24 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 
 	registry := catalog.NewRegistry(pool, cfg.MaxBodyBytes)
 	errc := make(chan error, 2)
-	adminSrv, err := serve(ctx, adminAddr, admin.NewHandler(admin.Deps{
+	var draining atomic.Bool
+	adminSrv, err := serve(ctx, adminAddr, adminServer(admin.NewHandler(admin.Deps{
 		Tokens:       admin.Tokens{Admin: cfg.AdminToken, Readonly: cfg.AdminReadonlyToken, Register: cfg.RegisterToken},
 		Registry:     registry,
 		APIKeys:      keys,
 		Tables:       tables,
 		DB:           pool,
 		Metrics:      metrics.Handler(),
+		Audit:        audit.NewStore(pool),
+		ShuttingDown: &draining,
 		MaxBodyBytes: cfg.MaxBodyBytes,
 		Log:          log,
-	}), errc)
+	})), errc)
 	if err != nil {
 		return err
 	}
-	// shortcut: servers close abruptly on exit; the graceful shutdown of RN-19 is T-47.
-	defer func() { _ = adminSrv.Close() }()
+	// The deferred steps run in reverse: public drain → health and table followers → poller → traces → admin → pools (RN-19).
+	defer shutdownAdmin(ctx, adminSrv)
 
 	pingCtx, cancel := context.WithTimeout(ctx, dbStartTimeout)
 	defer cancel()
@@ -94,7 +113,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 		return fmt.Errorf("%w: %w", errMigrations, err)
 	}
 	// Redis is optional at start: without it the gateway runs degraded and reconnects (CA-26.2, S-08).
-	bg, stopBG := context.WithCancel(ctx)
+	// The background loops outlive the signal: each stops in its deferred step, after the public drain (RN-19).
+	bg, stopBG := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopBG()
 	if !redisx.Connect(ctx, rdb, log) {
 		go redisx.Reconnect(bg, rdb, log)
@@ -107,9 +127,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 		return fmt.Errorf("%w: %w", errTable, err)
 	}
 	// From here the table follows the writes of every instance (CA-25.4, CA-25.5), and the balancing the poller's verdicts.
-	defer propagate(ctx, pool, tables, log)()
+	defer propagate(bg, pool, tables, log)()
 	snapshot := &health.Snapshot{}
-	defer watchHealth(ctx, pool, health.NewStore(rdb), snapshot, log)()
+	defer watchHealth(bg, pool, health.NewStore(rdb), snapshot, log)()
+	tracing, stopTracing := obs.NewTracing(cfg.OTLPEndpoint, cfg.TraceSampleRatio)
+	defer func() { // flush the last spans; a collector that is down must not hold the exit
+		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), traceFlushTimeout)
+		defer cancel()
+		if err := stopTracing(flushCtx); err != nil {
+			log.Warn("traces not flushed", "error", err)
+		}
+	}()
 
 	pipeline := gateway.Options{
 		TrustedProxies: cfg.TrustedProxies, CORSOrigins: cfg.CORSOrigins, CORSAllowHeaders: cfg.CORSAllowHeaders, MaxBodyBytes: cfg.MaxBodyBytes,
@@ -120,17 +148,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 		Breakers:        resilience.NewBreakers(time.Now),
 		Health:          snapshot,
 		Hijacked:        gateway.NewHijacked(),
+		Tracing:         tracing,
 	}
 	metrics.Watch(gateway.Sources(tables, pipeline))
-	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, pipeline, log), errc)
+	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), publicServer(gateway.NewHandler(tables, pipeline, log)), errc)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = publicSrv.Close(); pipeline.Hijacked.CloseAll() }() // Close leaves hijacked connections open
+	defer drain(ctx, publicSrv, pipeline.Hijacked, &draining, grace, log)
 	log.Info("gateway started", "port", cfg.Port, "admin_addr", adminAddr, "config_version", tables.Current().Version)
 
 	select {
-	case <-ctx.Done():
+	case <-ctx.Done(): // SIGTERM or SIGINT (cmd/gateway)
 		return nil
 	case err := <-errc:
 		return err
@@ -176,12 +205,13 @@ func authProviders(cfg config.Config, keys auth.KeyLookup, log *slog.Logger) *au
 }
 
 // serve listens on addr right away, so a busy port fails the start, and reports a later failure on errc.
-func serve(ctx context.Context, addr string, h http.Handler, errc chan<- error) (*http.Server, error) {
+// srv.Addr is set to the address it listens on.
+func serve(ctx context.Context, addr string, srv *http.Server, errc chan<- error) (*http.Server, error) {
 	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("listen %s: %w", addr, err)
 	}
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: readHeaderTimeout}
+	srv.Addr = ln.Addr().String()
 	go func() {
 		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 			errc <- fmt.Errorf("serve %s: %w", addr, err)

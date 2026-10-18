@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -551,8 +552,73 @@ func TestCA_17_9_RegisterLogsSkippedOperationsAsWarn(t *testing.T) {
 		t.Fatalf("%d %q", w.Code, w.Body.String())
 	}
 	var line struct{ Level, Msg, Service string }
-	if err := json.Unmarshal(logs.Bytes(), &line); err != nil || line.Level != "WARN" || line.Service != "echo" ||
+	first, _, _ := bytes.Cut(logs.Bytes(), []byte("\n")) // the "admin write" line of CA-28.6 follows
+	if err := json.Unmarshal(first, &line); err != nil || line.Level != "WARN" || line.Service != "echo" ||
 		line.Msg != "register: operation GET /a clashes with manual route GET /a; not created" {
 		t.Errorf("log = %s, %v", logs.String(), err)
+	}
+}
+
+// CA-28.6: each accepted write logs one INFO line with its action, target and actor; a rejected one, a WARN.
+func TestCA_28_6_AdminWritesAreLogged(t *testing.T) {
+	var logs bytes.Buffer
+	h := NewHandler(Deps{
+		Tokens: allTokens, Registry: &fakeRegistry{res: catalog.RegisterResult{Routes: 1}}, Tables: &fakeTables{cur: routing.NewTable(1, nil)},
+		DB: fakeDB{}, MaxBodyBytes: 1 << 10, Log: slog.New(slog.NewJSONHandler(&logs, nil)),
+	})
+	id := "0b9a4c2e-5f0e-4b8e-9c1d-2a3b4c5d6e7f"
+	cases := []struct {
+		method, path, auth, body, want string
+	}{
+		{
+			"POST", "/gateway/register", "Bearer " + registerTok, validBody,
+			`"level":"INFO","msg":"admin write","action":"service.register","target":"echo","actor":"register","status":201`,
+		},
+		{
+			"POST", "/gateway/routes", "Bearer " + adminTok, `{"service_name":"echo","path_pattern":"/e"}`,
+			`"msg":"admin write","action":"route.create","target":"r1","actor":"admin"`,
+		},
+		{
+			"PATCH", "/gateway/routes/" + id + "/weight", "Bearer " + adminTok, `{"weight":5}`,
+			`"msg":"admin write","action":"route.update_weight","target":"` + id + `","actor":"admin"`,
+		},
+		{
+			"PATCH", "/gateway/routes/" + id + "/rate-limit", "Bearer " + adminTok, `{"rate_limit_rpm":5}`,
+			`"action":"route.update_rate_limit","target":"` + id + `"`,
+		},
+		{
+			"PUT", "/gateway/routes/" + id + "/upstreams", "Bearer " + adminTok, `{"upstream_urls":["http://a:1"]}`,
+			`"action":"route.replace_upstreams","target":"` + id + `"`,
+		},
+		{"DELETE", "/gateway/services/echo", "Bearer " + adminTok, "", `"action":"service.delete","target":"echo"`},
+		{"POST", "/gateway/services/echo/deactivate", "Bearer " + adminTok, "", `"action":"service.deactivate","target":"echo"`},
+		{
+			"PATCH", "/gateway/routes/" + id + "/weight", "Bearer " + readonlyTok, `{"weight":5}`,
+			`"level":"WARN","msg":"admin write rejected","action":"route.update_weight","target":"` + id + `","actor":"readonly","status":403`,
+		},
+	}
+	for _, c := range cases {
+		logs.Reset()
+		r := httptest.NewRequestWithContext(context.Background(), c.method, c.path, strings.NewReader(c.body))
+		r.Header.Set("Authorization", c.auth)
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		if !strings.Contains(logs.String(), c.want) || strings.Count(logs.String(), "admin write") != 1 {
+			t.Errorf("%s %s: log %s\nwant %s", c.method, c.path, logs.String(), c.want)
+		}
+	}
+}
+
+func TestCA_32_3_ReadyzDuringShutdown(t *testing.T) {
+	var down atomic.Bool
+	h := NewHandler(Deps{Tokens: allTokens, Registry: &fakeRegistry{}, Tables: &fakeTables{cur: routing.NewTable(1, nil)}, DB: fakeDB{}, ShuttingDown: &down})
+	if w := call(h, "GET", "/readyz", "", ""); w.Code != 200 {
+		t.Fatalf("before: %d", w.Code)
+	}
+	down.Store(true)
+	if w := call(h, "GET", "/readyz", "", ""); w.Code != 503 || w.Body.String() != "shutting down\n" {
+		t.Errorf("during shutdown: %d %q", w.Code, w.Body.String())
+	}
+	if w := call(h, "GET", "/healthz", "", ""); w.Code != 200 {
+		t.Errorf("healthz during shutdown: %d", w.Code)
 	}
 }

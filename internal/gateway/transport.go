@@ -14,6 +14,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/deivi/api-gateway/internal/obs"
 	"github.com/deivi/api-gateway/internal/resilience"
 	"github.com/deivi/api-gateway/internal/routing"
@@ -219,11 +223,20 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 	if err != nil { // validated at register; this is a safety net
 		return nil, fmt.Errorf("upstream %q: %w", inst, err)
 	}
-	ctx, cancel := context.WithCancel(req.Context())
+	stateOf(req.Context()).upstream = inst
+	// One span per attempt, up to the response headers; the upstream continues it (CA-31.3, CA-31.4).
+	spanCtx, span := startSpan(req.Context(), "upstream", trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("gateway.instance", inst)))
+	ctx, cancel := context.WithCancel(spanCtx)
 	timer := time.AfterFunc(attemptTimeout(r), cancel)
 	out := req.Clone(ctx)
 	(&httputil.ProxyRequest{Out: out}).SetURL(target)
+	obs.Propagator.Inject(ctx, propagation.HeaderCarrier(out.Header))
 	resp, err := t.inner.RoundTrip(out)
+	if err == nil {
+		span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
+	}
+	endSpan(span, err)
 	t.report(req, inst, resp, err)
 	if err != nil {
 		cancel()

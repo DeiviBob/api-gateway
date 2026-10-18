@@ -32,6 +32,7 @@ func (s *server) createAPIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	created, err := s.APIKeys.Create(r.Context(), in, string(roleFrom(r)), httpx.RequestID(r.Context()))
 	if s.keyResult(w, r, "create api key", err) {
+		setTarget(r, created.ID)
 		httpx.WriteJSON(w, http.StatusCreated, created)
 	}
 }

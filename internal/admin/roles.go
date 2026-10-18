@@ -42,6 +42,22 @@ func (t Tokens) roleOf(token string) (role, bool) {
 	return found, found != ""
 }
 
+// authenticate resolves the Authorization header to a role, or returns why it cannot (CA-24.1).
+func (t Tokens) authenticate(header string) (role, string) {
+	if header == "" {
+		return "", "missing Authorization header"
+	}
+	scheme, token, ok := strings.Cut(header, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
+		return "", "expected 'Bearer <token>'"
+	}
+	ro, ok := t.roleOf(token)
+	if !ok {
+		return "", "invalid token"
+	}
+	return ro, ""
+}
+
 type roleKey struct{}
 
 // roleFrom returns the role authenticated by requireRole.
@@ -56,19 +72,9 @@ const registerPath = "/gateway/register"
 // readonly only GET, register only POST /gateway/register.
 func requireRole(tokens Tokens, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		header := r.Header.Get("Authorization")
-		if header == "" {
-			httpx.Error(w, r, http.StatusUnauthorized, "unauthorized: missing Authorization header")
-			return
-		}
-		scheme, token, ok := strings.Cut(header, " ")
-		if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
-			httpx.Error(w, r, http.StatusUnauthorized, "unauthorized: expected 'Bearer <token>'")
-			return
-		}
-		ro, ok := tokens.roleOf(token)
-		if !ok {
-			httpx.Error(w, r, http.StatusUnauthorized, "unauthorized: invalid token")
+		ro, reason := tokens.authenticate(r.Header.Get("Authorization"))
+		if reason != "" {
+			httpx.Error(w, r, http.StatusUnauthorized, "unauthorized: "+reason)
 			return
 		}
 		switch {

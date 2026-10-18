@@ -31,6 +31,10 @@ const (
 	RateLimitWindow             = 60 * time.Second
 	CORSMaxAge                  = 3600 * time.Second
 	ShutdownGrace               = 15 * time.Second
+	PublicReadTimeout           = 10 * time.Second // CA-26.7
+	PublicWriteTimeout          = 60 * time.Second
+	PublicIdleTimeout           = 120 * time.Second
+	AdminReadTimeout            = 5 * time.Second
 	UpstreamMaxIdleConns        = 200
 	UpstreamMaxIdleConnsPerHost = 20
 	UpstreamIdleConnTimeout     = 90 * time.Second

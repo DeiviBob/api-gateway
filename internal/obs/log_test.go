@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestNewLogger_JSONAtInfo(t *testing.T) {
+func TestCA_28_3_LoggerIsJSONAtInfoWithoutDebug(t *testing.T) {
 	var buf bytes.Buffer
 	l := NewLogger(&buf)
 	l.Debug("hidden")

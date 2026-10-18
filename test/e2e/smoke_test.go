@@ -23,8 +23,9 @@ const (
 	public   = "http://localhost:8080"
 	adminAPI = "http://localhost:9090"
 	// The second instance of the multi profile (CA-33.4).
-	public2   = "http://localhost:8081"
-	adminAPI2 = "http://localhost:9092"
+	public2    = "http://localhost:8081"
+	adminAPI2  = "http://localhost:9092"
+	prometheus = "http://localhost:9091"
 )
 
 var adminToken = secret()
@@ -33,6 +34,7 @@ var adminToken = secret()
 var env = []string{
 	"POSTGRES_PASSWORD=" + secret()[:32],
 	"ADMIN_TOKEN=" + adminToken,
+	"ADMIN_READONLY_TOKEN=" + secret(),
 	"REGISTER_TOKEN=" + secret(),
 	"JWT_SECRET=" + secret(),
 }

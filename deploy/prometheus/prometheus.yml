@@ -1,0 +1,16 @@
+# Local Prometheus of the compose (HU-30): scrapes the gateway's /metrics with the read-only
+# admin token every 15 s and evaluates the alert rules every 15 s (CA-30.4).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: gateway
+    authorization:
+      # Compose secret filled from ADMIN_READONLY_TOKEN; the token never lands in this file.
+      credentials_file: /run/secrets/prometheus_token
+    static_configs:
+      - targets: ["gateway:9090"]

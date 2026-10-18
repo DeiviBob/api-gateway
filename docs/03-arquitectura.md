@@ -22,7 +22,7 @@ Versiones confirmadas el 2026-10-17; se fijan con exactitud en `go.mod` en la Fa
 | JWT | `golang-jwt/jwt/v5` + caché JWKS propia | Fija el algoritmo, tolerancia, `exp` obligatorio y reloj inyectable (D-13). |
 | Logs | `log/slog` (JSON a stdout) | Stdlib. |
 | Métricas | `prometheus/client_golang` | Estándar de Prometheus; colectores del runtime y del proceso. |
-| Trazas | OpenTelemetry Go SDK + `otlptracehttp` | OTLP por HTTP, no gRPC, para no inflar la imagen (D-21). |
+| Trazas | OpenTelemetry Go SDK + exportador OTLP/HTTP propio (codificación JSON) | OTLP por HTTP; `otlptracehttp` arrastra gRPC y protobuf y deja la imagen en 29 MB (D-21). |
 | `.env` | `joho/godotenv` | `Load` no pisa las variables reales (CA-27.5). |
 | Deseables | `getkin/kin-openapi` (HU-40), `andybalholm/brotli` (HU-37) | Solo cuando se implemente cada deseable. |
 | Tests | `testing` + `testing/synctest`, `testcontainers-go`, `alicebob/miniredis/v2`, `google/go-cmp` | Ver §13 (D-14, D-18). |
@@ -407,7 +407,7 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | Punta a punta (`-tags e2e`) | Compose con 2 gateways + `echo`: registro, request 200, WebSocket, h2c/gRPC (deseable), propagación entre contenedores | `docker compose` + `go test` |
 | Benchmarks | RNF-01 (1 000 rutas, p99 < 1 ms), CA-25.3 (100 lectores + recarga cada 1 ms) | `testing.B` + test de p99 |
 | Alertas | Sintaxis y disparo de las 10 reglas | `promtool check rules` / `promtool test rules` (imagen de Prometheus) |
-| Imagen | Tamaño < 20 MB (sin comprimir: `docker save \| wc -c`, independiente del store de Docker) y llamada HTTPS a un upstream público | script de CI |
+| Imagen | Tamaño < 20 MB (sin comprimir: `docker export` de un contenedor \| `wc -c`, independiente del store de Docker) y llamada HTTPS a un upstream público | script de CI |
 
 - Cada CA del núcleo tiene al menos un test con su id en el nombre (`TestCA_12_3_…`) para trazar (RNF-11).
 - Para los tests de tiempo hay dos herramientas: `now` inyectable para la lógica que compara instantes y `synctest` para tickers y esperas. Ninguna mezcla `synctest` con sockets reales.
@@ -482,7 +482,7 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 - **D-18** — Tests de integración con testcontainers-go (elegido por el usuario), unitarios con miniredis y aserciones con stdlib + go-cmp.
 - **D-19** — golangci-lint v2 + gofumpt (elegido por el usuario).
 - **D-20** — Retención de logs 30 días y trazas 7 días (elegido por el usuario); la auditoría es permanente.
-- **D-21** — Observabilidad: `slog`, `client_golang`, OTel con exportador OTLP/HTTP (no gRPC) para cuidar el tamaño de la imagen.
+- **D-21** — Observabilidad: `slog`, `client_golang`, OTel con exportador OTLP/HTTP (no gRPC) para cuidar el tamaño de la imagen. Consecuencia (T-46): `otlptracehttp` importa igual gRPC y protobuf (+12 MB, imagen de 29 MB), así que el exportador es propio, con OTLP/HTTP en JSON (`obs/otlp.go`, sin reintentos ni gzip).
 - **D-23** — El body se guarda en memoria para reintentos solo si mide ≤ 1 MB (constante `retryBodyMaxBytes`).
   - Criterio: un tamaño conocido de `Content-Length` ≤ 1 MB, o una request sin body (`ContentLength == 0` / `http.NoBody`), se guarda y se puede reintentar.
   - Un body > 1 MB, o de tamaño desconocido (chunked, sin `Content-Length`), se reenvía en streaming sin guardarlo, y esa request tiene un solo intento.
@@ -555,3 +555,8 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.4 | 2026-10-18 | Detalle (Fase 3): `auth.Provider` devuelve `*auth.Error` con `Status` (401, o 403 para la clave de otro servicio, S-12) y cualquier otro error es 500; el refresco del JWKS usa un mutex en vez de `singleflight` (mismo efecto, sin dependencia); `last_used_at` se escribe por uso en segundo plano (timeout 2 s), no en lote; `auth` exporta los tipos `jwt`/`apikey`/`none` para que `gateway` no importe `catalog`. |
 | 1.4 | 2026-10-18 | Detalle (T-36): el `done` del breaker recibe `Outcome` (`Success`, `Failure`, `Abandoned`) en vez de `bool`, para que un cliente que corta no cuente como fallo ni como éxito. |
 | 1.4 | 2026-10-18 | Detalle (Fase 4): `gateway.Options` suma `Metrics`, `RateLimiter`, `Now`, `Upstream`, `Ejector`, `Budgets`, `Breakers`, `Health` (`HealthView`, lo cumple `health.Snapshot`), `RequestDeadline` y `Hijacked`; el `Rewrite` deja solo el path y el `transport` hace `SetURL` con la instancia de cada intento; `gateway.Sources` alimenta `obs.Metrics.Watch` con los gauges del breaker y de salud; `/metrics` vive en `admin/server.go` (sin `admin/metrics.go`); `catalog/health.go` (`HealthTargets`, `HealthDeactivate`/`HealthActivate`) y helper de tests `platform/redisx/redistest` (Redis 8 con testcontainers). |
+| 1.4 | 2026-10-18 | Detalle (T-44): `audit.Store` (`Write` de rechazos fuera de transacción, `Query`) y `audit.Write` acepta un `Querier` (tx o pool); `admin.Deps.Audit`; los rechazos 400/401/403 se auditan desde un envoltorio por patrón de escritura en `admin/audit.go`; `from`/`to` en RFC 3339 e inclusivos. |
+| 1.4 | 2026-10-18 | Detalle (T-45, T-46): `gateway.Options.Tracing`; `obs.NewTracing(ctx, endpoint, ratio)` exporta a `<endpoint>/v1/traces`; spans `auth`, `ratelimit` y `upstream` (por intento, hasta los headers) solo cuando la etapa trabaja; `admin` loguea cada escritura (`admin write` / `admin write rejected`). |
+| 1.4 | 2026-10-18 | Detalle (T-47): `admin.Deps.ShuttingDown`; constantes `PublicReadTimeout`/`PublicWriteTimeout`/`PublicIdleTimeout`/`AdminReadTimeout` en `config`; `gateway.Hijacked.Track` exportado; poller, listener y snapshot de salud usan un contexto que no cancela la señal, para detenerse después del drenaje (RN-19). |
+| 1.4 | 2026-10-18 | Detalle (T-48): Prometheus `v3.15.0` en el compose en `127.0.0.1:9091` (`ADMIN_READONLY_TOKEN` obligatorio en el compose); `make rules` corre `promtool check config` + `test rules` y CI suma el job `rules`; las alertas de p99 se expresan como "más del 1 % sobre el bucket `le`" porque `histogram_quantile` no supera el último bucket. |
+| 1.4 | 2026-10-18 | Detalle (T-46, CI del PR 4): exportador OTLP/HTTP JSON propio en vez de `otlptracehttp` (gRPC y protobuf llevaban la imagen a 29 MB); `obs.NewTracing(endpoint, ratio)` sin contexto ni error; RNF-05 se mide con `docker export` porque `docker save` exporta capas comprimidas con el store de containerd. |

@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 75 / 102 tareas (T y B)
+**Progreso:** 80 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -468,40 +468,48 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
 
 ## Fase 5 · Auditoría y operación
 
-- [ ] **T-44** — Auditoría: rechazos y consulta · M · [P]
+- [x] **T-44** — Auditoría: rechazos y consulta · M · [P]
   - Qué: auditar escrituras rechazadas (401 `anonymous`, 403 con rol, 400) desde el middleware; `GET /gateway/audit` con filtros, cursor `base64url(at:id)`, `limit` 100 / tope 1000; revisar que toda escritura audite sin secretos.
   - Cubre: HU-23 (CA-23.1 a CA-23.5)
   - Archivos: `internal/audit/{query.go,cursor.go}`, `internal/admin/{audit.go,roles.go}`, tests de integración
   - Hecho cuando: tests de integración de cada filtro, paginación hasta `next_cursor = null`, `limit` inválido, filas conservadas tras borrar un servicio y una prueba por cada acción de §7.3.
   - Depende de: Fase 4
+  - Nota: `admin/audit.go`: la tabla `writes` (patrón → acción de §7.3) registra los handlers de escritura y, en el mux de afuera, los envuelve con `auditRejected` antes del chequeo de roles, así un 401/403 sabe su acción y su `target` (`{id}` o `{name}`); si el handler respondió 400, 401 o 403 inserta una fila `denied` con el actor (`anonymous` sin token válido; si no, el rol, que se vuelve a resolver con `Tokens.authenticate`, extraído de `requireRole`) antes de devolver la respuesta. `audit.Store` (`Write` sin transacción, `Query`) y `audit.Write` acepta `Querier` (tx o pool). `GET /gateway/audit`: filtros armados con parámetros, orden `(at DESC, id DESC)`, cursor `base64url(at_unix_nanos:id)` con fila de comparación `(at, id) < (…)`, `limit + 1` para saber si hay página siguiente; `Deps.Audit` (nil = sin auditoría de rechazos ni endpoint). Supuestos: `from`/`to` en RFC 3339 (una fecha sola da 400) e inclusivos; `limit` ≤ 0 → 400 `invalid limit`; textos 400 `invalid from|to|limit|cursor`; 404, 409, 413 y 5xx sin commit no dejan fila (la tarea pide 401/403/400; el 500 `table rebuild failed` ya queda en `error`). Sin atajos `ponytail:`.
 
-- [ ] **T-45** — Logs completos · S · [P]
+- [x] **T-45** — Logs completos · S · [P]
   - Qué: una línea `request` con todos los campos de CA-28.1, path sin query, nivel por status, eventos de ciclo de vida, administración y poller.
   - Cubre: HU-28 (CA-28.1, CA-28.2, CA-28.3, CA-28.5 parte streaming, CA-28.6)
   - Archivos: `internal/gateway/logging.go`, `internal/obs/log.go`, tests
   - Hecho cuando: tests que capturan el JSON: una línea por request (RNF-12), sin `api_key`, niveles correctos y eventos presentes.
   - Depende de: Fase 4
+  - Nota: `gateway/logging.go`: `reqState` suma `upstream` (instancia del último intento, la pone `transport.attempt`) y `userID` (la etapa Auth); `stateOf(ctx)` evita chequeos en cada etapa. La línea `request` sale con `LogAttrs` al nivel de `levelOf(status)` (5xx ERROR, 4xx WARN, resto INFO) y solo agrega `service`, `upstream` y `user_id` si se conocen; `trace_id` llega con T-46. El streaming ya funcionaba (`statusWriter` con `Flush`/`Unwrap`): el test lo prueba con un 207 y un primer fragmento que llega antes del fin. Administración: el envoltorio por escritura de T-44 pasa a `trackWrite` y loguea INFO `admin write` (acción, `target`, actor, status) o WARN `admin write rejected` (400/401/403); `setTarget` da el nombre en `register` y el id en las altas. Ciclo de vida: `gateway started` (ya estaba), `gateway shutting down` y `gateway stopped`; el poller ya logueaba fallos y recuperaciones (T-41/T-42). `obs/log.go` no cambió (JSON a INFO, sin DEBUG). Ajuste de test: `TestCA_17_9` lee la primera línea del log, porque ahora la sigue la de `admin write`. Sin atajos `ponytail:`.
 
-- [ ] **T-46** — Trazas OpenTelemetry · M · [P]
+- [x] **T-46** — Trazas OpenTelemetry · M · [P]
   - Qué: `otlptracehttp` + `ParentBased(TraceIDRatioBased)`, propagador W3C, spans raíz/Auth/RateLimit/intento, `traceparent` al upstream, `trace_id` en el log; sin endpoint no hay trazas.
   - Cubre: HU-31 (CA-31.1 a CA-31.4)
   - Archivos: `internal/obs/trace.go`, `internal/gateway/*.go`, tests con exportador en memoria
   - Hecho cuando: tests de muestreo (1, 0, `traceparent` respetado), spans esperados y header propagado; `make build` sigue < 20 MB.
   - Depende de: Fase 4
+  - Nota: dependencias `go.opentelemetry.io/otel` (+ `sdk`, `trace`) v1.47.0, la última estable, revisadas en su código. `obs/trace.go`: `NewTracing(endpoint, ratio)`; vacío → proveedor no-op (no genera ni exporta, CA-31.1); si no, `obs/otlp.go`, exportador propio OTLP/HTTP con codificación JSON a `<endpoint>/v1/traces` en lotes (`otlptracehttp` arrastraba gRPC y protobuf: binario de 29 MB y CI en rojo; probado contra un `otel/opentelemetry-collector` real), `Sampler` = `ParentBased(TraceIDRatioBased)`, recurso `service.name=api-gateway`; `Propagator` W3C. `gateway`: `Options.Tracing`; `logging` extrae el `traceparent` y abre el span raíz (servidor, método, path, status, servicio; ERROR en 5xx); las etapas abren hijos con el proveedor del span del contexto (`startSpan`, sin pasar tracers): `auth` (si la ruta no es `none`), `ratelimit` (si se consulta Redis) y `upstream` por intento (cliente, `gateway.instance`, status; termina al recibir los headers) que se inyecta como `traceparent` al servicio. `trace_id` en el log solo si el span graba. `app` lo arma y hace `Shutdown` con 5 s al salir. Supuestos: los spans de Auth y RateLimit solo existen cuando la etapa trabaja; sin muestrear igual se manda `traceparent` (flag 00) para que el servicio pueda sumarse al mismo id. Imagen 18,4 MB sin comprimir (`make build` mide ahora con `docker export`: con el store de containerd `docker save` da las capas comprimidas, y así se había medido mal 10,1 MB). Atajo `ponytail:` en `obs/otlp.go`: sin reintentos ni gzip; un lote fallido se descarta y el SDK reporta el error.
 
-- [ ] **T-47** — Apagado ordenado y timeouts de servidor · M · [P]
+
+- [x] **T-47** — Apagado ordenado y timeouts de servidor · M · [P]
   - Qué: SIGTERM/SIGINT → `/readyz` 503 `shutting down`, `public.Shutdown` con 15 s, cierre de conexiones tomadas, luego poller, listener, admin y pools; timeouts 10/60/120 s y 5 s.
   - Cubre: HU-26 (CA-26.5, CA-26.6, CA-26.7), HU-32 (CA-32.3 `shutting down`)
   - Archivos: `internal/app/{app.go,shutdown.go}`, tests de integración
   - Hecho cuando: integración: request de 10 s termina bien, conexión nueva rechazada, admin responde durante el drenaje; a los 15 s se corta (RNF-06).
   - Depende de: Fase 4
+  - Nota: `app/shutdown.go`: `publicServer` (lectura 10 s, escritura 60 s, inactividad 120 s) y `adminServer` (lectura 5 s) con constantes nuevas en `config`; `drain` marca `admin.Deps.ShuttingDown` (`/readyz` → 503 `shutting down`), hace `Shutdown` del público con `config.ShutdownGrace` (cierra el listener: conexión nueva rechazada) y, si vence, `Close`; las conexiones tomadas (`Hijacked.Track`, ahora exportado) tienen lo que queda del plazo y después `CloseAll`. El resto sale por los `defer` en orden RN-19: seguidores de salud y tabla → poller → trazas → `admin.Shutdown` (5 s) → pools. Poller, listener y snapshot corren sobre un contexto propio (`WithoutCancel`), así no se cortan con la señal antes del drenaje. `run` recibe `options{adminAddr, grace}` (S-01). Integración con la app entera: request de 10 s que termina bien con admin respondiendo y el público rechazando, y corte a 1 s de plazo; unitarios de `drain` con hijack. Atajo `ponytail:` en `drain`: espera las conexiones tomadas mirando `Len` cada 50 ms en vez de un aviso de `Hijacked`.
 
-- [ ] **T-48** — Prometheus y reglas de alerta · M · [P]
+
+- [x] **T-48** — Prometheus y reglas de alerta · M · [P]
   - Qué: `deploy/prometheus/{prometheus.yml,alerts.yml,alerts_test.yml}` con las 10 alertas de fuente §11.3; Prometheus v3 en el compose (9091, token de lectura como secreto, 15 s); `make rules` y paso `promtool` en CI.
   - Cubre: HU-30 (CA-30.1 a CA-30.4), HU-33 (CA-33.2, parte de Prometheus)
   - Archivos: `deploy/prometheus/*`, `compose.yaml`, `Makefile`, `.github/workflows/ci.yml`
   - Hecho cuando: `make rules` pasa `check rules` y `test rules` (cada alerta dispara a su duración y no un intervalo antes); el target aparece `up` en la UI.
   - Depende de: Fase 4
+  - Nota: `deploy/prometheus/`: `prometheus.yml` (15 s de raspado y evaluación, job `gateway`, `credentials_file` = secreto de compose `prometheus_token` desde `ADMIN_READONLY_TOKEN`), `alerts.yml` (las 10 de fuente §11.3, grupo cada 15 s) y `alerts_test.yml` (16 casos: cada alerta dispara a su duración y no 15 s antes, más casos bajo el umbral). Compose: `prom/prometheus:v3.15.0` (la última v3) en `127.0.0.1:9091`, y `ADMIN_READONLY_TOKEN` pasa a ser obligatorio en el compose (y en `.env.example`/README). `make rules`: `promtool check config` (valida también las reglas) y `test rules` en la misma imagen; job `rules` en CI. e2e: Prometheus ve el target `up` y carga las 10 reglas cada 15 s. Supuestos: latencia p99 > X = más del 1 % de las requests sobre el bucket `le="X"` (exacto en los bordes; `histogram_quantile` nunca pasa de 5000, así que `CriticalLatencyP99` no dispararía), con `le=~"X(\\.0+)?"` porque Prometheus 3 guarda `le="1000.0"` (verificado en el compose); `CircuitBreakerOpenLong` con estado ≠ 0 (abierto o semiabierto, que alterna en una caída larga); errores de upstream = `gateway_upstream_errors_total` / `gateway_requests_total` por servicio; `CanaryHighErrorRate` = 5xx / requests por servicio con `max(gateway_circuit_breaker_state) == 0`; `HighRateLimitRejections` suma los 429 de todas las instancias; un solo target (`gateway`): el `gateway-2` del perfil `multi` no se raspa (si no, `GatewayDown` dispararía sin el perfil). En esta nube `TestCA_33_1` (HTTPS a example.com) falla porque los contenedores no tienen salida a internet; el resto del e2e pasa. Sin atajos `ponytail:`.
+
 
 ## Fase 6 · Deseables
 

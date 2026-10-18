@@ -118,7 +118,7 @@ func TestCA_25_1_PublicPortClosedUntilTableLoads(t *testing.T) {
 	cfg, public := testConfig(t, hangingDB(t))
 	admin := freeAddr(t)
 	done := make(chan error, 1)
-	go func() { done <- run(context.Background(), cfg, obs.NewLogger(io.Discard), admin) }()
+	go func() { done <- run(context.Background(), cfg, obs.NewLogger(io.Discard), options{adminAddr: admin}) }()
 
 	waitStatus(t, "http://"+admin+"/healthz", http.StatusOK)
 	if got, err := get(t, "http://"+admin+"/readyz"); err != nil || got != http.StatusServiceUnavailable {
@@ -138,7 +138,7 @@ func TestCA_25_1_PublicPortClosedUntilTableLoads(t *testing.T) {
 
 func TestCA_26_1_DatabaseDownEndsStart(t *testing.T) {
 	cfg, _ := testConfig(t, "postgres://u:p@"+freeAddr(t)+"/db?sslmode=disable&connect_timeout=2")
-	err := run(context.Background(), cfg, obs.NewLogger(io.Discard), freeAddr(t))
+	err := run(context.Background(), cfg, obs.NewLogger(io.Discard), options{adminAddr: freeAddr(t)})
 	if !errors.Is(err, errDatabase) {
 		t.Fatalf("run() = %v, want errDatabase", err)
 	}

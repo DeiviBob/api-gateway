@@ -21,9 +21,16 @@ type Entry struct {
 	Before, After                            json.RawMessage
 }
 
+// Querier is a pgx.Tx or a *pgxpool.Pool.
+type Querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 // Write inserts e inside the caller's transaction, so a change is never saved without its audit row (D-15).
 // It returns the row id, which MarkError needs if the table rebuild fails after the commit.
-func Write(ctx context.Context, tx pgx.Tx, e Entry) (string, error) {
+// A rejected write has nothing to be atomic with, so it goes straight to the pool (Store.Write).
+func Write(ctx context.Context, tx Querier, e Entry) (string, error) {
 	var id string
 	err := tx.QueryRow(ctx, `INSERT INTO audit_log (actor, action, target, before, after, result, request_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,

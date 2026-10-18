@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/obs"
 	"github.com/deivi/api-gateway/internal/platform/httpx"
@@ -44,7 +46,10 @@ func rateLimit(l RateLimiter, trusted []netip.Prefix, now func() time.Time, metr
 			next.ServeHTTP(w, r)
 			return
 		}
-		d, err := l.Allow(r.Context(), now(), httpx.RequestID(r.Context()), limits...)
+		ctx, span := startSpan(r.Context(), "ratelimit") // CA-31.3; only when the store is asked
+		d, err := l.Allow(ctx, now(), httpx.RequestID(r.Context()), limits...)
+		span.SetAttributes(attribute.Bool("gateway.ratelimit.allowed", err != nil || d.Allowed))
+		endSpan(span, err)
 		if err != nil {
 			metrics.RateLimitStoreError()
 			if !down.Swap(true) {

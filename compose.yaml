@@ -37,7 +37,7 @@ services:
       REDIS_ADDR: redis:6379
       PORT: "8080"
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
-      ADMIN_READONLY_TOKEN: ${ADMIN_READONLY_TOKEN:-}
+      ADMIN_READONLY_TOKEN: ${ADMIN_READONLY_TOKEN:?set ADMIN_READONLY_TOKEN in .env (Prometheus scrapes /metrics with it)}
       REGISTER_TOKEN: ${REGISTER_TOKEN:-}
       JWT_SECRET: ${JWT_SECRET:-}
       JWT_JWKS_URL: ${JWT_JWKS_URL:-}
@@ -83,6 +83,24 @@ services:
       REGISTER_TOKEN: ${REGISTER_TOKEN:?set REGISTER_TOKEN in .env (echo registers itself with it)}
       GATEWAY_ADMIN_URL: http://gateway:9090
       ECHO_URL: http://echo:8080
+
+  # Scrapes gateway:9090/metrics with the read-only token and evaluates the 10 alerts (HU-30).
+  # UI and alerts at http://localhost:9091.
+  prometheus:
+    image: prom/prometheus:v3.15.0 # same tag as PROMETHEUS_IMAGE in the Makefile
+    depends_on:
+      gateway: { condition: service_healthy }
+    volumes:
+      - ./deploy/prometheus:/etc/prometheus:ro
+    secrets:
+      - prometheus_token
+    ports:
+      - "127.0.0.1:9091:9090"
+
+secrets:
+  # The token reaches Prometheus as a file (credentials_file), never in its config.
+  prometheus_token:
+    environment: ADMIN_READONLY_TOKEN
 
 volumes:
   pgdata:

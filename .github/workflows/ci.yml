@@ -43,6 +43,15 @@ jobs:
       - run: go test -race -tags integration ./...
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
+  # promtool from the compose's Prometheus image: config, the 10 alert rules and their tests (CA-30.2, CA-30.3).
+  rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make rules
+
   image:
     runs-on: ubuntu-latest
     steps:

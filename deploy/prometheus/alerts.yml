@@ -1,0 +1,92 @@
+# The 10 alerts of fuente §11.3 (CA-30.1); `make rules` checks and tests them (CA-30.2, CA-30.3).
+# Ratios and rates use 5 min windows. The rule group runs every 15 s, like the scrape.
+groups:
+  - name: gateway
+    interval: 15s
+    rules:
+      - alert: GatewayNoActiveRoutes
+        expr: gateway_active_routes == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Gateway {{ $labels.instance }} has no active routes"
+
+      - alert: GatewayDown
+        expr: up{job="gateway"} == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "Metrics endpoint of {{ $labels.instance }} does not answer"
+
+      - alert: CircuitBreakerOpen
+        expr: gateway_circuit_breaker_state == 1
+        labels: { severity: warning }
+        annotations:
+          summary: "Circuit breaker of {{ $labels.service }} is open"
+
+      # Open or half-open: a breaker on a service that stays down goes open → half-open → open.
+      - alert: CircuitBreakerOpenLong
+        expr: gateway_circuit_breaker_state != 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Circuit breaker of {{ $labels.service }} has been open for 5 min"
+
+      - alert: HighUpstreamErrorRate
+        expr: |
+          sum by (service) (rate(gateway_upstream_errors_total[5m]))
+            / sum by (service) (rate(gateway_requests_total[5m])) > 0.05
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Upstream errors of {{ $labels.service }} above 5 %"
+
+      - alert: CriticalUpstreamErrorRate
+        expr: |
+          sum by (service) (rate(gateway_upstream_errors_total[5m]))
+            / sum by (service) (rate(gateway_requests_total[5m])) > 0.20
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Upstream errors of {{ $labels.service }} above 20 %"
+
+      # p99 > X means more than 1 % of the requests above the le="X" bucket. Exact for the bucket
+      # bounds, unlike histogram_quantile, which never returns more than the last bound (5000).
+      # Prometheus 3 may store le as "1000.0", hence the regex.
+      - alert: HighLatencyP99
+        expr: |
+          1 - sum by (service) (rate(gateway_request_duration_ms_bucket{le=~"1000(\\.0+)?"}[5m]))
+            / sum by (service) (rate(gateway_request_duration_ms_count[5m])) > 0.01
+        for: 3m
+        labels: { severity: warning }
+        annotations:
+          summary: "p99 latency of {{ $labels.service }} above 1000 ms"
+
+      - alert: CriticalLatencyP99
+        expr: |
+          1 - sum by (service) (rate(gateway_request_duration_ms_bucket{le=~"5000(\\.0+)?"}[5m]))
+            / sum by (service) (rate(gateway_request_duration_ms_count[5m])) > 0.01
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "p99 latency of {{ $labels.service }} above 5000 ms"
+
+      - alert: HighRateLimitRejections
+        expr: sum(rate(gateway_requests_total{status="429"}[5m])) > 10
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 10 rate-limited (429) responses per second"
+
+      # A canary that answers errors while its breaker stays closed (5xx share per service).
+      - alert: CanaryHighErrorRate
+        expr: |
+          (
+            sum by (service) (rate(gateway_requests_total{status=~"5.."}[5m]))
+              / sum by (service) (rate(gateway_requests_total[5m])) > 0.10
+          )
+          and on (service) (max by (service) (gateway_circuit_breaker_state) == 0)
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Errors of {{ $labels.service }} above 10 % with the breaker closed"

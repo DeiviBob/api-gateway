@@ -8,18 +8,19 @@ Requisitos: Docker con Compose v2.
 
 ```sh
 cp .env.example .env
-# Completá en .env: POSTGRES_PASSWORD, ADMIN_TOKEN, REGISTER_TOKEN y JWT_SECRET
+# Completá en .env: POSTGRES_PASSWORD, ADMIN_TOKEN, ADMIN_READONLY_TOKEN, REGISTER_TOKEN y JWT_SECRET
 #   openssl rand -hex 16   # POSTGRES_PASSWORD
 #   openssl rand -hex 32   # cada token y el secreto (tienen que ser distintos)
 docker compose up --build
 ```
 
-Levanta PostgreSQL, Redis, el gateway y `echo`, un servicio de ejemplo que se registra solo con `REGISTER_TOKEN`:
+Levanta PostgreSQL, Redis, el gateway, Prometheus y `echo`, un servicio de ejemplo que se registra solo con `REGISTER_TOKEN`:
 
 | Puerto | Qué |
 |---|---|
 | `8080` | Tráfico público |
 | `127.0.0.1:9090` | Administración (solo desde esta máquina) |
+| `127.0.0.1:9091` | Prometheus: raspa `/metrics` con `ADMIN_READONLY_TOKEN` cada 15 s y muestra las alertas |
 
 ```sh
 curl localhost:8080/echo/hello                 # responde echo
@@ -75,7 +76,20 @@ curl -X DELETE localhost:9090/gateway/apikeys/<id> -H "Authorization: Bearer $AD
 | Balanceo y salud | `upstream_urls` de la ruta; `health_path`, `health_fail_threshold` del servicio | Round-robin entre instancias sanas; el poller chequea cada 30 s, saca instancias y desactiva (y reactiva) servicios caídos |
 | WebSocket | — | `Upgrade: websocket` pasa por todo el pipeline; `curl` no lo habla, probalo con `websocat ws://localhost:8080/echo/ws` |
 
-Las métricas están en `GET localhost:9090/metrics` con el token de admin o de lectura.
+Las métricas están en `GET localhost:9090/metrics` con el token de admin o de lectura. Las 10 alertas (`deploy/prometheus/alerts.yml`) se ven en `localhost:9091/alerts`; `make rules` las valida y las prueba con `promtool`.
+
+Trazas: con `OTEL_EXPORTER_OTLP_ENDPOINT` (por ejemplo `http://otel-collector:4318`) el gateway manda spans por OTLP/HTTP a `<endpoint>/v1/traces`, con la tasa de `OTEL_TRACES_SAMPLER_ARG`; si la request trae `traceparent`, se respeta su decisión. Vacío = sin trazas. El `trace_id` aparece en la línea `request` del log y el servicio recibe `traceparent`.
+
+## Auditoría
+
+Toda escritura de administración queda en `audit_log`, también las rechazadas (401 como `anonymous`, 403 y 400 con el rol del token). Se consulta con el token de admin o de lectura, de la más reciente a la más vieja:
+
+```sh
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  'localhost:9090/gateway/audit?target=orders&from=2026-10-18T00:00:00Z&limit=50'   # {items, next_cursor}
+```
+
+Filtros: `actor`, `action`, `target`, `from` y `to` (RFC 3339, inclusivos). `limit` vale 100 por defecto y como máximo 1000; para la página siguiente se pasa `cursor=<next_cursor>` hasta que llegue `null`.
 
 ## Desarrollo
 
@@ -86,3 +100,4 @@ Las métricas están en `GET localhost:9090/metrics` con el token de admin o de 
 | Punta a punta (levanta el compose con las dos instancias; usa los puertos 8080, 8081, 9090 y 9092) | `go test -tags e2e ./test/e2e/...` |
 | Lint y formato | `golangci-lint run ./...` |
 | Imagen (< 20 MB) | `make build` |
+| Reglas de alerta (`promtool` en Docker) | `make rules` |
