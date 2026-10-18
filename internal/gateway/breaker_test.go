@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -155,5 +157,57 @@ func TestCA_29_5_BreakerGauge(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %s in\n%s", want, grep(out, "gateway_"))
 		}
+	}
+}
+
+// cutReader sends n bytes and then fails like a client connection that drops.
+type cutReader struct{ n int }
+
+func (c *cutReader) Read(p []byte) (int, error) {
+	if c.n <= 0 {
+		return 0, io.ErrUnexpectedEOF
+	}
+	k := min(len(p), c.n)
+	c.n -= k
+	return k, nil
+}
+
+func TestCA_14_5_ClientBodyErrorIsNotAFailure(t *testing.T) {
+	// B-23: a body over MAX_BODY_BYTES or cut by the client says nothing about the upstream.
+	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }))
+	t.Cleanup(up.Close)
+	cases := []struct {
+		name          string
+		body          func() io.Reader
+		contentLength int64
+		retries       int
+		code          int
+	}{
+		{"over the limit", func() io.Reader { return strings.NewReader(strings.Repeat("x", 4096)) }, -1, 0, http.StatusRequestEntityTooLarge},
+		{"cut", func() io.Reader { return &cutReader{n: 5} }, -1, 0, 0},
+		{"cut while buffering for a retry", func() io.Reader { return &cutReader{n: 5} }, 8, 1, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			route := cbRoute("a", c.retries)
+			route.UpstreamURL = up.URL
+			opts := Options{MaxBodyBytes: 10, Metrics: obs.NewMetrics(nil), Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now)}
+			h, _ := newHandlerOpts(t, opts, route)
+			for range 5 {
+				w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(c.body()), c.contentLength })
+				if c.code != 0 && w.Code != c.code {
+					t.Fatalf("status %d, want %d", w.Code, c.code)
+				}
+			}
+			if s := opts.Breakers.State("s1"); s != resilience.Closed {
+				t.Errorf("breaker %v after 5 client body errors", s)
+			}
+			if opts.Ejector.Ejected(up.URL) {
+				t.Error("instance ejected")
+			}
+			if out := scrape(t, opts.Metrics); strings.Contains(out, "gateway_upstream_errors_total{") {
+				t.Errorf("counted as upstream error:\n%s", grep(out, "gateway_upstream_errors_total{"))
+			}
+		})
 	}
 }
