@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 52 / 101 tareas (T y B)
+**Progreso:** 53 / 101 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -278,12 +278,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-17, T-20
   - Nota: `catalog.syncDiscovered` reemplaza a `insertDiscovered` (se va el atajo de T-10) y corre en la transacción de `Register` solo si hubo descubrimiento. Identidad = métodos + `path_pattern` con el prefijo efectivo: existente → `UPDATE` de los campos del spec (`strip_prefix`, `auth_*`, `rate_limit_rpm`, `timeout_ms`, `retry_count`, `filters` y `upstream_url(s)` = el del servicio) salvo los de `pinned_fields`, peso intacto; nueva → `INSERT … ON CONFLICT DO NOTHING RETURNING id` con `initial_weight`, y sin fila es que una manual tiene ese path y métodos (no se crea, `RegisterResult.Warnings`, que admin loguea en WARN); las que sobran → `DELETE`. Un prefijo nuevo cambia la identidad, así que CA-17.10 sale solo (ids nuevos, sin pines). RN-27 sigue corriendo después (C-04). `discover` rechaza `get` y `GET` en el mismo path (`duplicate operation`), porque serían dos juegos de extensiones para una ruta. CA-17.11 se prueba con un trigger que falla en el `INSERT` de `/zz-boom` después de actualizar `/orders`. Supuesto a confirmar: una ruta descubierta cuyo `path_pattern` o métodos se editaron por `PATCH` ya no coincide con el spec, así que el próximo registro la borra y recrea la original (lectura literal de fuente §9.4); si se prefiere conservarla, va por `/cambio`. Sin atajos `ponytail:`.
 
-- [ ] **T-22** — Propagación entre instancias · M · [P]
+- [x] **T-22** — Propagación entre instancias · M · [P]
   - Qué: listener `LISTEN gateway_config` en conexión dedicada con reconexión y backoff (recarga al reconectar), recarga de respaldo cada 30 s que compara la versión antes de reconstruir. Test "cero SQL en el camino caliente" con `pgx.QueryTracer`.
   - Cubre: HU-25 (CA-25.4, CA-25.5), HU-19 (CA-19.5), RNF-01 (sin SQL), RNF-02, RNF-03
   - Archivos: `internal/platform/db/listener.go`, `internal/routing/reloader.go`, tests de integración
   - Hecho cuando: integración con 2 instancias en el proceso: escritura en A visible en B < 5 s; sin aviso, B recarga a los 30 s (`synctest`); 0 consultas durante 1 000 requests.
   - Depende de: Fase 1
+  - Nota: `db.Listen` (conexión propia del pool, sacada con `Hijack` para que nunca vuelva al pool; backoff 100 ms → 2 s; llama a `connected` en cada conexión, la primera incluida). `routing/poll.go`: `ReloadIfNewer` (no reconstruye si la versión no es mayor, D-06), `Check` (lee la versión con tope de 5 s y recarga si subió) y `Poll` (cada `PollInterval` = 30 s). `app/propagate.go` lo conecta después de cargar la tabla: aviso con versión → `ReloadIfNewer`; payload ilegible o (re)conexión → `Check`; `catalog.ConfigVersion` es la consulta barata. Tests: `synctest` (no recarga a 30 s − 1 ns, sí a 30 s; sin cambio no reconstruye; un fallo se reintenta al tick siguiente), integración del listener con `pg_terminate_backend` y dos instancias en el proceso (B ve el cambio de A en ~10 ms, también el peso de CA-19.5 y una escritura hecha con el listener caído); RNF-01 con un `pgx.QueryTracer` en el pool de B: 0 sentencias en 1 000 requests por el gateway. Archivos: `poll.go` en vez de tocar `reloader.go`. Sin atajos `ponytail:`.
 
 - [ ] **T-23** — Perfil `multi` del compose · S
   - Qué: `gateway-2` en el perfil `multi` (8081, `127.0.0.1:9092`); e2e de propagación entre contenedores.

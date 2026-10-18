@@ -102,3 +102,12 @@ func decodeRoutes(raw []byte) ([]Route, error) {
 	}
 	return routes, nil
 }
+
+// ConfigVersion reads the global config version alone: the cheap check before a backup reload (D-06).
+func ConfigVersion(ctx context.Context, q Querier) (int64, error) {
+	var v int64
+	if err := q.QueryRow(ctx, `SELECT version FROM config_state WHERE id = 1`).Scan(&v); err != nil {
+		return 0, fmt.Errorf("catalog: read config version: %w", err)
+	}
+	return v, nil
+}

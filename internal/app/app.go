@@ -29,6 +29,8 @@ var (
 const (
 	// dbStartTimeout bounds the first ping, so a database that never answers ends the start.
 	dbStartTimeout = 10 * time.Second
+	// reloadTimeout bounds a reload triggered by a notice.
+	reloadTimeout = 5 * time.Second
 	// readHeaderTimeout keeps slow clients from holding connections; the full set of server timeouts is T-47.
 	readHeaderTimeout = 10 * time.Second
 )
@@ -78,6 +80,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	if err := tables.Reload(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errTable, err)
 	}
+	// From here the table follows the writes of every instance (CA-25.4, CA-25.5).
+	defer propagate(ctx, pool, tables, log)()
 
 	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, cfg.TrustedProxies, log), errc)
 	if err != nil {
