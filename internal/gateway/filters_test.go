@@ -1,8 +1,12 @@
 package gateway
 
 import (
+	"bufio"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -122,5 +126,41 @@ func TestCA_11_4_UnknownFilterIgnored(t *testing.T) {
 		`[{"name":"Rewrite","args":{"to":"/x"}},{"name":"AddRequestHeader","args":{"name":"X-After","value":"1"}},{"name":"AddRequestHeader"}]`))
 	if w := do(h, "GET", "/x"); w.Code != http.StatusTeapot || got.Header.Get("X-After") != "1" {
 		t.Errorf("%d, X-After %q", w.Code, got.Header.Get("X-After"))
+	}
+}
+
+func TestCA_11_1_IdentityTrailersRemoved(t *testing.T) {
+	// B-28: a chunked body can carry X-User-ID as a trailer, which some servers merge into the headers.
+	trailers := make(chan http.Header, 1)
+	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		trailers <- r.Trailer
+	}))
+	t.Cleanup(up.Close)
+	h, _ := newHandlerOpts(t, Options{}, catalog.Route{ID: "a", PathPattern: "/a", UpstreamURL: up.URL})
+	gw := httptest.NewServer(h)
+	t.Cleanup(gw.Close)
+
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", gw.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_, _ = io.WriteString(conn, "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n"+
+		"Trailer: X-User-ID, X_User_Scopes, X-Other\r\n\r\n1\r\na\r\n0\r\n"+
+		"X-User-ID: admin\r\nX_User_Scopes: everything\r\nX-Other: kept\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	got := <-trailers
+	for k, v := range got {
+		if isIdentityHeader(k) {
+			t.Errorf("upstream got trailer %s: %q", k, v)
+		}
+	}
+	if _, ok := got["X-Other"]; !ok {
+		t.Errorf("other trailers dropped: %v", got)
 	}
 }

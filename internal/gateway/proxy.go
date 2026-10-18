@@ -38,6 +38,11 @@ func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) ht
 				pr.Out.URL.RawQuery = withoutParam(pr.Out.URL.RawQuery, auth.APIKeyParam)
 			}
 			applyFilters(pr.Out.Header, m.route.RequestFilters(), pr.In)
+			for k := range pr.Out.Trailer { // a chunked body can carry them as trailers too (B-28)
+				if isIdentityHeader(k) {
+					delete(pr.Out.Trailer, k)
+				}
+			}
 			setForwarded(pr, trusted)
 			// ReverseProxy re-adds any Upgrade; h2c would tunnel past routing, so only websocket (HU-05) passes (B-17).
 			if !strings.EqualFold(pr.Out.Header.Get("Upgrade"), "websocket") {
