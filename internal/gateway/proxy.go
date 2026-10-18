@@ -58,6 +58,15 @@ func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) ht
 				httpx.Error(w, r, http.StatusRequestEntityTooLarge, bodyTooLarge)
 				return
 			}
+			if errors.Is(err, errClientBody) { // a cut or stalled body is the client's, not a 5xx (B-27)
+				log.Warn("client body error", "request_id", httpx.RequestID(r.Context()), "error", err)
+				if ne, ok := errors.AsType[net.Error](err); errors.Is(err, errClientBodySlow) || (ok && ne.Timeout()) {
+					httpx.Error(w, r, http.StatusRequestTimeout, "request timeout")
+					return
+				}
+				httpx.Error(w, r, http.StatusBadRequest, "invalid request body")
+				return
+			}
 			log.Error("upstream error", "request_id", httpx.RequestID(r.Context()), "error", err)
 			switch {
 			case errors.Is(err, errCircuitOpen): // CA-14.1, also for a WebSocket (CA-05.3)

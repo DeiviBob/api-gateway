@@ -251,7 +251,7 @@ PostgreSQL 18. Todos los ids son `uuid DEFAULT gen_random_uuid()` y las fechas s
 
 ### 7.1 API de administración (puerto 9090)
 
-Las respuestas de error son texto plano (RN-21). Errores comunes: 401 (CA-24.1), 403 por rol, 413, 400 `invalid request body`, 500 `internal error` o `table rebuild failed`. Los bodies completos y los textos exactos están en la spec (HU indicada).
+Las respuestas de error son texto plano (RN-21). Errores comunes: 401 (CA-24.1), 403 por rol, 413, 400 `invalid request body`, 500 `internal error` o `table rebuild failed`. En el puerto público, un body del cliente que se corta da 400 `invalid request body` y uno que se estanca da 408 `request timeout`; ninguno cuenta como fallo del upstream (B-27). Los bodies completos y los textos exactos están en la spec (HU indicada).
 
 | Método | Ruta | Entrada | Salida | Errores propios | HU |
 |---|---|---|---|---|---|
@@ -560,3 +560,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.4 | 2026-10-18 | Detalle (T-47): `admin.Deps.ShuttingDown`; constantes `PublicReadTimeout`/`PublicWriteTimeout`/`PublicIdleTimeout`/`AdminReadTimeout` en `config`; `gateway.Hijacked.Track` exportado; poller, listener y snapshot de salud usan un contexto que no cancela la señal, para detenerse después del drenaje (RN-19). |
 | 1.4 | 2026-10-18 | Detalle (T-48): Prometheus `v3.15.0` en el compose en `127.0.0.1:9091` (`ADMIN_READONLY_TOKEN` obligatorio en el compose); `make rules` corre `promtool check config` + `test rules` y CI suma el job `rules`; las alertas de p99 se expresan como "más del 1 % sobre el bucket `le`" porque `histogram_quantile` no supera el último bucket. |
 | 1.4 | 2026-10-18 | Detalle (T-46, CI del PR 4): exportador OTLP/HTTP JSON propio en vez de `otlptracehttp` (gRPC y protobuf llevaban la imagen a 29 MB); `obs.NewTracing(endpoint, ratio)` sin contexto ni error; RNF-05 se mide con `docker export` porque `docker save` exporta capas comprimidas con el store de containerd. |
+| 1.4 | 2026-10-18 | Detalle (B-27): 400/408 para los errores del body del cliente en el puerto público; el plazo de la request usa `WithCancelCause` + `AfterFunc` para mirar el body antes de cancelar. |

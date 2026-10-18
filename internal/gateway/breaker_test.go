@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -184,8 +185,8 @@ func TestCA_14_5_ClientBodyErrorIsNotAFailure(t *testing.T) {
 		code          int
 	}{
 		{"over the limit", func() io.Reader { return strings.NewReader(strings.Repeat("x", 4096)) }, -1, 0, http.StatusRequestEntityTooLarge},
-		{"cut", func() io.Reader { return &cutReader{n: 5} }, -1, 0, 0},
-		{"cut while buffering for a retry", func() io.Reader { return &cutReader{n: 5} }, 8, 1, 0},
+		{"cut", func() io.Reader { return &cutReader{n: 5} }, -1, 0, http.StatusBadRequest},
+		{"cut while buffering for a retry", func() io.Reader { return &cutReader{n: 5} }, 8, 1, http.StatusBadRequest},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -195,7 +196,7 @@ func TestCA_14_5_ClientBodyErrorIsNotAFailure(t *testing.T) {
 			h, _ := newHandlerOpts(t, opts, route)
 			for range 5 {
 				w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(c.body()), c.contentLength })
-				if c.code != 0 && w.Code != c.code {
+				if w.Code != c.code {
 					t.Fatalf("status %d, want %d", w.Code, c.code)
 				}
 			}
@@ -208,6 +209,119 @@ func TestCA_14_5_ClientBodyErrorIsNotAFailure(t *testing.T) {
 			if out := scrape(t, opts.Metrics); strings.Contains(out, "gateway_upstream_errors_total{") {
 				t.Errorf("counted as upstream error:\n%s", grep(out, "gateway_upstream_errors_total{"))
 			}
+		})
+	}
+}
+
+// trickleReader is a client that sends one byte every 20 ms.
+type trickleReader struct{ n int }
+
+func (r *trickleReader) Read(p []byte) (int, error) {
+	if r.n <= 0 {
+		return 0, io.EOF
+	}
+	time.Sleep(20 * time.Millisecond)
+	r.n--
+	p[0] = 'x'
+	return 1, nil
+}
+
+// bodyUpstream reads the body the way http.Transport's write loop does: in its own goroutine and, when
+// the attempt ends, it waits for that read to return before failing. read=false never reads it;
+// answer=false reads it all and then never answers.
+type bodyUpstream struct{ read, answer bool }
+
+func (u bodyUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	done := make(chan error, 1)
+	if u.read {
+		go func() {
+			buf := make([]byte, 512)
+			for req.Context().Err() == nil {
+				if _, err := req.Body.Read(buf); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- req.Context().Err()
+		}()
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if u.answer {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: req}, nil
+		}
+		<-req.Context().Done()
+	case <-req.Context().Done():
+		if u.read {
+			return nil, <-done // the read's own end: an error, or the context's
+		}
+	}
+	return nil, req.Context().Err()
+}
+
+func TestCA_14_5_SlowClientBodyIsNotAFailure(t *testing.T) {
+	// B-27: the attempt's or the request's time running out while the upstream waits for the client's
+	// body says nothing about the upstream; a slow upstream with the whole body still fails (RN-11).
+	ws := func(r *http.Request) { r.Header.Set("Upgrade", "websocket"); r.Header.Set("Connection", "Upgrade") }
+	trickle := func() io.Reader { return &trickleReader{n: 100} } // 2 s, past every timeout below
+	full := func() io.Reader { return strings.NewReader("whole body") }
+	cases := []struct {
+		name     string
+		up       bodyUpstream
+		body     func() io.Reader
+		timeout  int           // timeout_ms
+		deadline time.Duration // REQUEST_DEADLINE_MS
+		upgrade  bool
+		code     int
+		state    resilience.State
+	}{
+		{"trickle past the attempt timeout", bodyUpstream{true, true}, trickle, 100, time.Minute, false, http.StatusRequestTimeout, resilience.Closed},
+		{"trickle past the request deadline", bodyUpstream{true, true}, trickle, 10_000, 100 * time.Millisecond, false, http.StatusRequestTimeout, resilience.Closed},
+		{"websocket handshake with a trickling body", bodyUpstream{true, true}, trickle, 100, time.Minute, true, http.StatusRequestTimeout, resilience.Closed},
+		{"websocket handshake with a cut body", bodyUpstream{true, true}, func() io.Reader { return &cutReader{n: 3} }, 100, time.Minute, true, http.StatusBadRequest, resilience.Closed},
+		{"upstream that never answers", bodyUpstream{true, false}, full, 100, time.Minute, false, http.StatusBadGateway, resilience.Open},
+		{"upstream that never reads the body", bodyUpstream{false, false}, full, 100, time.Minute, false, http.StatusBadGateway, resilience.Open},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				route := cbRoute("a", 0)
+				route.TimeoutMS = c.timeout
+				opts := Options{
+					Upstream: c.up, RequestDeadline: c.deadline, Metrics: obs.NewMetrics(nil),
+					Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+				}
+				h, logs := newHandlerOpts(t, opts, route)
+				for i := range 2 * route.CBMaxFailures {
+					w := do(h, "POST", "/a", func(r *http.Request) {
+						r.Body, r.ContentLength = io.NopCloser(c.body()), -1
+						if c.upgrade {
+							r.Method = http.MethodGet
+							ws(r)
+						}
+					})
+					if want := c.code; w.Code != want && (c.state == resilience.Closed || i < route.CBMaxFailures) {
+						t.Fatalf("request %d: status %d %q, want %d", i, w.Code, w.Body.String(), want)
+					}
+				}
+				if s := opts.Breakers.State("s1"); s != c.state {
+					t.Errorf("breaker %v, want %v", s, c.state)
+				}
+				if c.state == resilience.Closed {
+					if opts.Ejector.Ejected("http://up") {
+						t.Error("instance ejected")
+					}
+					if out := scrape(t, opts.Metrics); strings.Contains(out, "gateway_upstream_errors_total{") {
+						t.Errorf("counted as upstream error:\n%s", grep(out, "gateway_upstream_errors_total{"))
+					}
+					if strings.Contains(logs.String(), `"level":"ERROR"`) {
+						t.Errorf("logged as an error:\n%s", logs)
+					}
+				}
+			})
 		})
 	}
 }
