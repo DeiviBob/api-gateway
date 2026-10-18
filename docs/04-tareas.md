@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 57 / 102 tareas (T y B)
+**Progreso:** 58 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -319,12 +319,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: Fase 2
   - Nota: `auth/provider.go`: `Identity`, `Provider` (`Authenticate(r, *routing.Route)`), `*auth.Error` con `Status` y `Reason` (`Unauthorized`/`Forbidden`; el body es `unauthorized: <motivo>`), `WithIdentity`/`FromContext`. `auth/registry.go`: `Registry` (`Register`, `Has`, `Authenticate`): `none` saltea la etapa entera (también los scopes, CA-10.1); tipo sin proveedor → 401 `unsupported auth type`; después del proveedor, `HasScopes` (todos) → 403 `unauthorized: insufficient scopes`. `gateway/auth.go`: etapa Auth después de RouteMatch; `*auth.Error` → su status y texto, cualquier otro error → 500 `internal error` con log ERROR (supuesto: la spec no dice qué hacer si el proveedor no puede consultar su almacén); la identidad queda en el contexto para RateLimit y Filters (en la línea de log entra con T-45). `gateway.Options.Auth`; `app.authProviders()` arma el registro (jwt y apikey llegan con T-27 y T-31). `examples/echo/openapi.json` marca sus operaciones `x-gateway-auth: none` para que el e2e siga en 200 (antes el default `jwt` no se aplicaba). Atajo `ponytail:` en `catalog/routes.go`: `auth_type` sigue validándose contra el set fijo `jwt`/`apikey`/`none`, espejo de lo que registra `app` (catalog no puede importar auth: ciclo auth → routing → catalog).
 
-- [ ] **T-26** — Filtros de headers y anti-suplantación · S
+- [x] **T-26** — Filtros de headers y anti-suplantación · S
   - Qué: borrar `X-User-ID`/`X-User-Scopes` entrantes; filtros `InjectUserHeaders`, `AddRequestHeader`, `RemoveRequestHeader` en orden; nombre desconocido ignorado.
   - Cubre: HU-11 (CA-11.1 a CA-11.4)
   - Archivos: `internal/gateway/filters.go`, tests
   - Hecho cuando: tests por CA con upstream falso que registra los headers.
   - Depende de: T-25
+  - Nota: `routing/filters.go`: `NewTable` decodifica `routes.filters` una vez por recarga (`Route.RequestFilters()`, args solo de texto; un JSON ilegible = sin filtros, no tumba la recarga). `gateway/filters.go`: `applyFilters` corre en el `Rewrite` sobre los headers de salida, antes de los `X-Forwarded-*` (fuente §4.8: "la copia filtrada, más…"): borra `X-User-ID`/`X-User-Scopes` del cliente siempre (también en rutas `none` y sin filtros) y aplica en orden `AddRequestHeader` (`Set`), `RemoveRequestHeader` y `InjectUserHeaders` (solo con identidad en el contexto). Supuestos: `X-User-Scopes` lleva los scopes separados por espacio (como el claim `scope`); un `AddRequestHeader` con nombre que no es token o valor con caracteres de control se ignora (si no, el transport fallaría la request entera); args faltantes = filtro ignorado. Dependencia de test nueva: `google/go-cmp` v0.7.0 (prevista en §2). Sin atajos `ponytail:`.
 
 - [ ] **T-27** — JWT con secreto HMAC · M
   - Qué: proveedor `jwt` con `golang-jwt/jwt/v5`: `WithValidMethods`, `exp` obligatorio, leeway 60 s, `iss`/`aud` opcionales solo con HMAC (C-02), `scopes`/`scope`, mensajes 401 de CA-08.4/08.5.

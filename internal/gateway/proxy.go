@@ -37,6 +37,7 @@ func newProxy(trusted []netip.Prefix, log *slog.Logger) http.Handler {
 			// RawPath keeps reserved escapes like %3B, which net/url would send decoded (H-26).
 			pr.Out.URL.Path, pr.Out.URL.RawPath = upstreamPath(m.path, m.raw, m.route.PublicPrefix, m.route.StripPrefix)
 			pr.SetURL(target)
+			applyFilters(pr.Out.Header, m.route.RequestFilters(), pr.In)
 			setForwarded(pr, trusted)
 			// ReverseProxy re-adds any Upgrade; h2c would tunnel past routing, so only websocket (HU-05) passes (B-17).
 			if !strings.EqualFold(pr.Out.Header.Get("Upgrade"), "websocket") {

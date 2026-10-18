@@ -12,6 +12,7 @@ type Route struct {
 
 	prefix   string // static prefix of PathPattern, set by NewTable
 	groupEnd int    // index past the last route with the same prefix (groupEnds)
+	filters  []Filter
 }
 
 // staticPrefix is everything before the first '{' (RN-01).

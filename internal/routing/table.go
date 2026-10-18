@@ -20,7 +20,7 @@ func NewTable(version int64, routes []catalog.Route) *Table {
 	t := &Table{Version: version, routes: make([]Route, 0, len(routes)), intn: rand.IntN}
 	for _, r := range routes {
 		if r.ServiceActive {
-			t.routes = append(t.routes, Route{Route: r, prefix: staticPrefix(r.PathPattern)})
+			t.routes = append(t.routes, Route{Route: r, prefix: staticPrefix(r.PathPattern), filters: decodeFilters(r.Filters)})
 		}
 	}
 	slices.SortStableFunc(t.routes, func(a, b Route) int { return cmp.Compare(len(b.prefix), len(a.prefix)) })
