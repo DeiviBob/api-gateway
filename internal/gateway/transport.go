@@ -64,6 +64,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return t.webSocket(req, r, done)
 	}
 	t.budgets.Request(r.ServiceID)
+	if req.Body != nil && req.Body != http.NoBody {
+		req.Body = &clientBody{ReadCloser: req.Body}
+	}
 	ctx, cancel := context.WithTimeout(req.Context(), t.deadline)
 	resp, err := t.attempts(req.WithContext(ctx), r)
 	done(outcome(req, resp, err))
@@ -113,6 +116,9 @@ func (t *transport) attempts(req *http.Request, r *routing.Route) (*http.Respons
 		}
 		resp, err := t.attempt(ar, r, inst)
 		switch {
+		case clientBodyErr(req) != nil: // over MAX_BODY_BYTES, cut or too slow: the client's fault (B-23)
+			closeBody(resp)
+			return nil, clientBodyErr(req)
 		case t.deadlineHit(req):
 			closeBody(resp)
 			t.metrics.UpstreamError(r.ServiceName, obs.ReasonDeadline)
@@ -147,10 +153,10 @@ func (t *transport) attempts(req *http.Request, r *routing.Route) (*http.Respons
 }
 
 // outcome is the request's result for the breaker (RN-11): attempts exhausted or a final 5xx fail, any
-// answer below 500 succeeds, and a client that went away counts neither way.
+// answer below 500 succeeds, and a client that went away or failed to send its body counts neither way.
 func outcome(req *http.Request, resp *http.Response, err error) resilience.Outcome {
 	switch {
-	case req.Context().Err() != nil:
+	case req.Context().Err() != nil || clientBodyErr(req) != nil:
 		return resilience.Abandoned
 	case err != nil || resp.StatusCode >= http.StatusInternalServerError:
 		return resilience.Failure
@@ -255,9 +261,9 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 }
 
 // report feeds the passive ejection: a network error, a timeout or a 5xx is an error of the instance
-// (CA-03.2). A client that went away says nothing about the instance.
+// (CA-03.2). A client that went away or failed to send its body says nothing about the instance.
 func (t *transport) report(req *http.Request, inst string, resp *http.Response, err error) {
-	if req.Context().Err() != nil {
+	if req.Context().Err() != nil || clientBodyErr(req) != nil {
 		return
 	}
 	t.ejector.Report(inst, err == nil && resp.StatusCode < http.StatusInternalServerError)
@@ -268,6 +274,31 @@ func attemptTimeout(r *routing.Route) time.Duration {
 		return defaultAttemptTimeout
 	}
 	return time.Duration(r.TimeoutMS) * time.Millisecond
+}
+
+// clientBody remembers the first error reading the client's body (MaxBytesError, a cut connection,
+// the server's ReadTimeout), which the upstream transport would otherwise return as its own.
+type clientBody struct {
+	io.ReadCloser
+	err atomic.Pointer[error]
+}
+
+func (b *clientBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF { //nolint:errorlint // Read returns io.EOF itself, never wrapped
+		b.err.CompareAndSwap(nil, &err)
+	}
+	return n, err
+}
+
+// clientBodyErr is the error reading req's client body, or nil.
+func clientBodyErr(req *http.Request) error {
+	if b, ok := req.Body.(*clientBody); ok {
+		if err := b.err.Load(); err != nil {
+			return *err
+		}
+	}
+	return nil
 }
 
 // cancelBody ends the attempt's context once the proxy is done with the body.

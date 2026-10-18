@@ -40,8 +40,7 @@ func (t *Table) pick(first, end int, method string) *Route {
 }
 
 // groupEnds marks, for each route, where the run of routes with its same static prefix ends.
-// routes are sorted by prefix length, and equal-length prefixes of one path are the same string,
-// so the candidates of a lookup are always contiguous.
+// routes are sorted by prefix length and then by prefix, so the candidates of a lookup are always contiguous.
 func groupEnds(routes []Route) {
 	for i := len(routes) - 1; i >= 0; i-- {
 		routes[i].groupEnd = i + 1

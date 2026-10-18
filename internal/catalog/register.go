@@ -63,6 +63,9 @@ func (in *RegisterInput) validate() error {
 		}
 		*p = strings.TrimSuffix(*p, "/")
 	}
+	if h := in.HealthPath; h != nil && !validHealthPath(*h) {
+		return validationError("invalid health_path")
+	}
 	for field, v := range map[string]*int{
 		"cb_max_failures": in.CBMaxFailures, "cb_cooldown_seconds": in.CBCooldownSeconds,
 		"health_fail_threshold": in.HealthFailThreshold,
@@ -84,6 +87,14 @@ func validUpstreamURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil &&
 		!strings.ContainsAny(s, "?#")
+}
+
+// validHealthPath keeps the poller's GET <instance><health_path> on the instance (B-26): a leading "/"
+// and none of the characters that would start userinfo, a query or a fragment, or break the request.
+func validHealthPath(s string) bool {
+	return strings.HasPrefix(s, "/") && !strings.ContainsFunc(s, func(c rune) bool {
+		return c < ' ' || c == 0x7f || strings.ContainsRune(`@?#\`, c)
+	})
 }
 
 // The defaults below mirror the column defaults of 00001_init and CA-16.3: they apply only on insert.

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
+	"net/url"
 	"sync"
 	"time"
 
@@ -130,7 +130,7 @@ func (p *Poller) checkAll(ctx context.Context, targets []catalog.HealthTarget) m
 	urls := map[string]bool{}
 	for _, t := range targets {
 		for _, inst := range t.Instances {
-			urls[strings.TrimSuffix(inst, "/")+t.HealthPath] = true
+			urls[healthURL(inst, t.HealthPath)] = true
 		}
 	}
 	var mu sync.Mutex
@@ -148,8 +148,18 @@ func (p *Poller) checkAll(ctx context.Context, targets []catalog.HealthTarget) m
 	return out
 }
 
-func (p *Poller) get(ctx context.Context, url string) check {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// healthURL joins instance and health_path as a path, so a health_path stored before B-26's validation
+// (e.g. "@host/x") cannot change the host; "" (unreachable) if the instance does not parse.
+func healthURL(inst, healthPath string) string {
+	u, err := url.JoinPath(inst, healthPath)
+	if err != nil {
+		return ""
+	}
+	return u
+}
+
+func (p *Poller) get(ctx context.Context, target string) check {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return check{}
 	}
@@ -172,7 +182,7 @@ func (p *Poller) count(targets []catalog.HealthTarget, prev map[string]Instance,
 			if _, done := states[inst]; done {
 				continue
 			}
-			c := results[strings.TrimSuffix(inst, "/")+t.HealthPath]
+			c := results[healthURL(inst, t.HealthPath)]
 			s := Instance{CheckedAt: now}
 			if c.healthy() {
 				if prev[inst].Fails > 0 {
