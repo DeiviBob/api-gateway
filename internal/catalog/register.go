@@ -188,13 +188,17 @@ func bumpVersion(ctx context.Context, tx pgx.Tx) (int64, error) {
 	return v, nil
 }
 
-// insertDiscovered adds the routes of the spec that do not exist yet, with the defaults of CA-17.1/17.8.
+// insertDiscovered adds the routes of the spec that do not exist yet, with their extensions (CA-17.3) and
+// the defaults of CA-17.1/17.8.
 // shortcut: no update or delete of existing routes (pinned_fields, manual routes, prefix change); T-21 does the full sync.
 func insertDiscovered(ctx context.Context, tx pgx.Tx, serviceID, prefix string, found []DiscoveredRoute) error {
 	for _, d := range found {
-		_, err := tx.Exec(ctx, `INSERT INTO routes (service_id, source, path_pattern, upstream_url, upstream_urls, allowed_methods, weight)
-			SELECT id, 'openapi', $2, upstream_url, ARRAY[upstream_url], ARRAY[$3::text], initial_weight FROM services WHERE id = $1
-			ON CONFLICT (service_id, path_pattern, allowed_methods) DO NOTHING`, serviceID, withPrefix(prefix, d.PathPattern), d.Method)
+		_, err := tx.Exec(ctx, `INSERT INTO routes (service_id, source, path_pattern, upstream_url, upstream_urls, allowed_methods,
+				strip_prefix, auth_type, auth_scopes, rate_limit_rpm, timeout_ms, retry_count, filters, weight)
+			SELECT id, 'openapi', $2, upstream_url, ARRAY[upstream_url], $3, true, $4, $5, $6, $7, $8, $9, initial_weight
+			  FROM services WHERE id = $1
+			ON CONFLICT (service_id, path_pattern, allowed_methods) DO NOTHING`, serviceID, withPrefix(prefix, d.PathPattern),
+			d.AllowedMethods, d.AuthType, d.AuthScopes, d.RateLimitRPM, d.TimeoutMS, d.RetryCount, d.Filters)
 		if err != nil {
 			return fmt.Errorf("catalog: insert route %s %s: %w", d.Method, d.PathPattern, err)
 		}

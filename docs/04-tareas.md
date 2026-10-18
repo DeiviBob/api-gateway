@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 50 / 101 tareas (T y B)
+**Progreso:** 51 / 101 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -261,12 +261,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: Fase 1
   - Nota: `catalog.DeleteService` (`service.delete`, `before` = fila; rutas y API keys por `ON DELETE CASCADE`) y `DeactivateService` (`service.deactivate`, `is_active = false`, `deactivated_by = manual`) comparten `serviceWrite`: `FOR UPDATE` del servicio, cambio, `bumpVersion` y auditoría; 404 `service "<name>" not found`. Sin chequeo de RN-27: las rutas del servicio se van o quedan todas juntas y la comparación ya incluye inactivos (S-34). La reactivación al registrar ya la hacía el upsert (CA-20.3, probado). `admin/services.go` usa `written` (recarga antes de responder). Sin atajos `ponytail:`.
 
-- [ ] **T-20** — Extensiones `x-gateway-*` del núcleo · S
+- [x] **T-20** — Extensiones `x-gateway-*` del núcleo · S
   - Qué: leer las extensiones de RN-24 (núcleo) con sus defaults y `retry_count` 2; validarlas con los validadores de T-16; 502 `invalid <extensión> in <MÉTODO> <path>`.
   - Cubre: HU-17 (CA-17.2, CA-17.3, CA-17.6)
   - Archivos: `internal/catalog/{openapi.go,discovery.go}`, `testdata/orders_openapi.json`
   - Hecho cuando: el ejemplo de fuente §9.3 crea exactamente las 3 rutas esperadas; tests de cada extensión inválida sin cambios.
   - Depende de: T-16
+  - Nota: `DiscoveredRoute` = método + `RouteInput` (defaults de `NewRouteInput`, `PathPattern` = path del spec). `operation` vuelca cada extensión del núcleo en su campo (`coreExtensions`, en orden fijo) con un `json.Unmarshal` por campo, así un error de tipo nombra su extensión, y después corre `RouteInput.validate` (los validadores de T-16) y traduce `invalid <campo>` a `invalid <extensión> in <MÉTODO> <path>`; una operación que no es objeto → `invalid operation <MÉTODO> <path>`. Paths y métodos se recorren ordenados para que el error reportado sea siempre el mismo. `insertDiscovered` guarda los campos (sigue el atajo de T-10 hasta T-21). Supuesto: el `<path>` del mensaje es el del spec (el que escribe el autor del servicio), sin `public_prefix`. Todo en `discovery.go` (sin `openapi.go` aparte); las extensiones deseables son de T-49 y siguientes. Sin atajos `ponytail:` nuevos.
 
 - [ ] **T-21** — Re-registro: sincronización de rutas descubiertas · M
   - Qué: diff spec ↔ rutas `openapi`: crear, actualizar respetando `pinned_fields`, borrar las que salen, `initial_weight` solo al crear, no pisar manuales (WARN), cambio de prefijo con ids nuevos, todo en una transacción.
