@@ -42,9 +42,16 @@ func TestCA_16_4_InvalidFields(t *testing.T) {
 			t.Errorf("%s: err = %v", c.field, err)
 		}
 	}
-	ok := RegisterInput{Name: "a", UpstreamURL: "http://a:1"}
-	if err := ok.validate(); err != nil {
-		t.Errorf("valid input: %v", err)
+	// The limits themselves are valid (CA-16.4).
+	for _, ok := range []RegisterInput{
+		{Name: "a", UpstreamURL: "http://a:1"},
+		{Name: "a", UpstreamURL: "http://a:1", InitialWeight: ptr(0)},
+		{Name: "a", UpstreamURL: "http://a:1", InitialWeight: ptr(100)},
+		{Name: "a", UpstreamURL: "http://a:1", CBMaxFailures: ptr(0)},
+	} {
+		if err := ok.validate(); err != nil {
+			t.Errorf("valid input %+v: %v", ok, err)
+		}
 	}
 }
 

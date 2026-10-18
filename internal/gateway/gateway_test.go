@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/netip"
 	"strings"
 	"testing"
@@ -108,6 +109,7 @@ func TestCA_04_4_NoPrefixOrOtherPathUnchanged(t *testing.T) {
 	other := catalog.Route{ID: "b", PublicPrefix: "/api/v1/orders", PathPattern: "/api/v1/ordersbis", UpstreamURL: url, StripPrefix: true}
 	h, _ := newHandler(t, nil, noPrefix, other)
 	for _, p := range []string{"/x/1", "/api/v1/ordersbis/2"} {
+		*got = seen{}
 		do(h, "GET", p)
 		if got.URI != p {
 			t.Errorf("%s: upstream got %q", p, got.URI)
@@ -128,15 +130,19 @@ func TestCA_04_5_ForwardedHeadersAndNoHopByHop(t *testing.T) {
 	url, got := upstream(t)
 	h, _ := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})
 	w := do(h, "GET", "http://public.example.com/x", func(r *http.Request) {
-		r.Header.Set("X-Forwarded-For", "198.51.100.1")
+		r.Header.Add("X-Forwarded-For", "198.51.100.1")
+		r.Header.Add("X-Forwarded-For", "198.51.100.2, 198.51.100.3")
 		r.Header.Set("Connection", "X-Client-Hop")
 		r.Header.Set("X-Client-Hop", "1")
 		r.Header.Set("Keep-Alive", "timeout=5")
 		r.Header.Set("Forwarded", "for=1.2.3.4")
 	})
 	h1 := got.Header
-	if xff := h1.Get("X-Forwarded-For"); xff != "198.51.100.1, 203.0.113.9" {
+	if xff := h1.Values("X-Forwarded-For"); len(xff) != 1 || xff[0] != "198.51.100.1, 198.51.100.2, 198.51.100.3, 203.0.113.9" {
 		t.Errorf("X-Forwarded-For = %q", xff)
+	}
+	if f := h1.Get("Forwarded"); f != "" {
+		t.Errorf("incoming Forwarded reached the upstream: %q", f)
 	}
 	if h1.Get("X-Forwarded-Host") != "public.example.com" || h1.Get("X-Forwarded-Proto") != "http" {
 		t.Errorf("X-Forwarded-Host/Proto = %q/%q", h1.Get("X-Forwarded-Host"), h1.Get("X-Forwarded-Proto"))
@@ -158,6 +164,7 @@ func TestCA_04_5_OnlyWebSocketUpgradeReachesUpstream(t *testing.T) {
 	url, got := upstream(t)
 	h, _ := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})
 	for upgrade, want := range map[string]string{"h2c": "", "foo": "", "WebSocket": "WebSocket"} {
+		*got = seen{}
 		w := do(h, "GET", "/x", func(r *http.Request) {
 			r.Header.Set("Connection", "Upgrade, HTTP2-Settings")
 			r.Header.Set("Upgrade", upgrade)
@@ -181,19 +188,26 @@ func TestCA_04_6_ForwardedProtoOnlyFromTrustedProxy(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
 	cases := []struct {
 		trusted []netip.Prefix
+		peer    string
 		in      string
 		want    string
 	}{
-		{trusted, "https", "https"},
-		{trusted, "http", "http"},
-		{trusted, "gopher", "http"},
-		{nil, "https", "http"},
+		{trusted, "203.0.113.9:5555", "https", "https"},
+		{trusted, "203.0.113.9:5555", "http", "http"},
+		{trusted, "203.0.113.9:5555", "gopher", "http"},
+		{trusted, "[::ffff:203.0.113.9]:5555", "https", "https"}, // IPv4-mapped peer of a dual-stack listener
+		{trusted, "198.51.100.1:5555", "https", "http"},
+		{nil, "203.0.113.9:5555", "https", "http"},
 	}
 	for _, c := range cases {
+		*got = seen{}
 		h, _ := newHandler(t, c.trusted, route)
-		do(h, "GET", "/x", func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", c.in) })
+		do(h, "GET", "/x", func(r *http.Request) {
+			r.RemoteAddr = c.peer
+			r.Header.Set("X-Forwarded-Proto", c.in)
+		})
 		if p := got.Header.Get("X-Forwarded-Proto"); p != c.want {
-			t.Errorf("trusted=%v in=%s: proto %q, want %q", c.trusted != nil, c.in, p, c.want)
+			t.Errorf("trusted=%v peer=%s in=%s: proto %q, want %q", c.trusted != nil, c.peer, c.in, p, c.want)
 		}
 	}
 }
@@ -281,6 +295,9 @@ func TestRNF_10_UpstreamPool(t *testing.T) {
 		tr.IdleConnTimeout != config.UpstreamIdleConnTimeout {
 		t.Errorf("pool = %d/%d/%v", tr.MaxIdleConns, tr.MaxIdleConnsPerHost, tr.IdleConnTimeout)
 	}
+	if tr, ok := newProxy(nil, nil).(*httputil.ReverseProxy).Transport.(*http.Transport); !ok || tr.MaxIdleConnsPerHost != config.UpstreamMaxIdleConnsPerHost {
+		t.Error("the proxy does not use the RNF-10 pool")
+	}
 	if config.UpstreamMaxIdleConns != 200 || config.UpstreamMaxIdleConnsPerHost != 20 || config.UpstreamIdleConnTimeout.Seconds() != 90 {
 		t.Error("RNF-10 constants changed")
 	}
@@ -337,6 +354,10 @@ func TestRN_25_UpstreamKeepsReservedEscapes(t *testing.T) {
 		"/p/%61dmin":                "/p/admin",
 		"/p/a%20b":                  "/p/a%20b",
 		"/p/a{":                     "/p/a%7B",
+		"/p/items:batch":            "/p/items:batch", // raw sub-delims and ':' '@' are path characters (RFC 3986 §3.3)
+		"/p/a+b=c":                  "/p/a+b=c",
+		"/p/x@y!$&'()*,":            "/p/x@y!$&'()*,",
+		"/p/a~b":                    "/p/a~b",
 		"/p/x/../a%3Bb/":            "/p/a%3Bb/",
 		"/api/v1/orders/a%3Bb/c%2B": "/a%3Bb/c%2B",
 		"/api/v1/orders":            "/",
@@ -344,5 +365,42 @@ func TestRN_25_UpstreamKeepsReservedEscapes(t *testing.T) {
 		if w := do(h, "GET", in); w.Code != http.StatusTeapot || got.URI != want {
 			t.Errorf("%s: status %d, upstream got %q, want %q", in, w.Code, got.URI, want)
 		}
+	}
+}
+
+// B-17: an upstream that would switch to h2c never gets the Upgrade, so the client never gets a 101.
+func TestCA_04_5_UpstreamH2CSwitchNeverReachesClient(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "h2c") {
+			return
+		}
+		c, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n")
+		_ = buf.Flush()
+	}))
+	defer up.Close()
+	h, _ := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: up.URL})
+	gw := httptest.NewServer(h)
+	defer gw.Close()
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, gw.URL+"/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Connection", "Upgrade, HTTP2-Settings")
+	req.Header.Set("Upgrade", "h2c")
+	req.Header.Set("HTTP2-Settings", "AAMAAABkAAQCAAAAAAIAAAAA")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status = %d, want the upstream's plain 200", resp.StatusCode)
 	}
 }

@@ -62,7 +62,8 @@ func hangingDB(t *testing.T) string {
 			t.Cleanup(func() { _ = c.Close() })
 		}
 	}()
-	return fmt.Sprintf("postgres://u:p@%s/db?sslmode=disable&connect_timeout=2", ln.Addr())
+	// No connect_timeout: the start itself must give up (dbStartTimeout), not the driver.
+	return fmt.Sprintf("postgres://u:p@%s/db?sslmode=disable", ln.Addr())
 }
 
 func get(t *testing.T, url string) (int, error) {
@@ -77,6 +78,21 @@ func get(t *testing.T, url string) (int, error) {
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode, nil
+}
+
+// assertStarting checks that run is still starting (so a closed port is not just a finished run)
+// and that the public port does not accept connections yet (CA-25.1).
+func assertStarting(t *testing.T, done <-chan error, public string) {
+	t.Helper()
+	select {
+	case err := <-done:
+		t.Fatalf("run() ended during start-up: %v", err)
+	default:
+	}
+	if c, err := new(net.Dialer).DialContext(context.Background(), "tcp", public); err == nil {
+		_ = c.Close()
+		t.Error("public port open before the table loaded")
+	}
 }
 
 // waitStatus polls url until it answers want or the deadline passes.
@@ -107,17 +123,14 @@ func TestCA_25_1_PublicPortClosedUntilTableLoads(t *testing.T) {
 	if got, err := get(t, "http://"+admin+"/readyz"); err != nil || got != http.StatusServiceUnavailable {
 		t.Errorf("GET /readyz during start-up = %d, %v; want 503", got, err)
 	}
-	if c, err := new(net.Dialer).DialContext(context.Background(), "tcp", public); err == nil {
-		_ = c.Close()
-		t.Error("public port open before the table loaded")
-	}
+	assertStarting(t, done, public)
 
 	select {
 	case err := <-done:
 		if !errors.Is(err, errDatabase) {
 			t.Fatalf("run() = %v, want errDatabase", err)
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(dbStartTimeout + 5*time.Second):
 		t.Fatal("run() did not give up on a database that does not answer")
 	}
 }

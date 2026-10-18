@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 31 / 80 tareas
+**Progreso:** 32 / 80 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -203,7 +203,7 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-12, T-13
   - Nota: `app.Run(ctx, cfg, log)`: pool `pgxpool` perezoso → admin 9090 → ping (tope 10 s) → `db.Migrate` → `Reload` → público; cada fallo devuelve `errDatabase`/`errMigrations`/`errTable` y `main` loguea ERROR y sale con 1 (probado también con el binario real). CA-25.1 se prueba sin Docker con una "base" TCP que acepta y no responde: `/healthz` 200, `/readyz` 503 y puerto público cerrado. `examples/echo` (stdlib) se construye con el mismo `Dockerfile` (`ARG CMD`) y reintenta el registro cada 2 s hasta el 201. Compose: `POSTGRES_PASSWORD` nueva en `.env.example` (el DSN del gateway se arma con ella; `REGISTER_TOKEN` pasa a ser obligatoria para el compose), 9090 solo en `127.0.0.1`, `extra_hosts: host-gateway` para `host.docker.internal` en Linux, Redis sin persistencia. E2E con `TestMain` (un compose para todos): `/echo/hello` → 200 con prefijo quitado y CA-33.1 vía ruta manual a `https://example.com` (necesita internet). Prometheus queda para T-48; Redis y poller no se conectan todavía (T-29, T-41). Atajo (`shortcut:` en `app.go`): al salir los servidores se cierran sin gracia; el apagado ordenado es de T-47.
 
-- [ ] **T-74** — Tests que dejan pasar mutaciones en la Fase 1 · M
+- [x] **T-74** — Tests que dejan pasar mutaciones en la Fase 1 · M
   - Qué: hallazgos de `05-verificacion.md` (octava verificación).
     - CA-25.1 (H-04): `LOCK TABLE routes` desde otra sesión, `/readyz` 503 y dial al público que falla; al soltar, 404. Sin `connect_timeout` en el DSN del test y `done` todavía abierto antes de mirar el puerto.
     - CA-26.1 (H-05): `TestCA_26_1_StartMigratesAnEmptyDatabase` (Postgres sin migrar → existe `config_state`) y `TestCA_26_1_TableLoadFailureEndsStart` (`REVOKE SELECT ON routes` → `errTable` y público cerrado); fallo de base con la línea ERROR `database unavailable` en `cmd/gateway`.
@@ -217,7 +217,7 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Archivos: `internal/app/*_test.go`, `cmd/gateway/main_test.go`, `internal/admin/admin_test.go`, `internal/gateway/gateway_test.go`, `internal/routing/reloader_test.go`, `internal/catalog/*_test.go`; código solo si un umbral necesita exponerse para el test
   - Hecho cuando: cada mutación de §3 de la octava verificación que quedó en verde (y las del revisor: sin `db.Migrate`, `readyDBTimeout = 30s`, `initial_weight` 1..99, `discoveryTimeout = 10min`, XFF solo el primero, `Reloader` sin mutex, quitar sub-delims, B-15 solo sin prefijo, `Transport: http.DefaultTransport`) hace fallar un test; suite completa en verde.
   - Depende de: T-14, B-18
-  - Nota: el reloj inyectable en `gateway/logging.go` (H-31) queda para T-45.
+  - Nota: el reloj inyectable en `gateway/logging.go` (H-31) queda para T-45. Hecho solo con tests: las 20 mutaciones (las de §3, las del revisor y las de H-31) dan rojo con `go test -overlay`. Desvíos: el fallo de tabla se provoca con `ALTER TABLE routes RENAME` (el usuario del contenedor es superusuario y `REVOKE` no lo afecta); la recarga concurrente se prueba como "dos `Load` nunca se solapan" (con `Loader` que retiene v4 el chequeo de versión ya descarta la vieja, con o sin mutex, así que esa versión del test no distinguía la mutación). `fakeDB.delay` falla si la respuesta llega en el deadline o después (`/readyz` a 1 s → 503 sin carrera de timers); el `fakeRegistry` exige `ctx.Deadline()`. El test unitario de CA-25.1 tarda 10 s (sin `connect_timeout`, decide `dbStartTimeout`). Sin atajos `ponytail:`.
 
 ## Fase 2 · Enrutamiento y administración de rutas
 

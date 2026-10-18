@@ -104,3 +104,20 @@ func TestCA_17_5_DownloadFailures(t *testing.T) {
 		}
 	}
 }
+
+// B-15: a key without "/" fails with or without a prefix; with "/api" it would have become /apix.
+func TestCA_17_5_PathWithoutSlash(t *testing.T) {
+	url := serve(t, 200, `{"paths":{"x":{"get":{}}}}`)
+	for _, prefix := range []string{"", "/api"} {
+		_, _, err := discover(context.Background(), http.DefaultClient, url, prefix, 1<<20)
+		if err == nil || err.Error() != `registration failed: invalid path "x"` {
+			t.Errorf("prefix %q: err = %v", prefix, err)
+		}
+	}
+}
+
+func TestCA_17_1_DownloadTimeoutIs10s(t *testing.T) {
+	if got := NewRegistry(nil, 1).HTTP.Timeout; got != 10*time.Second {
+		t.Errorf("openapi.json timeout = %v, want 10s", got)
+	}
+}

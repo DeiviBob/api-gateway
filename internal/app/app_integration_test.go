@@ -4,12 +4,17 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/deivi/api-gateway/internal/obs"
+	"github.com/deivi/api-gateway/internal/platform/db"
 	"github.com/deivi/api-gateway/internal/platform/db/dbtest"
 )
 
@@ -36,5 +41,100 @@ func TestCA_26_1_StartsInOrderAndStops(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("run() did not stop after cancel")
+	}
+}
+
+// While another session locks routes, the table cannot load: the admin probes answer, /readyz says 503
+// and the public port stays closed; once the lock goes, the public server opens (CA-25.1).
+func TestCA_25_1_PublicPortOpensOnlyAfterTheTable(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.Start(t)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "LOCK TABLE routes IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, public := testConfig(t, pool.Config().ConnString())
+	admin := freeAddr(t)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(runCtx, cfg, obs.NewLogger(io.Discard), admin) }()
+
+	waitStatus(t, "http://"+admin+"/healthz", http.StatusOK)
+	waitLockedQuery(t, pool)
+	if got, err := get(t, "http://"+admin+"/readyz"); err != nil || got != http.StatusServiceUnavailable {
+		t.Errorf("GET /readyz with the table locked = %d, %v; want 503", got, err)
+	}
+	assertStarting(t, done, public)
+
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, "http://"+public+"/anything", http.StatusNotFound)
+}
+
+// waitLockedQuery waits until some session is blocked on a lock: run reached the table load.
+func waitLockedQuery(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var n int
+		if err := pool.QueryRow(context.Background(), "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+	}
+	t.Fatal("run never reached the locked routes table")
+}
+
+// The start migrates the database itself: on one with no tables it still loads and serves (CA-26.1).
+func TestCA_26_1_StartMigratesAnEmptyDatabase(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.Start(t)
+	dsn := pool.Config().ConnString()
+	if err := db.MigrateDown(ctx, dsn); err != nil {
+		t.Fatal(err)
+	}
+	cfg, public := testConfig(t, dsn)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	admin := freeAddr(t)
+	go func() { _ = run(runCtx, cfg, obs.NewLogger(io.Discard), admin) }()
+
+	waitStatus(t, "http://"+public+"/anything", http.StatusNotFound)
+	var n int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM config_state").Scan(&n); err != nil || n != 1 {
+		t.Errorf("config_state rows = %d, %v; want 1", n, err)
+	}
+}
+
+// A table that cannot load ends the start with errTable and the public port never opens (CA-26.1).
+func TestCA_26_1_TableLoadFailureEndsStart(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.Start(t)
+	// The migrations are already applied, so nothing recreates it; LoadActive fails like on a broken schema.
+	if _, err := pool.Exec(ctx, "ALTER TABLE routes RENAME TO routes_gone"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, public := testConfig(t, pool.Config().ConnString())
+	done := make(chan error, 1)
+	admin := freeAddr(t)
+	go func() { done <- run(ctx, cfg, obs.NewLogger(io.Discard), admin) }()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, errTable) {
+			t.Fatalf("run() = %v, want errTable", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("run() went on without a route table")
+	}
+	if c, err := new(net.Dialer).DialContext(ctx, "tcp", public); err == nil {
+		_ = c.Close()
+		t.Error("public port open after the table failed")
 	}
 }

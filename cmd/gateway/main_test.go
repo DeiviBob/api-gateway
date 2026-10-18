@@ -32,6 +32,27 @@ func TestCA_26_1_InvalidConfigExitsNamingVariable(t *testing.T) {
 	}
 }
 
+// A database that does not answer ends the start with an ERROR line that names it (CA-26.1).
+func TestCA_26_1_DatabaseDownLogsError(t *testing.T) {
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	t.Setenv("POSTGRES_DSN", "postgres://u:p@"+down.Listener.Addr().String()+"/db?sslmode=disable&connect_timeout=2")
+	t.Setenv("JWT_SECRET", strings.Repeat("s", 32))
+	t.Setenv("ADMIN_TOKEN", strings.Repeat("a", 32))
+
+	var logs bytes.Buffer
+	if err := run(context.Background(), nil, downURL(t), &logs); err == nil {
+		t.Fatal("run() = nil with the database down")
+	}
+	var line struct{ Level, Error string }
+	if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
+		t.Fatalf("log = %q, want one JSON line: %v", logs.String(), err)
+	}
+	if line.Level != "ERROR" || !strings.HasPrefix(line.Error, "database unavailable") {
+		t.Errorf("log = %+v, want level ERROR starting with database unavailable", line)
+	}
+}
+
 // H-06: the flag must reach the check; a dropped branch would exit 0.
 func TestRunHealthcheckFlag(t *testing.T) {
 	healthy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))

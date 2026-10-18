@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/routing"
@@ -57,21 +58,28 @@ func (f *fakeRegistry) MarkAuditError(ctx context.Context, auditID string) error
 	if err := ctx.Err(); err != nil { // like a real transaction on an expired context
 		return err
 	}
+	if _, ok := ctx.Deadline(); !ok { // without a limit, a database that hangs would hold the request forever
+		return errors.New("MarkAuditError without a deadline")
+	}
 	f.marked = auditID
 	return nil
 }
 
 type fakeTables struct {
-	cur     *routing.Table
-	reloads int
-	err     error
-	block   bool // Reload waits until its context ends, like a database that does not answer
+	cur      *routing.Table
+	reloads  int
+	err      error
+	block    bool   // Reload waits until its context ends, like a database that does not answer
+	onReload func() // runs at the start of each Reload
 }
 
 func (f *fakeTables) Current() *routing.Table { return f.cur }
 
 func (f *fakeTables) Reload(ctx context.Context) error {
 	f.reloads++
+	if f.onReload != nil {
+		f.onReload()
+	}
 	if f.block {
 		<-ctx.Done()
 		return ctx.Err()
@@ -86,13 +94,21 @@ func (f *fakeTables) Reload(ctx context.Context) error {
 	return nil
 }
 
-type fakeDB struct{ block bool }
+type fakeDB struct {
+	block bool          // Ping waits until its context ends
+	delay time.Duration // Ping answers after delay, or fails if the deadline comes first
+}
 
 func (f fakeDB) Ping(ctx context.Context) error {
 	if f.block {
 		<-ctx.Done()
 		return ctx.Err()
 	}
+	if d, ok := ctx.Deadline(); ok && time.Until(d) <= f.delay { // an answer at the deadline is too late
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	time.Sleep(f.delay)
 	return nil
 }
 
@@ -154,6 +170,10 @@ func TestCA_24_1_MissingMalformedOrUnknownToken(t *testing.T) {
 	}
 	if e.reg.calls != 0 {
 		t.Error("register called without a valid token")
+	}
+	// The scheme is case-insensitive (RFC 9110 §11.1).
+	if w := call(e.h, "POST", "/gateway/register", "bearer "+adminTok, validBody); w.Code != http.StatusCreated {
+		t.Errorf("lower-case bearer: %d %q", w.Code, w.Body.String())
 	}
 }
 
@@ -233,6 +253,14 @@ func TestCA_32_1_HealthzWithoutTokenOrTable(t *testing.T) {
 	if w.Code != http.StatusOK || w.Body.Len() != 0 {
 		t.Errorf("%d %q", w.Code, w.Body.String())
 	}
+	// No dependency is checked: with a database that never answers it is still an immediate 200.
+	synctest.Test(t, func(t *testing.T) {
+		h := NewHandler(Deps{Tokens: allTokens, Registry: &fakeRegistry{}, Tables: &fakeTables{}, DB: fakeDB{block: true}})
+		start := time.Now()
+		if w := call(h, "GET", "/healthz", "", ""); w.Code != http.StatusOK || time.Since(start) != 0 {
+			t.Errorf("healthz with a hanging db: %d after %v", w.Code, time.Since(start))
+		}
+	})
 }
 
 func TestCA_32_2_And_32_3_Readyz(t *testing.T) {
@@ -253,6 +281,18 @@ func TestCA_32_2_And_32_3_Readyz(t *testing.T) {
 			t.Errorf("slow db: %d %q", w.Code, w.Body.String())
 		}
 	})
+	// The database must answer in < 1 s (CA-32.3).
+	for delay, want := range map[time.Duration]int{999 * time.Millisecond: 200, time.Second: 503} {
+		synctest.Test(t, func(t *testing.T) {
+			h := NewHandler(Deps{
+				Tokens: allTokens, Registry: &fakeRegistry{}, Tables: &fakeTables{cur: routing.NewTable(1, nil)},
+				DB: fakeDB{delay: delay}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			})
+			if w := call(h, "GET", "/readyz", "", ""); w.Code != want {
+				t.Errorf("db answering in %v: %d %q, want %d", delay, w.Code, w.Body.String(), want)
+			}
+		})
+	}
 }
 
 func TestCA_25_1_OnlyProbesAndMetricsBeforeTable(t *testing.T) {
@@ -268,7 +308,15 @@ func TestCA_25_1_OnlyProbesAndMetricsBeforeTable(t *testing.T) {
 
 func TestCA_16_1_And_16_8_RegisterReloadsBeforeResponding(t *testing.T) {
 	e := newEnv(t, allTokens, true)
-	w := call(e.h, "POST", "/gateway/register", "Bearer "+registerTok, validBody)
+	w := httptest.NewRecorder()
+	e.tables.onReload = func() {
+		if w.Body.Len() != 0 {
+			t.Errorf("responded before the reload: %q", w.Body.String())
+		}
+	}
+	r := httptest.NewRequestWithContext(context.Background(), "POST", "/gateway/register", strings.NewReader(validBody))
+	r.Header.Set("Authorization", "Bearer "+registerTok)
+	e.h.ServeHTTP(w, r)
 	if w.Code != http.StatusCreated || w.Body.String() != `{"status":"registered","routes":3}`+"\n" {
 		t.Fatalf("%d %q", w.Code, w.Body.String())
 	}
@@ -312,6 +360,21 @@ func TestRegisterErrors(t *testing.T) {
 	}
 	if e.reg.marked != "audit-1" {
 		t.Errorf("audit row not marked as error: %q", e.reg.marked)
+	}
+}
+
+// B-18: the audit update runs on its own context, so a client that hangs up after the commit still
+// gets its row marked as error when the rebuild fails (CA-23.1).
+func TestCA_23_1_ClientCancelStillMarksAuditError(t *testing.T) {
+	e := newEnv(t, allTokens, true)
+	e.tables.err = errors.New("db down")
+	ctx, cancel := context.WithCancel(context.Background())
+	e.reg.afterSaved = cancel
+	r := httptest.NewRequestWithContext(ctx, "POST", "/gateway/register", strings.NewReader(validBody))
+	r.Header.Set("Authorization", "Bearer "+adminTok)
+	e.h.ServeHTTP(httptest.NewRecorder(), r)
+	if e.reg.marked != "audit-1" {
+		t.Errorf("audit row not marked as error after the client left: %q", e.reg.marked)
 	}
 }
 

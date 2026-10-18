@@ -135,3 +135,31 @@ func TestReloadErrorKeepsCurrentTable(t *testing.T) {
 		t.Error("table lost on error")
 	}
 }
+
+// Reloads never overlap: two loads in flight could check against the same table and store the older
+// one last (CA-25.2). The first load waits long enough for a second, unserialized one to enter.
+func TestCA_25_2_ConcurrentReloadsAreSerialized(t *testing.T) {
+	var calls, inFlight atomic.Int64
+	var overlapped atomic.Bool
+	firstIn := make(chan struct{})
+	rl := NewReloader(func(context.Context) (int64, []catalog.Route, error) {
+		if inFlight.Add(1) > 1 {
+			overlapped.Store(true)
+		}
+		defer inFlight.Add(-1)
+		v := calls.Add(1)
+		if v == 1 {
+			close(firstIn)
+			time.Sleep(100 * time.Millisecond)
+		}
+		return v, nil, nil
+	})
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = rl.Reload(context.Background()) })
+	<-firstIn
+	wg.Go(func() { _ = rl.Reload(context.Background()) })
+	wg.Wait()
+	if overlapped.Load() || rl.Current().Version != 2 {
+		t.Errorf("overlapped=%v version=%d, want serialized reloads ending at 2", overlapped.Load(), rl.Current().Version)
+	}
+}
