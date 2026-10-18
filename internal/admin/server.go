@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/deivi/api-gateway/internal/apikeys"
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/platform/httpx"
 	"github.com/deivi/api-gateway/internal/routing"
@@ -27,6 +28,13 @@ type Registrar interface {
 	MarkAuditError(ctx context.Context, auditID string) error
 }
 
+// APIKeys is satisfied by *apikeys.Store.
+type APIKeys interface {
+	Create(ctx context.Context, in apikeys.CreateInput, actor, requestID string) (apikeys.Created, error)
+	List(ctx context.Context) ([]apikeys.Key, error)
+	Revoke(ctx context.Context, id, actor, requestID string) error
+}
+
 // Tables is satisfied by *routing.Reloader.
 type Tables interface {
 	Current() *routing.Table
@@ -42,6 +50,7 @@ type Pinger interface {
 type Deps struct {
 	Tokens       Tokens
 	Registry     Registrar
+	APIKeys      APIKeys
 	Tables       Tables
 	DB           Pinger
 	MaxBodyBytes int64
@@ -66,6 +75,9 @@ func NewHandler(d Deps) http.Handler {
 	api.HandleFunc("PUT /gateway/routes/{id}/upstreams", s.replaceUpstreams)
 	api.HandleFunc("DELETE /gateway/services/{name}", s.deleteService)
 	api.HandleFunc("POST /gateway/services/{name}/deactivate", s.deactivateService)
+	api.HandleFunc("POST /gateway/apikeys", s.createAPIKey)
+	api.HandleFunc("GET /gateway/apikeys", s.listAPIKeys)
+	api.HandleFunc("DELETE /gateway/apikeys/{id}", s.revokeAPIKey)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)

@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 61 / 102 tareas (T y B)
+**Progreso:** 62 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -352,12 +352,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: Fase 2
   - Nota: `platform/redisx/client.go`: `New(addr, pass)` con dial, lectura, escritura y espera del pool en `HotTimeout` = 50 ms, sin reintentos (`MaxRetries: -1`, `DialerRetries: 1`) y `ContextTimeoutEnabled` (opciones verificadas en el código de go-redis v9.23.0): con Redis colgado una operación termina en ~50 ms (test con un socket que no responde). `Connect` hace un ping y, si falla, log ERROR; `Reconnect` reintenta con backoff 100 ms → 2 s hasta que responde (log INFO `redis connected`) o termina el contexto; el cliente ya reconecta solo en el comando siguiente, así que esto solo avisa. `app.run`: Redis después de las migraciones y antes de la tabla (CA-26.1); la goroutine de reconexión vive en un contexto que se cancela al salir de `run`. Integración (Postgres real + miniredis levantado después en la misma dirección): arranca con Redis caído, `/readyz` 200 y luego se conecta. `testConfig` apunta Redis a un puerto libre. Dependencias nuevas: `redis/go-redis/v9` v9.23.0 y `alicebob/miniredis/v2` v2.40.0 (tests), previstas en §2. Sin atajos `ponytail:`.
 
-- [ ] **T-30** — API keys: crear, listar y revocar · M
+- [x] **T-30** — API keys: crear, listar y revocar · M
   - Qué: `apikeys`: `gw_` + 64 hex de `crypto/rand`, SHA-256 en la base, validaciones, listado sin clave ni hash, revocación con borrado de caché `apikey:<hash>`; endpoints en `admin` con auditoría sin secretos.
   - Cubre: HU-21 (CA-21.1 a CA-21.4)
   - Archivos: `internal/apikeys/{key.go,repo.go,service.go}`, `internal/admin/apikeys.go`, tests de integración
   - Hecho cuando: tests de integración por CA; la auditoría no contiene la clave ni el hash.
   - Depende de: T-29
+  - Nota: `apikeys/key.go`: `generate` (`gw_` + hex de 32 bytes de `crypto/rand`), `Hash` (SHA-256 hex), `CacheKey` (`apikey:<hash>`). `apikeys/store.go`: `Store{DB, Cache redis.Cmdable, Now, Log}`, `Key` (vista de listado sin clave ni hash, fechas UTC), `ErrInvalid`/`ErrNotFound`, `invalidateCache` (un error de Redis se loguea en ERROR y la operación sigue: el cambio ya está guardado y la entrada vence en 60 s). `apikeys/service.go`: `Create` (valida y guarda el hash con su auditoría `apikey.create` en la misma transacción; `after` sin `key_hash`), `List` (`json_agg` por `created_at DESC`, `[]` vacío), `Revoke` (`FOR UPDATE`, `is_active = false`, auditoría `apikey.revoke` con `before`/`after`, borra la caché después del commit). Admin: `Deps.APIKeys`, `POST/GET/DELETE /gateway/apikeys` (sin recarga de tabla: las claves no están en ella); 404 `api key not found` también con id mal formado. Supuestos (la spec solo dice 400): falta `name` → `invalid request body`; `invalid service_id` (formato o inexistente, por FK 23503), `invalid expires_at: must be in the future` (también igual a ahora), `invalid rate_limit_rpm`, scope vacío → `invalid scopes`; revocar una ya revocada vuelve a dar 200. Auditar los 400/401/403 es de T-44. `app` arma el cliente Redis antes del servidor de administración (conecta perezoso) y le pasa el `Store`. Sin atajos `ponytail:`. Observación: en una corrida de toda la integración en paralelo falló una vez `routing` (no se reprodujo en 10 corridas; probable p99 de RNF-01 bajo carga), ajeno a esta tarea.
 
 - [ ] **T-31** — API keys en el pipeline · M
   - Qué: proveedor `apikey`: `X-API-Key` o `?api_key=` (se quita de la query), caché 60 s (incluye "no existe"), fallback a la base con Redis caído, motivos 401, restricción por `service_id` (403 antes que scopes), `last_used_at` en segundo plano (timeout 2 s).

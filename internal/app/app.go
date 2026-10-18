@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/deivi/api-gateway/internal/admin"
+	"github.com/deivi/api-gateway/internal/apikeys"
 	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/config"
@@ -55,10 +56,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 		return catalog.LoadActive(ctx, pool)
 	})
 
+	// Like the pool, the Redis client connects lazily; it is pinged after the migrations (CA-26.1).
+	rdb := redisx.New(cfg.RedisAddr, cfg.RedisPass)
+	defer func() { _ = rdb.Close() }()
+	keys := apikeys.NewStore(pool, rdb, log)
+
 	errc := make(chan error, 2)
 	adminSrv, err := serve(ctx, adminAddr, admin.NewHandler(admin.Deps{
 		Tokens:       admin.Tokens{Admin: cfg.AdminToken, Readonly: cfg.AdminReadonlyToken, Register: cfg.RegisterToken},
 		Registry:     catalog.NewRegistry(pool, cfg.MaxBodyBytes),
+		APIKeys:      keys,
 		Tables:       tables,
 		DB:           pool,
 		MaxBodyBytes: cfg.MaxBodyBytes,
@@ -79,8 +86,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 		return fmt.Errorf("%w: %w", errMigrations, err)
 	}
 	// Redis is optional at start: without it the gateway runs degraded and reconnects (CA-26.2, S-08).
-	rdb := redisx.New(cfg.RedisAddr, cfg.RedisPass)
-	defer func() { _ = rdb.Close() }()
 	bg, stopBG := context.WithCancel(ctx)
 	defer stopBG()
 	if !redisx.Connect(ctx, rdb, log) {
