@@ -23,7 +23,7 @@ func (e discoveryError) Is(target error) bool { return target == ErrDiscovery }
 // DiscoveredRoute is one operation of the OpenAPI spec; the extensions x-gateway-* arrive in T-20.
 type DiscoveredRoute struct {
 	Method      string // upper case
-	PathPattern string // public_prefix + spec path
+	PathPattern string // spec path; withPrefix adds the public_prefix
 }
 
 // Keys of a path item that are operations; the rest (parameters, summary, servers…) is ignored (CA-17.4).
@@ -38,7 +38,7 @@ type openAPI struct {
 
 // discover downloads <upstreamURL>/openapi.json and lists its operations (CA-17.1).
 // The reasons never include the URL, which may carry credentials (RNF-07).
-func discover(ctx context.Context, client *http.Client, upstreamURL, prefix string, maxBody int64) ([]DiscoveredRoute, string, error) {
+func discover(ctx context.Context, client *http.Client, upstreamURL string, maxBody int64) ([]DiscoveredRoute, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(upstreamURL, "/")+"/openapi.json", nil)
 	if err != nil {
 		return nil, "", discoveryError("invalid upstream_url")
@@ -73,13 +73,9 @@ func discover(ctx context.Context, client *http.Client, upstreamURL, prefix stri
 		if !strings.HasPrefix(path, "/") {
 			return nil, "", discoveryError(fmt.Sprintf("invalid path %q", path))
 		}
-		pattern := prefix + path
-		if path == "/" && prefix != "" {
-			pattern = prefix
-		}
 		for key := range item {
 			if m := strings.ToLower(key); slices.Contains(httpMethods, m) {
-				routes = append(routes, DiscoveredRoute{Method: strings.ToUpper(m), PathPattern: pattern})
+				routes = append(routes, DiscoveredRoute{Method: strings.ToUpper(m), PathPattern: path})
 			}
 		}
 	}
@@ -87,4 +83,12 @@ func discover(ctx context.Context, client *http.Client, upstreamURL, prefix stri
 		return strings.Compare(a.PathPattern+" "+a.Method, b.PathPattern+" "+b.Method)
 	})
 	return routes, spec.Info.Version, nil
+}
+
+// withPrefix builds the path_pattern of a spec path; "/" under a prefix is the prefix itself (CA-17.1).
+func withPrefix(prefix, path string) string {
+	if path == "/" && prefix != "" {
+		return prefix
+	}
+	return prefix + path
 }

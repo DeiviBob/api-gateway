@@ -94,7 +94,7 @@ ON CONFLICT (name) DO UPDATE SET
     health_fail_threshold = COALESCE($9::int, services.health_fail_threshold),
     initial_weight        = COALESCE($10::int, services.initial_weight),
     is_active = true, deactivated_by = NULL, registered_at = now()
-RETURNING id, to_jsonb(services.*)`
+RETURNING id, COALESCE(public_prefix, ''), to_jsonb(services.*)`
 
 // discoveryTimeout is the limit of the openapi.json download (CA-17.1).
 const discoveryTimeout = 10 * time.Second
@@ -120,13 +120,9 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 	}
 	var found []DiscoveredRoute
 	if in.AutoDiscover == nil || *in.AutoDiscover {
-		prefix := ""
-		if in.PublicPrefix != nil {
-			prefix = *in.PublicPrefix
-		}
 		var specVersion string
 		var err error
-		if found, specVersion, err = discover(ctx, r.HTTP, in.UpstreamURL, prefix, r.MaxBodyBytes); err != nil {
+		if found, specVersion, err = discover(ctx, r.HTTP, in.UpstreamURL, r.MaxBodyBytes); err != nil {
 			return RegisterResult{}, err
 		}
 		if in.Version == nil && specVersion != "" { // the body wins over info.version (CA-16.7)
@@ -140,14 +136,14 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("catalog: lock service %q: %w", in.Name, err)
 		}
-		var id string
+		var id, prefix string // prefix is the effective one: sent or stored (CA-16.5)
 		var after []byte
 		err = tx.QueryRow(ctx, upsertService, in.Name, in.UpstreamURL, in.Version, in.PublicPrefix, in.HealthPath,
-			in.APIVersion, in.CBMaxFailures, in.CBCooldownSeconds, in.HealthFailThreshold, in.InitialWeight).Scan(&id, &after)
+			in.APIVersion, in.CBMaxFailures, in.CBCooldownSeconds, in.HealthFailThreshold, in.InitialWeight).Scan(&id, &prefix, &after)
 		if err != nil {
 			return fmt.Errorf("catalog: upsert service %q: %w", in.Name, err)
 		}
-		if err := insertDiscovered(ctx, tx, id, found); err != nil {
+		if err := insertDiscovered(ctx, tx, id, prefix, found); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM routes WHERE service_id = $1`, id).Scan(&res.Routes); err != nil {
@@ -186,11 +182,11 @@ func bumpVersion(ctx context.Context, tx pgx.Tx) (int64, error) {
 
 // insertDiscovered adds the routes of the spec that do not exist yet, with the defaults of CA-17.1/17.8.
 // shortcut: no update or delete of existing routes (pinned_fields, manual routes, prefix change); T-21 does the full sync.
-func insertDiscovered(ctx context.Context, tx pgx.Tx, serviceID string, found []DiscoveredRoute) error {
+func insertDiscovered(ctx context.Context, tx pgx.Tx, serviceID, prefix string, found []DiscoveredRoute) error {
 	for _, d := range found {
 		_, err := tx.Exec(ctx, `INSERT INTO routes (service_id, source, path_pattern, upstream_url, upstream_urls, allowed_methods, weight)
 			SELECT id, 'openapi', $2, upstream_url, ARRAY[upstream_url], ARRAY[$3::text], initial_weight FROM services WHERE id = $1
-			ON CONFLICT (service_id, path_pattern, allowed_methods) DO NOTHING`, serviceID, d.PathPattern, d.Method)
+			ON CONFLICT (service_id, path_pattern, allowed_methods) DO NOTHING`, serviceID, withPrefix(prefix, d.PathPattern), d.Method)
 		if err != nil {
 			return fmt.Errorf("catalog: insert route %s %s: %w", d.Method, d.PathPattern, err)
 		}

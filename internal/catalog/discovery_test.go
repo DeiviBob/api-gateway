@@ -34,10 +34,10 @@ func serve(t *testing.T, status int, body string) string {
 	return srv.URL
 }
 
-func pairs(rs []DiscoveredRoute) []string {
+func pairs(prefix string, rs []DiscoveredRoute) []string {
 	var out []string
 	for _, r := range rs {
-		out = append(out, r.Method+" "+r.PathPattern)
+		out = append(out, r.Method+" "+withPrefix(prefix, r.PathPattern))
 	}
 	return out
 }
@@ -48,16 +48,16 @@ func TestCA_17_1_And_17_4_PathPatternAndIgnoredKeys(t *testing.T) {
 		"/api/v1/orders": {"GET /api/v1/orders", "GET /api/v1/orders/orders", "POST /api/v1/orders/orders", "DELETE /api/v1/orders/orders/{id}"},
 		"":               {"GET /", "GET /orders", "POST /orders", "DELETE /orders/{id}"},
 	}
+	got, version, err := discover(context.Background(), http.DefaultClient, url, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version != "2.0.1" {
+		t.Errorf("version = %q", version)
+	}
 	for prefix, want := range cases {
-		got, version, err := discover(context.Background(), http.DefaultClient, url, prefix, 1<<20)
-		if err != nil {
-			t.Fatalf("prefix %q: %v", prefix, err)
-		}
-		if g := pairs(got); !slices.Equal(g, want) {
+		if g := pairs(prefix, got); !slices.Equal(g, want) {
 			t.Errorf("prefix %q: got %v, want %v", prefix, g, want)
-		}
-		if version != "2.0.1" {
-			t.Errorf("version = %q", version)
 		}
 	}
 }
@@ -89,7 +89,7 @@ func TestCA_17_5_DownloadFailures(t *testing.T) {
 		"path without slash": {serve(t, 200, `{"paths":{"x":{"get":{}}}}`), http.DefaultClient, 1 << 20},
 	}
 	for name, c := range cases {
-		_, _, err := discover(context.Background(), c.client, c.url, "", c.maxLen)
+		_, _, err := discover(context.Background(), c.client, c.url, c.maxLen)
 		if name == "no paths" { // a valid spec with no operations is not a failure
 			if err != nil {
 				t.Errorf("%s: %v", name, err)
@@ -105,14 +105,12 @@ func TestCA_17_5_DownloadFailures(t *testing.T) {
 	}
 }
 
-// B-15: a key without "/" fails with or without a prefix; with "/api" it would have become /apix.
+// B-15: a key without "/" fails; under "/api" it would have become /apix.
 func TestCA_17_5_PathWithoutSlash(t *testing.T) {
 	url := serve(t, 200, `{"paths":{"x":{"get":{}}}}`)
-	for _, prefix := range []string{"", "/api"} {
-		_, _, err := discover(context.Background(), http.DefaultClient, url, prefix, 1<<20)
-		if err == nil || err.Error() != `registration failed: invalid path "x"` {
-			t.Errorf("prefix %q: err = %v", prefix, err)
-		}
+	_, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20)
+	if err == nil || err.Error() != `registration failed: invalid path "x"` {
+		t.Errorf("err = %v", err)
 	}
 }
 

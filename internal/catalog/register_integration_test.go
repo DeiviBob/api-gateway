@@ -7,9 +7,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/deivi/api-gateway/internal/catalog"
@@ -237,5 +239,28 @@ func TestCA_17_5_FailedDiscoveryChangesNothing(t *testing.T) {
 		Scan(&services, &audits, &version)
 	if err != nil || services != 0 || audits != 0 || version != 0 {
 		t.Errorf("services=%d audits=%d version=%d, %v", services, audits, version, err)
+	}
+}
+
+// B-20: a re-register without public_prefix keeps the stored one (CA-16.5) and discovers under it.
+func TestCA_16_5_ReRegisterWithoutPrefixDiscoversUnderStoredPrefix(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	url := openapiServer(t, spec)
+	reg := catalog.NewRegistry(pool, 1<<20)
+	if _, err := reg.Register(ctx, catalog.RegisterInput{Name: "orders", UpstreamURL: url, PublicPrefix: ptr("/api/v1/orders")}, "register", "r"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := reg.Register(ctx, catalog.RegisterInput{Name: "orders", UpstreamURL: url}, "register", "r")
+	if err != nil || res.Routes != 3 {
+		t.Fatalf("re-register = %+v, %v", res, err)
+	}
+	rows, err := pool.Query(ctx, `SELECT allowed_methods[1] || ' ' || path_pattern FROM routes ORDER BY path_pattern, allowed_methods`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if want := []string{"GET /api/v1/orders", "GET /api/v1/orders/orders", "POST /api/v1/orders/orders"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("routes = %v, %v; want %v", got, err, want)
 	}
 }
