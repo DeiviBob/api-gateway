@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 32 / 80 tareas
+**Progreso:** 47 / 101 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -681,6 +681,65 @@ Bugs `B-xx` registrados por `/arreglar`.
 - [x] **B-19** — Un `DELETE` de ruta podía dejar un prefijo anidado prohibido (RN-27) y bloquear con 409 toda escritura posterior de los dos servicios · causa: `DeleteRoute` no corría `checkPrefixConflicts` (supuesto de T-16: CA-18.10 solo nombraba alta y edición), así que borrar la última ruta profunda de un lado del canary dejaba la del otro dentro de su prefijo (H-01 de la novena verificación) · arreglo: `DeleteRoute` bloquea el servicio (mismo orden que `UpdateRoute`) y corre el chequeo tras `bumpVersion`; admin ya lo traduce a 409 · test: `internal/catalog/conflict_integration_test.go` (`TestRN_27_DeleteThatLeavesNestedPrefixChangesNothing`)
 - [x] **B-20** — Un re-`register` sin `public_prefix` conservaba el prefijo guardado (CA-16.5) pero descubría las rutas sin él: quedaba una ruta `/` que atrapaba el tráfico sin ruta, o 409 si había otros servicios · causa: `Register` pasaba a `discover` solo el prefijo del body, antes de la transacción, sin mirar el guardado (H-01 de la décima verificación) · arreglo: `discover` devuelve los paths del spec y `insertDiscovered` les aplica (`withPrefix`) el `public_prefix` efectivo que devuelve el upsert, dentro de la misma transacción · test: `internal/catalog/register_integration_test.go` (`TestCA_16_5_ReRegisterWithoutPrefixDiscoversUnderStoredPrefix`)
 
+- [ ] **B-21** — Una query en `upstream_url` (p. ej. `?api_key=`) llega a `services`, `routes`, `audit_log.after` y al `GET /gateway/routes` del token readonly, contra RNF-07 · S · causa: `RegisterInput.validate` rechaza userinfo pero no `RawQuery`, `Fragment` ni `Opaque` (H-12 de la undécima verificación, Alto)
+  - Qué: `validate` rechaza `upstream_url` con query, fragmento u opaco → 400 `invalid upstream_url`; lo mismo para `upstream_url`/`upstream_urls` del alta y edición de rutas si se aceptan ahí.
+  - Cubre: RNF-07, CA-16.4 · `docs/05-verificacion.md` (H-12)
+  - Archivos: `internal/catalog/register.go`, `routes.go` (si aplica), `register_test.go`
+  - Hecho cuando: test de tabla con `?api_key=x`, `#f`, `?` vacío y `http:opaque` → 400, y un test de que un 400 no deja fila en `audit_log`.
+
+## Fase 8 · Refinamiento
+Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan en la matriz de `docs/05-verificacion.md`.
+
+**Requisito de la fase (condiciones de entrega):** hasta que se cumplan, cualquier entrega se hace con estas restricciones, anotadas en `docs/06-entrega.md`:
+- El gateway no se expone a internet hasta que estén hechas T-25 (Auth) y T-38/T-47 (timeouts) (H-07, H-09).
+- No se cambia el `public_prefix` de un servicio ya registrado hasta T-21 (CA-17.10): las rutas viejas pierden el strip (H-27).
+
+- [ ] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
+  - Qué (H-04):
+    - B-20: re-register sin `public_prefix` después de borrar una ruta y con una operación nueva en el spec (espera la ruta recreada y la nueva bajo el prefijo guardado, cubre CA-18.6); re-register con un prefijo nuevo (rutas nuevas bajo el enviado, sin asertar sobre las viejas hasta T-21); discovery sin prefijo de punta a punta; un segundo servicio presente al re-registrar (sin 409).
+    - S-35 en las 4 escrituras: `FOR UPDATE` de `config_state` desde otra sesión y espera visible en `pg_stat_activity`.
+    - `DeleteRoute`: sin el lock del servicio; 409 del `DELETE` por HTTP (fila `delete conflict` en `TestCA_18_RouteWriteErrors`); borrar la última ruta de un servicio; caso unitario "lado corto sin la profunda".
+    - De la novena: roles sobre `/gateway/routes` (token `register` → 403), copia de campos no enviados en PATCH, contenido de `before`/`after`, métodos no alfabéticos, `TestCA_25_2` sin `Sleep`.
+  - Cubre: CA-16.5, CA-17.1, CA-18.4, CA-18.6, CA-18.10, CA-23.1, CA-24.x, CA-25.2, RN-27 (S-35)
+  - Archivos: `internal/catalog/*_test.go`, `internal/admin/*_test.go`, `internal/routing/reloader_test.go`
+  - Hecho cuando: las mutaciones de §3 de la décima y la undécima verificación ("el re-register no descubre", "usar el prefijo guardado", S-35 antes de `bumpVersion`, `DeleteRoute` sin lock) dan rojo con `go test -overlay`; suite completa en verde.
+  - Depende de: B-20
+
+- [ ] **T-76** — `public_prefix: "/"` no borra el prefijo · S · [P]
+  - Qué (H-28): decidir y anotar el supuesto: rechazar `"/"` en `validate` (400 `invalid public_prefix`) o guardarlo como `NULL` (`NULLIF($4, '')`), para que "sin prefijo" tenga una sola representación.
+  - Cubre: CA-16.4, CA-16.5
+  - Archivos: `internal/catalog/register.go`, `register_test.go`
+  - Hecho cuando: test del caso `"/"` en alta y en re-register; ninguna fila con `public_prefix = ''`.
+  - Depende de: —
+
+- [!] **T-77** — Credencial de `register` atada al servicio · M
+  - Qué (H-29): hoy el único token `register` puede re-registrar cualquier nombre con otro `upstream_url` o reactivar un servicio desactivado a mano. Cambia RN-07 y la arquitectura §seguridad ("`register` es de confianza"), así que primero va por `/cambio`; opciones: token por servicio, o que `register` no cambie `upstream_url` de un servicio existente sin `admin`.
+  - Cubre: lo que defina el `/cambio`
+  - Archivos: lo que defina el `/cambio`
+  - Hecho cuando: `/cambio` aprobado y sus CA con test.
+  - Depende de: `/cambio` (bloqueada hasta entonces)
+
+- [ ] **T-78** — Tope de operaciones por spec e inserción en lote · S · [P]
+  - Qué (H-30): tope de operaciones por `openapi.json` (supuesto: 1 000, constante con nombre) → 502 `registration failed: too many operations`; `insertDiscovered` con un solo `INSERT … SELECT … unnest($2::text[], $3::text[]) ON CONFLICT DO NOTHING`.
+  - Cubre: CA-17.1, CA-17.5
+  - Archivos: `internal/catalog/discovery.go`, `register.go`, `discovery_test.go`, `register_integration_test.go`
+  - Hecho cuando: test del spec con 1 001 operaciones → 502 sin cambios en la base; los tests de discovery e integración de T-09/T-10 siguen en verde.
+  - Depende de: —
+
+- [ ] **T-79** — Partes propias de CA-18.1 y CA-18.2 · S · [P]
+  - Qué (H-02, H-03, H-17): enteros fuera de `int4` y `\x00` → 400 en vez de 500, con tope de `retry_count` y `timeout_ms`; `host`, `canary_match`, `ip_*` y `cache_enabled` → 400 `field "<campo>" is not supported yet` hasta T-49; el 400 por tipo nombra el campo (`*json.UnmarshalTypeError`).
+  - Cubre: CA-18.1, CA-18.2
+  - Archivos: `internal/catalog/routes.go`, `register.go`, `internal/admin/routes.go`, tests
+  - Hecho cuando: un test por cada caso; CA-18.1 y CA-18.2 quedan ✅ salvo lo de T-49+.
+  - Depende de: —
+
+- [ ] **T-80** — Cerrar los ⚠️ de la matriz de verificación · S
+  - Qué: confirmar, al terminar cada tarea dueña, que su parte del CA tiene test y que la matriz queda en ✅: CA-18.6 (T-75, T-21), CA-18.9 (T-22), CA-25.6 (T-33), CA-26.1 (T-29, T-41), CA-32.3 (T-47), CA-33.2 (T-48), RNF-07 (B-21), CA-18.1/18.2 (T-79, T-49+).
+  - Cubre: los CA listados
+  - Archivos: `docs/05-verificacion.md`
+  - Hecho cuando: una `/verificar` sin ⚠️ propios en esos CA.
+  - Depende de: T-75, T-79, B-21 y las tareas dueñas nombradas
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |
@@ -717,7 +776,7 @@ Bugs `B-xx` registrados por `/arreglar`.
 | CA-17.1, 17.4, 17.5 | T-10 |
 | CA-17.2, 17.3, 17.6 | T-20 |
 | CA-17.7 – CA-17.11 | T-21 |
-| CA-18.1, 18.2, 18.6, 18.7, 18.8, 18.9 | T-16 |
+| CA-18.1, 18.2, 18.6, 18.7, 18.8, 18.9 | T-16 (CA-18.1/18.2 también T-79; CA-18.6 también T-75) |
 | CA-18.3 | T-16, T-17 |
 | CA-18.4, 18.5 | T-17 |
 | CA-18.10 | T-16, T-17 |
@@ -786,3 +845,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.3 | 2026-10-18 | Detalle: octava `/verificar` de la Fase 1 (APTO con condiciones): se agrega T-74 (tests: H-04 a H-06, H-09 a H-12, H-18, H-31); CA-33.2 queda parcial en T-14 y se suma a T-48 (H-07). |
 | 1.3 | 2026-10-18 | Detalle: B-19 (H-01 de la novena verificación): el `DELETE` de ruta corre el chequeo de RN-27; se corrige el supuesto de T-16. |
 | 1.3 | 2026-10-18 | Detalle: B-20 (H-01 de la décima verificación): el re-`register` sin `public_prefix` descubre bajo el prefijo guardado. |
+| 1.3 | 2026-10-18 | Detalle: undécima `/verificar` (H-12 subido a Alto por el usuario): se agregan B-21 (H-12, RNF-07) y la Fase 8 · Refinamiento con T-75 (H-04), T-76 (H-28), T-77 (H-29, bloqueada hasta `/cambio`), T-78 (H-30), T-79 (H-02, H-03, H-17) y T-80 (⚠️ de la matriz); las condiciones de entrega quedan como requisito de la fase. |

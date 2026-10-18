@@ -1,6 +1,6 @@
 # Verificación — API Gateway
 
-> Resultado: APTO con condiciones | Fecha: 2026-10-18
+> Resultado: NO APTO | Fecha: 2026-10-18
 > Alcance: todo lo implementado: Fase 0, Fase 1 (T-06 a T-14, T-72, T-74, B-10 a B-18), de la Fase 2 T-16, T-17 y T-73, B-19 y B-20 (HU-01, HU-04, HU-16 con CA-16.9, HU-17 parcial, HU-18, CA-23.1, HU-24, HU-25 parcial, CA-26.1/26.3/26.4, HU-27, CA-28.4, HU-32 parcial, HU-33, RN-25, RN-27, RNF-01, RNF-07, RNF-10) · Spec v1.4 · Última tarea incluida: B-20
 
 Undécima verificación. Lo nuevo desde la décima (`69d6b8e`) es B-20 (`49d31df`): un re-register sin `public_prefix` descubre las rutas bajo el prefijo guardado. La décima (NO APTO por H-01) quedó en git.
@@ -54,10 +54,10 @@ Undécima verificación. Lo nuevo desde la décima (`69d6b8e`) es B-20 (`49d31df
 | CA-33.2 | `TestCA_33_2_…`, manual §3 | ⚠️ | Prometheus es de T-48 |
 | CA-33.3 | Revisión de `README.md` y `compose.yaml` | ✅ | |
 | RNF-01 | `TestRNF_01_LookupP99`, `BenchmarkLookup1000`, depguard | ✅ | El benchmark no mide el peor caso ni el 404 (H-23) |
-| RNF-07 | `TestConfig_*`, revisión de seguridad | ⚠️ | Una query en `upstream_url` llega a `audit_log` y al GET de rutas (H-12) |
+| RNF-07 | `TestConfig_*`, revisión de seguridad | ❌ | Una query en `upstream_url` llega a `audit_log` y al GET de rutas (H-12, B-21) |
 | RNF-10 | `TestRNF_10_UpstreamPool` | ✅ | |
 
-**Resumen:** 28 ✅ · 0 ❌ · 10 ⚠️ (CA-18.1, 18.2, 18.6 y RNF-07 tienen partes propias sin cubrir en H-02, H-03, H-04 y H-12; el resto son partes asignadas a T-21, T-22, T-29/T-41, T-33, T-47, T-48 y T-49+)
+**Resumen:** 28 ✅ · 1 ❌ · 9 ⚠️ (RNF-07 ❌ por H-12; CA-18.1, 18.2 y 18.6 tienen partes propias sin cubrir en H-02, H-03 y H-04; el resto son partes asignadas a T-21, T-22, T-29/T-41, T-33, T-47, T-48 y T-49+)
 
 ## 3. Prueba manual
 Compose con `docker compose -p verif --env-file <secretos generados> up -d --build --wait`; un `openapi.json` servido desde el host (`/` y `/orders` GET+POST) con log de pedidos; después `down -v`. Los pasos de RN-27 y B-19 de la décima no cambiaron de código y no se repitieron.
@@ -92,7 +92,7 @@ Compose con `docker compose -p verif --env-file <secretos generados> up -d --bui
 | H-09 | Medio | Sin timeouts de servidor, sin `ResponseHeaderTimeout` y sin tope de body | `proxy.go:17-23`, `app.go:103` | T-38/T-47; condición de entrega |
 | H-10 | Medio | El e2e no corre en CI, CA-33.1 necesita internet y usa puertos fijos | `test/e2e/smoke_test.go:23` | Job de CI, skip sin internet, puertos por variable |
 | H-11 | Medio | `ReverseProxy` sin `BufferPool` | `proxy.go:28` | `sync.Pool`, medir con `-benchmem` |
-| H-12 | Medio | `upstream_url` acepta query y fragmento: un `?api_key=` queda en `services`, `routes`, `audit_log.after` y en el `GET /gateway/routes` que lee el token readonly. El código rechaza userinfo citando RNF-07 ("query string y credenciales fuera de … auditoría") pero no la query | `register.go:55-58`, `:97`; `route.go:68`; auditor | Rechazar `RawQuery`, `Fragment`, `Opaque` (una condición). Si RNF-07 se lee como aplicable a `upstream_url`, es **Alto** (§6) |
+| H-12 | Alto | `upstream_url` acepta query y fragmento: un `?api_key=` queda en `services`, `routes`, `audit_log.after` y en el `GET /gateway/routes` que lee el token readonly. El código rechaza userinfo citando RNF-07 ("query string y credenciales fuera de … auditoría") pero no la query | `register.go:55-58`, `:97`; `route.go:68`; auditor | B-21: rechazar `RawQuery`, `Fragment`, `Opaque` (una condición). El usuario lo subió a Alto: RNF-07 alcanza a `upstream_url` |
 | H-13 | Medio | SSRF de `register`: sigue redirects, el 502 lleva el error de red y `invalid path %q` devuelve claves de la respuesta interna; con query (H-12) el GET va a cualquier ruta interna; el proxy resuelve el host en cada request (DNS rebinding hacia loopback o metadata) | `discovery.go:41-56`, `:73`; auditor | `CheckRedirect` + motivo genérico; `net.Dialer.Control` compartido que rechace loopback, link-local y el 9090 (junto con H-26) |
 | H-14 | Medio | Re-registrar con otro `upstream_url` no mueve el tráfico de las rutas `openapi` | Séptima H-15 | T-21 |
 | H-15 | Bajo | En PATCH, `null` fija el campo sin cambiarlo; `allowed_methods: null` abre todos los métodos | `routes.go:215-228` | Fijar solo claves no `null` |
@@ -120,14 +120,14 @@ Compose con `docker compose -p verif --env-file <secretos generados> up -d --bui
 | Nuevos | H-27 a H-30 |
 
 ## 6. Conclusión
-**APTO con condiciones.** Sin ❌ y sin hallazgos Críticos ni Altos abiertos. B-20 cerró el H-01 de la décima: un re-register sin `public_prefix` descubre bajo el prefijo guardado, comprobado con test, contra el compose y con un canary y otro servicio presentes.
+**NO APTO** por un ❌ (RNF-07) y un Alto (H-12): una query en `upstream_url` (p. ej. `?api_key=`) queda en `audit_log` y la ve el token readonly en el GET de rutas. RNF-07 pide la query fuera de la auditoría. El usuario subió H-12 a Alto; se corrige con B-21.
 
-**Decidilo vos:** hay dos puntos que, según cómo se lean, pasan a Alto y vuelven NO APTO:
-1. **H-04 (B-20):** el revisor de tests marcó Alto que un re-register que no descubra nada pase los tests. Lo bajé a Medio porque el código descubre bien (§3), con el mismo criterio que S-35 en la décima.
-2. **H-12 / RNF-07:** si RNF-07 ("query string … fuera de … auditoría") alcanza a `upstream_url`, que una `?api_key=` llegue a `audit_log` y al GET de rutas es un incumplimiento de RNF-07, o sea Alto. Se arregla con una condición en `validate`.
+B-20 cerró el H-01 de la décima: un re-register sin `public_prefix` descubre bajo el prefijo guardado, comprobado con test, contra el compose y con un canary y otro servicio presentes.
 
-Condiciones de entrega:
+H-04 queda en Medio por decisión del usuario (el revisor de tests marcó Alto que un re-register que no descubra nada pase los tests; el código descubre bien, §3). Va a T-75.
+
+Para volver a APTO alcanza con B-21. Lo demás quedó en la Fase 8 · Refinamiento de `04-tareas.md` (T-75 a T-80), con estas condiciones de entrega como requisito:
 - No se expone a internet hasta T-25 (Auth) y T-38/T-47 (timeouts) (H-07, H-09).
-- No se cambia el `public_prefix` de un servicio registrado hasta T-21 (H-27), porque las rutas viejas pierden el strip.
+- No se cambia el `public_prefix` de un servicio registrado hasta T-21 (H-27).
 
-H-24, H-18 y H-29 piden una decisión de spec (`/cambio`). H-25 es una corrección de detalle del documento.
+H-24 y H-18 piden una decisión de spec (`/cambio`); H-29 también (T-77, bloqueada hasta el `/cambio`). H-25 es una corrección de detalle del documento.
