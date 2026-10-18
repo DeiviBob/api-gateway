@@ -63,7 +63,8 @@ func (in *RouteInput) validate() error {
 	if !strings.HasPrefix(in.PathPattern, "/") {
 		return validationError("invalid path_pattern")
 	}
-	// shortcut: fixed core set; check against the auth provider registry once it exists (T-25).
+	// ponytail: the core set mirrors what app registers in auth.Registry (catalog cannot import auth, which
+	// imports routing → catalog); a new provider type adds its name here too.
 	if !slices.Contains([]AuthType{AuthJWT, AuthAPIKey, AuthNone}, in.AuthType) {
 		return validationError("invalid auth_type")
 	}

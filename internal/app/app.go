@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/deivi/api-gateway/internal/admin"
+	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/config"
 	"github.com/deivi/api-gateway/internal/gateway"
@@ -85,6 +86,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 
 	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, gateway.Options{
 		TrustedProxies: cfg.TrustedProxies, CORSOrigins: cfg.CORSOrigins, CORSAllowHeaders: cfg.CORSAllowHeaders, MaxBodyBytes: cfg.MaxBodyBytes,
+		Auth: authProviders(),
 	}, log), errc)
 	if err != nil {
 		return err
@@ -98,6 +100,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	case err := <-errc:
 		return err
 	}
+}
+
+// authProviders is the registry of the public pipeline; jwt (T-27) and apikey (T-31) join it.
+func authProviders() *auth.Registry {
+	return auth.NewRegistry()
 }
 
 // serve listens on addr right away, so a busy port fails the start, and reports a later failure on errc.

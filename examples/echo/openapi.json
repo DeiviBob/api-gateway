@@ -3,11 +3,11 @@
   "info": { "title": "echo", "version": "1.0.0" },
   "paths": {
     "/hello": {
-      "get": { "summary": "Answers with the request it received", "responses": { "200": { "description": "The request, as JSON" } } }
+      "get": { "x-gateway-auth": "none", "summary": "Answers with the request it received", "responses": { "200": { "description": "The request, as JSON" } } }
     },
     "/items/{id}": {
-      "get": { "summary": "Answers with the request it received", "responses": { "200": { "description": "The request, as JSON" } } },
-      "post": { "summary": "Answers with the request it received", "responses": { "200": { "description": "The request, as JSON" } } }
+      "get": { "x-gateway-auth": "none", "summary": "Answers with the request it received", "responses": { "200": { "description": "The request, as JSON" } } },
+      "post": { "x-gateway-auth": "none", "summary": "Answers with the request it received", "responses": { "200": { "description": "The request, as JSON" } } }
     }
   }
 }

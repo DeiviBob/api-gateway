@@ -1,0 +1,92 @@
+package gateway
+
+import (
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/deivi/api-gateway/internal/auth"
+	"github.com/deivi/api-gateway/internal/catalog"
+	"github.com/deivi/api-gateway/internal/routing"
+)
+
+type userHeader struct{}
+
+func (userHeader) Authenticate(r *http.Request, _ *routing.Route) (auth.Identity, error) {
+	switch u := r.Header.Get("X-Test-User"); u {
+	case "":
+		return auth.Identity{}, auth.Unauthorized("missing test user")
+	case "boom":
+		return auth.Identity{}, errors.New("store down")
+	default:
+		return auth.Identity{UserID: u, Scopes: []string{"read"}}, nil
+	}
+}
+
+// identityEcho stands in for the later stages: it shows what the context carries.
+func identityEcho(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := auth.FromContext(r.Context()); ok {
+			w.Header().Set("X-Seen-User", id.UserID)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func authHandler(t *testing.T, routes ...catalog.Route) (http.Handler, *seen) {
+	t.Helper()
+	url, got := upstream(t)
+	reg := auth.NewRegistry()
+	reg.Register("test", userHeader{})
+	for i := range routes {
+		routes[i].UpstreamURL = url
+	}
+	h, _ := newHandlerOpts(t, Options{Auth: reg}, routes...)
+	return h, got
+}
+
+func TestCA_10_4_PipelineUsesRegisteredProvider(t *testing.T) {
+	h, got := authHandler(t,
+		catalog.Route{ID: "t", PathPattern: "/t", AuthType: "test", AuthScopes: []string{"read"}},
+		catalog.Route{ID: "s", PathPattern: "/s", AuthType: "test", AuthScopes: []string{"admin"}},
+		catalog.Route{ID: "u", PathPattern: "/u", AuthType: "oauth2"},
+		catalog.Route{ID: "n", PathPattern: "/n", AuthType: "none"})
+	user := func(u string) func(*http.Request) { return func(r *http.Request) { r.Header.Set("X-Test-User", u) } }
+	cases := []struct {
+		path, user string
+		code       int
+		body       string
+	}{
+		{"/t", "ana", http.StatusTeapot, "body from upstream"},
+		{"/t", "", http.StatusUnauthorized, "unauthorized: missing test user\n"},
+		{"/s", "ana", http.StatusForbidden, "unauthorized: insufficient scopes\n"},
+		{"/u", "ana", http.StatusUnauthorized, "unauthorized: unsupported auth type\n"},
+		{"/t", "boom", http.StatusInternalServerError, "internal error\n"},
+		{"/n", "", http.StatusTeapot, "body from upstream"},
+	}
+	for _, c := range cases {
+		got.URI = ""
+		w := do(h, "GET", c.path, user(c.user))
+		reached := got.URI != ""
+		if w.Code != c.code || w.Body.String() != c.body || reached != (c.code == http.StatusTeapot) {
+			t.Errorf("%s as %q: %d %q (upstream reached %v)", c.path, c.user, w.Code, w.Body.String(), reached)
+		}
+	}
+}
+
+func TestCA_10_5_IdentityReachesLaterStages(t *testing.T) {
+	url, _ := upstream(t)
+	reg := auth.NewRegistry()
+	reg.Register("test", userHeader{})
+	tbl := routing.NewTable(1, []catalog.Route{
+		{ID: "t", PathPattern: "/t", AuthType: "test", UpstreamURL: url, ServiceActive: true},
+		{ID: "n", PathPattern: "/n", AuthType: "none", UpstreamURL: url, ServiceActive: true},
+	})
+	h := routeMatch(fixedTables{tbl}, authenticate(reg, nil, identityEcho(http.NotFoundHandler())))
+	if w := do(h, "GET", "/t", func(r *http.Request) { r.Header.Set("X-Test-User", "ana") }); w.Header().Get("X-Seen-User") != "ana" {
+		t.Errorf("identity not in the context: %v", w.Header())
+	}
+	if w := do(h, "GET", "/n"); w.Header().Get("X-Seen-User") != "" {
+		t.Error("none route carries an identity")
+	}
+}

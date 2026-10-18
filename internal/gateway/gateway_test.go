@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/config"
 	"github.com/deivi/api-gateway/internal/routing"
@@ -52,14 +54,19 @@ func newHandler(t *testing.T, trusted []netip.Prefix, routes ...catalog.Route) (
 	return newHandlerOpts(t, Options{TrustedProxies: trusted}, routes...)
 }
 
-// newHandlerOpts fills what a test leaves out: a 10 MB body limit.
+// newHandlerOpts fills what a test leaves out: a 10 MB body limit, a registry with only "none" and
+// auth_type none on routes without one.
 func newHandlerOpts(t *testing.T, opts Options, routes ...catalog.Route) (http.Handler, *bytes.Buffer) {
 	t.Helper()
 	for i := range routes {
 		routes[i].ServiceActive = true
+		routes[i].AuthType = cmp.Or(routes[i].AuthType, catalog.AuthNone)
 	}
 	if opts.MaxBodyBytes == 0 {
 		opts.MaxBodyBytes = 10 << 20
+	}
+	if opts.Auth == nil {
+		opts.Auth = auth.NewRegistry()
 	}
 	var logs bytes.Buffer
 	return NewHandler(fixedTables{routing.NewTable(1, routes)}, opts, slog.New(slog.NewJSONHandler(&logs, nil))), &logs
