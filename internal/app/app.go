@@ -67,10 +67,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	keys := apikeys.NewStore(pool, rdb, log)
 	metrics := newMetrics(tables)
 
+	registry := catalog.NewRegistry(pool, cfg.MaxBodyBytes)
 	errc := make(chan error, 2)
 	adminSrv, err := serve(ctx, adminAddr, admin.NewHandler(admin.Deps{
 		Tokens:       admin.Tokens{Admin: cfg.AdminToken, Readonly: cfg.AdminReadonlyToken, Register: cfg.RegisterToken},
-		Registry:     catalog.NewRegistry(pool, cfg.MaxBodyBytes),
+		Registry:     registry,
 		APIKeys:      keys,
 		Tables:       tables,
 		DB:           pool,
@@ -100,13 +101,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	}
 	// The health poller runs in one gateway at a time (lock in Redis); it stops before the pools close.
 	pollerDone := make(chan struct{})
-	go func() { defer close(pollerDone); newPoller(pool, rdb, log).Run(bg) }()
+	go func() { defer close(pollerDone); newPoller(pool, rdb, registry, log).Run(bg) }()
 	defer func() { stopBG(); <-pollerDone }()
 	if err := tables.Reload(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errTable, err)
 	}
-	// From here the table follows the writes of every instance (CA-25.4, CA-25.5).
+	// From here the table follows the writes of every instance (CA-25.4, CA-25.5), and the balancing the poller's verdicts.
 	defer propagate(ctx, pool, tables, log)()
+	snapshot := &health.Snapshot{}
+	defer watchHealth(ctx, pool, health.NewStore(rdb), snapshot, log)()
 
 	pipeline := gateway.Options{
 		TrustedProxies: cfg.TrustedProxies, CORSOrigins: cfg.CORSOrigins, CORSAllowHeaders: cfg.CORSAllowHeaders, MaxBodyBytes: cfg.MaxBodyBytes,
@@ -115,6 +118,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 		Ejector:         resilience.NewEjector(time.Now),
 		Budgets:         resilience.NewBudgets(time.Now),
 		Breakers:        resilience.NewBreakers(time.Now),
+		Health:          snapshot,
 	}
 	metrics.Watch(gateway.Sources(tables, pipeline))
 	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, pipeline, log), errc)
@@ -133,7 +137,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 }
 
 // newPoller checks the services of the catalog and shares what it finds through Redis and a notice.
-func newPoller(pool *pgxpool.Pool, rdb *redis.Client, log *slog.Logger) *health.Poller {
+func newPoller(pool *pgxpool.Pool, rdb *redis.Client, svc health.Services, log *slog.Logger) *health.Poller {
 	return &health.Poller{
 		Targets: func(ctx context.Context) ([]catalog.HealthTarget, error) { return catalog.HealthTargets(ctx, pool) },
 		States:  health.NewStore(rdb),
@@ -141,7 +145,8 @@ func newPoller(pool *pgxpool.Pool, rdb *redis.Client, log *slog.Logger) *health.
 			_, err := pool.Exec(ctx, `SELECT pg_notify($1, '')`, healthChannel)
 			return err
 		},
-		Log: log,
+		Apply: health.Apply(svc, log),
+		Log:   log,
 	}
 }
 

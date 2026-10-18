@@ -16,6 +16,11 @@ import (
 // defaultRequestDeadline mirrors the default of REQUEST_DEADLINE_MS, for callers that leave it out.
 const defaultRequestDeadline = 15 * time.Second
 
+// HealthView is the poller's verdict per instance; *health.Snapshot satisfies it.
+type HealthView interface {
+	Healthy(instance string) bool
+}
+
 // Tables gives the current route table; *routing.Reloader satisfies it.
 type Tables interface {
 	Current() *routing.Table
@@ -35,6 +40,7 @@ type Options struct {
 	Ejector          *resilience.Ejector  // nil = a fresh one
 	Budgets          *resilience.Budgets  // nil = a fresh one
 	Breakers         *resilience.Breakers // nil = a fresh one
+	Health           HealthView           // nil = every instance healthy
 	RequestDeadline  time.Duration        // REQUEST_DEADLINE_MS; 0 = 15 s
 }
 
@@ -86,9 +92,12 @@ func newRoundTripper(opts Options) *transport {
 	}
 }
 
-// inRotation is the balancing's view of an instance: not ejected (S-20).
+// inRotation is the balancing's view of an instance: out if ejected or past the poller's threshold,
+// whichever comes first (S-20, CA-03.6).
 func inRotation(opts Options) func(string) bool {
-	return func(i string) bool { return !opts.Ejector.Ejected(i) }
+	return func(i string) bool {
+		return !opts.Ejector.Ejected(i) && (opts.Health == nil || opts.Health.Healthy(i))
+	}
 }
 
 // Sources are the gauges of the breaker and of the instances, over the routes in the current table
