@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
 	"net/netip"
 	"strings"
 	"testing"
@@ -311,7 +310,7 @@ func TestRNF_10_UpstreamPool(t *testing.T) {
 		tr.IdleConnTimeout != config.UpstreamIdleConnTimeout {
 		t.Errorf("pool = %d/%d/%v", tr.MaxIdleConns, tr.MaxIdleConnsPerHost, tr.IdleConnTimeout)
 	}
-	if tr, ok := newProxy(nil, nil).(*httputil.ReverseProxy).Transport.(*http.Transport); !ok || tr.MaxIdleConnsPerHost != config.UpstreamMaxIdleConnsPerHost {
+	if tr, ok := newRoundTripper(Options{}).inner.(*http.Transport); !ok || tr.MaxIdleConnsPerHost != config.UpstreamMaxIdleConnsPerHost {
 		t.Error("the proxy does not use the RNF-10 pool")
 	}
 	if config.UpstreamMaxIdleConns != 200 || config.UpstreamMaxIdleConnsPerHost != 20 || config.UpstreamIdleConnTimeout.Seconds() != 90 {

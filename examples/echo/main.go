@@ -1,5 +1,6 @@
-// Command echo is the example upstream of the compose: it serves its OpenAPI spec and /health,
-// answers every other request with the request it received, and registers itself in the gateway.
+// Command echo is the example upstream of the compose: it serves its OpenAPI spec, /health and a
+// WebSocket echo on /ws, answers every other request with the request it received, and registers
+// itself in the gateway.
 package main
 
 import (
@@ -57,6 +58,7 @@ func handler() http.Handler {
 		_, _ = w.Write(spec)
 	})
 	mux.HandleFunc("GET /health", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("GET /ws", webSocket)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{

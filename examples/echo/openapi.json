@@ -5,6 +5,9 @@
     "/hello": {
       "get": { "x-gateway-auth": "none", "summary": "Answers with the request it received", "responses": { "200": { "description": "The request, as JSON" } } }
     },
+    "/ws": {
+      "get": { "x-gateway-auth": "none", "summary": "WebSocket echo", "responses": { "101": { "description": "Switching protocols" } } }
+    },
     "/items/{id}": {
       "get": { "x-gateway-auth": "none", "summary": "Answers with the request it received", "responses": { "200": { "description": "The request, as JSON" } } },
       "post": { "x-gateway-auth": "none", "summary": "Answers with the request it received", "responses": { "200": { "description": "The request, as JSON" } } }

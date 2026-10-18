@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/deivi/api-gateway/internal/admin"
 	"github.com/deivi/api-gateway/internal/apikeys"
@@ -17,8 +18,12 @@ import (
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/config"
 	"github.com/deivi/api-gateway/internal/gateway"
+	"github.com/deivi/api-gateway/internal/health"
+	"github.com/deivi/api-gateway/internal/obs"
 	"github.com/deivi/api-gateway/internal/platform/db"
 	"github.com/deivi/api-gateway/internal/platform/redisx"
+	"github.com/deivi/api-gateway/internal/ratelimit"
+	"github.com/deivi/api-gateway/internal/resilience"
 	"github.com/deivi/api-gateway/internal/routing"
 )
 
@@ -60,14 +65,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	rdb := redisx.New(cfg.RedisAddr, cfg.RedisPass)
 	defer func() { _ = rdb.Close() }()
 	keys := apikeys.NewStore(pool, rdb, log)
+	metrics := newMetrics(tables)
 
+	registry := catalog.NewRegistry(pool, cfg.MaxBodyBytes)
 	errc := make(chan error, 2)
 	adminSrv, err := serve(ctx, adminAddr, admin.NewHandler(admin.Deps{
 		Tokens:       admin.Tokens{Admin: cfg.AdminToken, Readonly: cfg.AdminReadonlyToken, Register: cfg.RegisterToken},
-		Registry:     catalog.NewRegistry(pool, cfg.MaxBodyBytes),
+		Registry:     registry,
 		APIKeys:      keys,
 		Tables:       tables,
 		DB:           pool,
+		Metrics:      metrics.Handler(),
 		MaxBodyBytes: cfg.MaxBodyBytes,
 		Log:          log,
 	}), errc)
@@ -91,21 +99,34 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	if !redisx.Connect(ctx, rdb, log) {
 		go redisx.Reconnect(bg, rdb, log)
 	}
-	// The health poller (T-41) starts here, before the table.
+	// The health poller runs in one gateway at a time (lock in Redis); it stops before the pools close.
+	pollerDone := make(chan struct{})
+	go func() { defer close(pollerDone); newPoller(pool, rdb, registry, log).Run(bg) }()
+	defer func() { stopBG(); <-pollerDone }()
 	if err := tables.Reload(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errTable, err)
 	}
-	// From here the table follows the writes of every instance (CA-25.4, CA-25.5).
+	// From here the table follows the writes of every instance (CA-25.4, CA-25.5), and the balancing the poller's verdicts.
 	defer propagate(ctx, pool, tables, log)()
+	snapshot := &health.Snapshot{}
+	defer watchHealth(ctx, pool, health.NewStore(rdb), snapshot, log)()
 
-	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, gateway.Options{
+	pipeline := gateway.Options{
 		TrustedProxies: cfg.TrustedProxies, CORSOrigins: cfg.CORSOrigins, CORSAllowHeaders: cfg.CORSAllowHeaders, MaxBodyBytes: cfg.MaxBodyBytes,
-		Auth: authProviders(cfg, keys, log),
-	}, log), errc)
+		Auth: authProviders(cfg, keys, log), Metrics: metrics, RateLimiter: ratelimit.New(rdb),
+		RequestDeadline: cfg.RequestDeadline,
+		Ejector:         resilience.NewEjector(time.Now),
+		Budgets:         resilience.NewBudgets(time.Now),
+		Breakers:        resilience.NewBreakers(time.Now),
+		Health:          snapshot,
+		Hijacked:        gateway.NewHijacked(),
+	}
+	metrics.Watch(gateway.Sources(tables, pipeline))
+	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, pipeline, log), errc)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = publicSrv.Close() }()
+	defer func() { _ = publicSrv.Close(); pipeline.Hijacked.CloseAll() }() // Close leaves hijacked connections open
 	log.Info("gateway started", "port", cfg.Port, "admin_addr", adminAddr, "config_version", tables.Current().Version)
 
 	select {
@@ -114,6 +135,31 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	case err := <-errc:
 		return err
 	}
+}
+
+// newPoller checks the services of the catalog and shares what it finds through Redis and a notice.
+func newPoller(pool *pgxpool.Pool, rdb *redis.Client, svc health.Services, log *slog.Logger) *health.Poller {
+	return &health.Poller{
+		Targets: func(ctx context.Context) ([]catalog.HealthTarget, error) { return catalog.HealthTargets(ctx, pool) },
+		States:  health.NewStore(rdb),
+		Notify: func(ctx context.Context) error {
+			_, err := pool.Exec(ctx, `SELECT pg_notify($1, '')`, healthChannel)
+			return err
+		},
+		Apply: health.Apply(svc, log),
+		Log:   log,
+	}
+}
+
+// newMetrics reports the loaded table at scrape time: gateway_config_version tells whether the
+// instances are in step (CA-29.6, D-06).
+func newMetrics(tables *routing.Reloader) *obs.Metrics {
+	return obs.NewMetrics(func() (int64, int) {
+		if t := tables.Current(); t != nil {
+			return t.Version, t.Len()
+		}
+		return 0, 0
+	})
 }
 
 // authProviders is the registry of the public pipeline. config guarantees either JWT_JWKS_URL (which

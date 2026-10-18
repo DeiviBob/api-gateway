@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 64 / 102 tareas (T y B)
+**Progreso:** 75 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -378,82 +378,93 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
 
 ## Fase 4 · Resiliencia
 
-- [ ] **T-33** — Métricas base · M · [P]
+- [x] **T-33** — Métricas base · M · [P]
   - Qué: registro propio con las 9 métricas de fuente §11.2, colectores Go y de proceso, buckets de CA-29.3, `/metrics` en admin (sin `register`), `service = unknown`, `gateway_config_version` desde el Reloader.
   - Cubre: HU-29 (CA-29.1, CA-29.2, CA-29.3, CA-29.6)
   - Archivos: `internal/obs/metrics.go`, `internal/admin/metrics.go`, `internal/gateway/logging.go`, tests
   - Hecho cuando: test que raspa `/metrics` y verifica nombres, etiquetas y buckets; `/metrics` en 8080 da 404; integración con 2 instancias: versiones distintas antes de recargar e iguales después.
   - Depende de: Fase 3
+  - Nota: `obs/metrics.go`: `NewMetrics(config func() (version, routes))` con registro propio (`client_golang` v1.25.0, verificado en su código): `gateway_requests_total`, `gateway_request_duration_ms` (buckets de CA-29.3, en ms), `gateway_upstream_errors_total` (constantes `Reason*`), `gateway_retries_total`, `gateway_ratelimit_store_errors_total` y los gauges `gateway_active_routes`/`gateway_config_version` leídos al raspar; colectores Go y de proceso. Supuesto: un método fuera de los estándar se etiqueta `other` (si no, un cliente crea series a voluntad). `gateway/logging.go` cuenta cada request una vez con el servicio que deja RouteMatch en un `reqState` del contexto (`unknown` sin ruta). Admin: `Deps.Metrics` en `GET /metrics` detrás de los roles (no hizo falta `admin/metrics.go`: es una línea en `server.go`). `app.newMetrics` lee el `Reloader` (`Table.Len` nuevo). Los gauges del breaker y de salud llegan con T-40 y T-42. Integración CA-29.6 con dos `Reloader` sobre la misma base. Imagen 6,4 MB. Sin atajos `ponytail:`.
 
-- [ ] **T-34** — Rate limit: ventana deslizante en Redis · M · [P]
+- [x] **T-34** — Rate limit: ventana deslizante en Redis · M · [P]
   - Qué: `ratelimit.Limiter` con script Lua (ZSET por clave, ambos límites en un `EVALSHA`, hora del gateway), cálculo de `Retry-After` y de cupo restante.
   - Cubre: HU-12 (CA-12.1, CA-12.2, CA-12.3, CA-12.5)
   - Archivos: `internal/ratelimit/{sliding_window.lua,limiter.go}`, tests (miniredis + integración)
   - Hecho cuando: test de 60 requests en 0–59 s, 429 en 59,9 s y paso en 60,1 s; integración con 2 limitadores contra el mismo Redis.
   - Depende de: Fase 3
+  - Nota: `ratelimit/sliding_window.lua` (embebido, `redis.NewScript` → `EVALSHA` con caída a `EVAL`): por cada clave borra lo que tiene score ≤ ahora − 60 s, cuenta y lee el más viejo; solo si ninguna está llena agrega la request a todas con `PEXPIRE` 60 s (una rechazada no consume cupo). `Limiter.Allow(ctx, now, reqID, limits...)`: los límites ≤ 0 no van a Redis (sin límites no hay viaje); `Decision` trae `Limit`/`Remaining`/`Reset` del límite con menos cupo (CA-12.6) y `RetryAfter` = el mayor tiempo hasta que salga la más vieja entre los límites llenos. Claves `RouteKey`/`ConsumerKey` (§6). El member lleva `ms-reqID-` + `crypto/rand.Text()`: con solo el request id (que puede venir del cliente) dos requests iguales pisarían su entrada y el límite se esquivaría. Integración con Redis 8 real (`platform/redisx/redistest`, testcontainers genérico): 61 requests concurrentes por 2 limitadores → 60 pasan. Sin atajos `ponytail:`.
 
-- [ ] **T-35** — Rate limit: etapa del pipeline · M
+- [x] **T-35** — Rate limit: etapa del pipeline · M
   - Qué: etapa RateLimit: cliente por `user_id` o IP (`TRUSTED_PROXIES`), límite de ruta + consumidor, headers `X-RateLimit-*` del más ajustado, 429 con `Retry-After`, falla abierta con métrica.
   - Cubre: HU-12 (CA-12.4, CA-12.5, CA-12.6, CA-12.7, CA-12.8)
   - Archivos: `internal/gateway/ratelimit.go`, tests
   - Hecho cuando: tests por CA; con Redis detenido pasa y `gateway_ratelimit_store_errors_total` sube 1.
   - Depende de: T-33, T-34
+  - Nota: `gateway/ratelimit.go`: etapa entre Auth y Proxy (los filtros siguen en el `Rewrite`); cliente = `user_id` de la identidad o `httpx.ClientIP` con `TRUSTED_PROXIES` (CA-12.7); límite de ruta `rl:r:<route>:<cliente>` y, con API key de `rate_limit_rpm` > 0, `rl:k:<id>`, en un solo `Allow`. Sin límites no toca Redis ni agrega headers. Headers `X-RateLimit-*` en éxito y en 429 (+ `Retry-After`), en segundos redondeados hacia arriba. Supuesto: `X-RateLimit-Reset` = segundos hasta que salga la request más vieja de la ventana del límite más ajustado (la spec no fija el formato). Redis caído: pasa sin headers, `gateway_ratelimit_store_errors_total` +1 por request y log ERROR solo en la transición (INFO al volver, como T-31). `Options.RateLimiter` (nil = sin etapa) y `Options.Now`. Sin atajos `ponytail:`.
 
-- [ ] **T-36** — Circuit breaker por servicio · S · [P]
+- [x] **T-36** — Circuit breaker por servicio · S · [P]
   - Qué: `resilience.Breakers` en memoria: cerrado/abierto/semiabierto con una sola prueba, cooldown desde el último fallo, parámetros que cambian en caliente.
   - Cubre: HU-14 (CA-14.1, CA-14.2, CA-14.3, CA-14.4, CA-14.6)
   - Archivos: `internal/resilience/breaker.go`, `breaker_test.go`
   - Hecho cuando: tests con reloj inyectable de cada transición y de concurrencia en semiabierto con `-race`.
   - Depende de: Fase 3
+  - Nota: `resilience/breaker.go`: `NewBreakers(now)`, `Allow(serviceID, BreakerParams) (done func(Outcome), error)` con `ErrOpen`, `State(serviceID)` (0/1/2 para el gauge). Cooldown medido desde el último fallo; en semiabierto una sola prueba (`probing`). Cada transición sube una generación y los `done` de requests dejadas pasar antes se ignoran (un éxito viejo no cierra un circuito que otro abrió). Cambio de detalle sobre §7.2: `done` recibe `Outcome` (`Success`, `Failure`, `Abandoned`) en vez de `bool`: si el cliente se va, no cuenta ni como fallo (un cliente no puede abrir el circuito cancelando requests) ni como éxito, y una prueba abandonada libera el lugar para la siguiente. Supuesto: `cb_max_failures = 0` desactiva el breaker. Sin atajos `ponytail:`.
 
-- [ ] **T-37** — Expulsión pasiva y presupuesto de reintentos · S · [P]
+- [x] **T-37** — Expulsión pasiva y presupuesto de reintentos · S · [P]
   - Qué: `resilience.Ejector` (5 errores consecutivos → fuera 30 s) y `Budgets` (20 % de requests en 10 s por servicio).
   - Cubre: HU-03 (CA-03.2 unitario), HU-13 (CA-13.8 unitario)
   - Archivos: `internal/resilience/{ejector.go,budget.go}`, tests
   - Hecho cuando: tests con reloj inyectable: vuelve a los 30 s exactos; con 100 requests y 20 reintentos, `TryRetry` da false.
   - Depende de: Fase 3
+  - Nota: `resilience/ejector.go`: `Report(instance, ok)` cuenta errores consecutivos (red, timeout o 5xx los decide quien llama); el 5.º expulsa 30 s y reinicia la cuenta; `Ejected` vuelve a dar false a los 30 s exactos. `resilience/budget.go`: `Request` una vez por request de cliente y `TryRetry` gasta un reintento solo si `reintentos + 1 ≤ 20 % de las requests` de los últimos 10 s (100 requests → 20 reintentos, el 21.º no). Atajo `ponytail:` en `budget.go`: la ventana son 10 cubetas de 1 s (se mueve de a segundos enteros) en vez de timestamps exactos, para no guardar memoria por request.
 
-- [ ] **T-38** — Balanceo entre instancias · M
+- [x] **T-38** — Balanceo entre instancias · M
   - Qué: `Transport` propio: round-robin sobre instancias sanas (no expulsadas), todas si ninguna está sana, otra instancia en el reintento, `upstream_url` si la lista está vacía, timeout por intento (`≤ 0` → 5 s).
   - Cubre: HU-03 (CA-03.1 a CA-03.5), HU-13 (CA-13.7)
   - Archivos: `internal/gateway/{transport.go,balancer.go}`, tests
   - Hecho cuando: tests con 3 `httptest.Server` por CA.
   - Depende de: T-37
+  - Nota: `gateway/transport.go`: el `ReverseProxy` usa un `transport` propio sobre el pool de RNF-10 (`Options.Upstream` lo reemplaza en tests). El `Rewrite` deja solo el path; cada intento hace `ProxyRequest.SetURL` con la instancia elegida (base path y query de la instancia incluidos, como antes). Timeout por intento (`timeout_ms`, ≤ 0 → 5 s) con un timer que cubre también el body; en un 101 solo cubre el handshake (para T-43). Cada intento informa al `Ejector` (red, timeout o 5xx = error), salvo si el cliente se fue. `gateway/balancer.go`: round-robin por id de ruta sobre las instancias en rotación; si no hay ninguna, sobre todas (CA-03.3); `pick(route, avoid)` evita la que falló si hay otra (CA-03.4, probado en unitario: los reintentos llegan con T-39). `Options.Ejector`. Sin atajos `ponytail:`.
 
-- [ ] **T-39** — Reintentos, plazo total y tope de body · M
+- [x] **T-39** — Reintentos, plazo total y tope de body · M
   - Qué: reintentos ante red/timeout/502/503/504 con backoff 50/100 ms, regla de idempotencia con `httptrace.WroteHeaders`, body guardado solo si ≤ 1 MB (`retryBodyMaxBytes`, D-23) y `GetBody`, streaming en el resto, presupuesto, `REQUEST_DEADLINE_MS` → 504, 502 `upstream unavailable`.
   - Cubre: HU-13 (CA-13.1 a CA-13.6, CA-13.8, CA-13.9, CA-13.10)
   - Archivos: `internal/gateway/{transport.go,retry.go}`, tests
   - Hecho cuando: tests por CA, incluidos 1 048 576 bytes (reintenta), 1 048 577 bytes (un intento) y chunked (un intento, streaming verificado sin leer entero).
   - Depende de: T-38
+  - Nota: `gateway/transport.go`: `RoundTrip` abre el plazo total (`Options.RequestDeadline` = `REQUEST_DEADLINE_MS`, cubre también la lectura del body) y `attempts` corre hasta `retry_count + 1` intentos. El body se guarda (y se reenvía con `GetBody`) solo si `retry_count > 0` y `Content-Length` está entre 1 y 1 048 576; sin body se reintenta; > 1 MB o chunked → un intento en streaming (D-23). Se reintenta ante error de red/timeout o 502/503/504; un método no idempotente solo si falló antes de `httptrace.WroteHeaders`. Agotados → 502 `upstream unavailable`; plazo agotado (en un intento o en la espera) o sin tiempo para empezar otro → 504 `gateway timeout`; backoff 50 ms × 2ⁿ, otra instancia en cada reintento (`pick(route, avoid)`), `gateway_retries_total` por reintento hecho. Sin presupuesto se devuelve el resultado de ese intento tal cual (CA-13.8: un 503 llega como 503). Tests de tiempos con `synctest` y un `RoundTripper` falso (sin sockets); 1 MB + 1, chunked con streaming verificado y body idéntico por intento con servidores reales. **Supuesto a confirmar:** el presupuesto permite siempre al menos 10 reintentos por ventana de 10 s (`budgetMinRetries` en `resilience/budget.go`); con el 20 % solo, un servicio con poco tráfico no reintentaría nunca y CA-13.1 fallaría; 10 ≤ 20 mantiene CA-13.8. Sin atajos `ponytail:` nuevos.
 
-- [ ] **T-40** — Breaker en el proxy y métricas de fallo · M
+- [x] **T-40** — Breaker en el proxy y métricas de fallo · M
   - Qué: consultar el breaker por intento (503 `service unavailable` si está abierto), definir fallo según RN-11, breaker compartido por servicio, etiqueta `reason` y gauge del breaker.
   - Cubre: HU-14 (CA-14.1 de punta a punta, CA-14.5, CA-14.7), HU-29 (CA-29.4, CA-29.5 parte breaker)
   - Archivos: `internal/gateway/{transport.go,proxy.go}`, `internal/obs/collector.go`, tests
   - Hecho cuando: un test por cada `reason` (`timeout`, `connection`, `5xx`, `circuit_open`, `deadline`); 3 + 2 fallos en dos rutas abren el circuito.
   - Depende de: T-33, T-36, T-39
+  - Nota: `transport.RoundTrip` pide permiso al breaker del servicio una vez por request (abierto → 503 `service unavailable` sin llamar al upstream) y le informa el resultado final según RN-11 (`outcome`: intentos agotados o 5xx final = fallo, < 500 = éxito, cliente que se fue = `Abandoned`); antes de cada reintento vuelve a mirar `State` y corta con 503 si otra request lo abrió. Así una request con 3 intentos fallidos suma un solo fallo. `gateway_upstream_errors_total` por intento fallido (`timeout`, `connection`, `5xx`) y una vez por request cortada (`deadline`, `circuit_open`). `obs/collector.go`: `Metrics.Watch(Sources)` con `gateway_circuit_breaker_state` y `gateway_upstream_healthy` calculados al raspar; `gateway.Sources(tables, opts)` recorre los servicios e instancias de la tabla actual (`Table.Entries` nuevo), así no quedan series viejas; por ahora "en rotación" = no expulsada (T-42 suma la salud). `app` crea `Breakers`, `Ejector` y `Budgets` y los comparte con `Sources`. Sin atajos `ponytail:`.
 
-- [ ] **T-41** — Health poller: lock y chequeos · M · [P]
+- [x] **T-41** — Health poller: lock y chequeos · M · [P]
   - Qué: `health.Poller` cada 30 s con lock `lock:health-poller` (45 s, renovado), unión de instancias por servicio, GET en paralelo con timeout 5 s, conteo en `health:instances`, `pg_notify('gateway_health')`, se detiene con el contexto; sin Redis no corre.
   - Cubre: HU-15 (CA-15.1, CA-15.2, CA-15.5, CA-15.7, CA-15.8)
   - Archivos: `internal/health/{poller.go,store.go}`, tests (`synctest` + integración)
   - Hecho cuando: integración con 2 pollers: uno chequea y el otro toma el lock al vencer; apagado sin chequeos a medio hacer.
   - Depende de: T-29
+  - Nota: `catalog/health.go`: `HealthTargets` lista los servicios activos o inactivos por salud con la unión sin repetir de los `upstream_urls` de sus rutas (sin rutas, su `upstream_url`). `health/store.go`: `health:instances` (HASH url → `{fails, healthy, checked_at}`) y `lock:health-poller` con un Lua que renueva si el token es el propio o toma el lock libre (`SET NX PX`). `health/poller.go`: `Poller.Run` hace una ronda al arrancar y después cada 30 s; `Cycle` sin lock (u otro dueño) no chequea; GET a `<instancia><health_path>` en paralelo, cliente de 5 s sin seguir redirecciones (sano = < 500); si el contexto termina a mitad de la ronda no guarda nada y `Run` vuelve recién cuando terminaron sus goroutines (CA-15.7). Fallos consecutivos por instancia, `healthy = fails < umbral`, log WARN con `status` (o `unreachable`), `fails` y `threshold`, INFO al recuperarse; guarda, `pg_notify('gateway_health')` y llama a `Apply` (T-42). Supuesto: `health_fail_threshold = 0` nunca saca una instancia. El token del lock es por proceso y no se libera al apagar: el otro lo toma al vencer (45 s), como dice CA-15.5. `app` lo arranca después de Redis y antes de la tabla, y lo espera al salir. Tests con `synctest` (store y HTTP falsos) e integración con Postgres + Redis reales y 2 pollers (intervalos reducidos, S-01). Sin atajos `ponytail:`.
 
-- [ ] **T-42** — Salud aplicada al tráfico · M
+- [x] **T-42** — Salud aplicada al tráfico · M
   - Qué: desactivar el servicio (`health`) cuando todas sus instancias superan el umbral y reactivarlo solo; auditoría `health-poller` y logs WARN; snapshot local (aviso + cada 30 s) usado por el balanceo; gauge `gateway_upstream_healthy`.
   - Cubre: HU-15 (CA-15.3, CA-15.4, CA-15.6), HU-03 (CA-03.6, CA-03.7), HU-29 (CA-29.5 parte salud)
   - Archivos: `internal/health/{apply.go,snapshot.go}`, `internal/gateway/balancer.go`, tests de integración
   - Hecho cuando: integración: instancia en umbral excluida en otra instancia del gateway; un solo fallo no la excluye; `manual` no se reactiva.
   - Depende de: T-38, T-41
+  - Nota: `catalog/health.go`: `HealthDeactivate`/`HealthActivate` (actor `health-poller`, acciones `service.health_deactivate`/`service.health_activate`) con la escritura habitual (lock, cambio, versión + aviso, auditoría) y solo si el servicio sigue en el estado esperado: una escritura del admin en el medio gana (activar exige `deactivated_by = 'health'`, así uno manual no vuelve, RN-07). `health/apply.go`: `Apply` desactiva un servicio activo con todas sus instancias en el umbral y reactiva uno inactivo por salud cuando alguna instancia pasó el chequeo de esa ronda; logs WARN/INFO y un request id aleatorio para la fila de auditoría. `health/snapshot.go`: copia local de `health:instances` (`atomic.Pointer`), sin dato = sana; si Redis falla queda la última (S-09). `app.watchHealth`: copia en cada aviso `gateway_health`, al (re)conectar el listener y cada 30 s, log ERROR/INFO solo en la transición. `gateway.Options.Health` (`HealthView`): fuera del balanceo si está expulsada o pasó el umbral (S-20); el mismo criterio da `gateway_upstream_healthy`. Integración en `app` con Postgres + Redis reales: un fallo no la saca, tres sí (en la otra instancia), todas caídas → 404 y auditoría, una sana → vuelve, manual no se reactiva. Sin atajos `ponytail:`.
 
-- [ ] **T-43** — Proxy de WebSocket · M
+- [x] **T-43** — Proxy de WebSocket · M
   - Qué: upgrade por `ReverseProxy` (headers `Sec-WebSocket-*`, `wss` con upstream `https`), 502 `websocket proxy failed` + fallo al breaker, sin timeout de escritura, registro de conexiones tomadas para el apagado.
   - Cubre: HU-05 (CA-05.1 a CA-05.6), HU-28 (CA-28.5 parte WebSocket)
   - Archivos: `internal/gateway/{websocket.go,hijack.go}`, tests; ruta WS en `examples/echo`
   - Hecho cuando: tests con un upstream WS falso (eco bidireccional, handshake fallido, TLS, conexión que supera 1 s de timeout de escritura y sigue abierta); el log registra 101.
   - Depende de: T-40
+  - Nota: `gateway/websocket.go`: `isWebSocket` (fuente §6.5) y `transport.webSocket`: un solo intento por el mismo breaker y balanceo, sin reintentos ni `REQUEST_DEADLINE_MS`; `timeout_ms` solo hasta el 101 (RN-26); el body del 101 sigue siendo `io.ReadWriteCloser` para el `ReverseProxy`. Handshake fallido (error o respuesta a la que el proxy no puede cambiar) → 502 `websocket proxy failed` y fallo al breaker; circuito abierto → 503 como cualquier request (CA-05.3). No hizo falta tocar los deadlines del servidor: `net/http` los limpia al hacer hijack (`server.go`, `hijackLocked`), y el test con `WriteTimeout` de 1 s pasa abierto a los 1,5 s. `gateway/hijack.go`: `Hijacked` registra las conexiones tomadas (el `statusWriter` las envuelve al hacer hijack y salen al cerrarse) y `CloseAll` las cierra; `app` lo pasa y llama a `CloseAll` al salir (el plazo de 15 s es de T-47). `examples/echo`: `/ws` con un eco mínimo de RFC 6455 (sin dependencias, frames ≤ 1 MB) y su operación en el OpenAPI. README: sección de resiliencia y métricas. Sin atajos `ponytail:`.
 
 ## Fase 5 · Auditoría y operación
 

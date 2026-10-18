@@ -39,6 +39,9 @@ func routeMatch(tables Tables, next http.Handler) http.Handler {
 			httpx.Error(w, r, http.StatusNotFound, "route not found")
 			return
 		}
+		if st, ok := r.Context().Value(stateKey{}).(*reqState); ok {
+			st.service = route.ServiceName
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), matchKey{}, match{route, path, raw})))
 	})
 }

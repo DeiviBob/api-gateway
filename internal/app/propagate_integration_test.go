@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -150,5 +151,48 @@ func TestRNF_01_NoSQLOnTheHotPath(t *testing.T) {
 	}
 	if n := b.queries.n.Load() - before; n != 0 {
 		t.Errorf("%d SQL statements during 1 000 requests", n)
+	}
+}
+
+func configVersion(t *testing.T, tables *routing.Reloader) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	newMetrics(tables).Handler().ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/metrics", nil))
+	for line := range strings.SplitSeq(w.Body.String(), "\n") {
+		if v, ok := strings.CutPrefix(line, "gateway_config_version "); ok {
+			return v
+		}
+	}
+	t.Fatal("no gateway_config_version")
+	return ""
+}
+
+func TestCA_29_6_ConfigVersionShowsInstancesOutOfStep(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	load := func(ctx context.Context) (int64, []catalog.Route, error) { return catalog.LoadActive(ctx, pool) }
+	a, b := routing.NewReloader(load), routing.NewReloader(load) // no propagation: B reloads only when told
+	for _, r := range []*routing.Reloader{a, b} {
+		if err := r.Reload(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	off := false
+	if _, err := catalog.NewRegistry(pool, 1<<20).Register(ctx, catalog.RegisterInput{
+		Name: "orders", UpstreamURL: "http://orders:8000", AutoDiscover: &off,
+	}, "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Reload(ctx); err != nil { // the instance that took the write reloads before answering
+		t.Fatal(err)
+	}
+	if va, vb := configVersion(t, a), configVersion(t, b); va == vb {
+		t.Fatalf("before B reloads both report %s", va)
+	}
+	if err := b.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if va, vb := configVersion(t, a), configVersion(t, b); va != vb {
+		t.Fatalf("after reload: A %s, B %s", va, vb)
 	}
 }

@@ -65,6 +65,18 @@ curl -X DELETE localhost:9090/gateway/apikeys/<id> -H "Authorization: Bearer $AD
 
 `CORS_ORIGINS` define los orígenes permitidos (`*` = cualquiera, sin credenciales) y `MAX_BODY_BYTES` el tamaño máximo del body.
 
+## Resiliencia y métricas
+
+| Mecanismo | Se configura en | Comportamiento |
+|---|---|---|
+| Rate limit | `rate_limit_rpm` de la ruta y de la API key (0 = sin límite) | Ventana deslizante de 1 min en Redis, compartida entre instancias; 429 con `Retry-After` y headers `X-RateLimit-*`. Con Redis caído, deja pasar |
+| Reintentos | `retry_count`, `timeout_ms` de la ruta; `REQUEST_DEADLINE_MS` | Ante red, timeout o 502/503/504, con 50/100/200 ms de espera y otra instancia; bodies > 1 MB o chunked tienen un solo intento |
+| Circuit breaker | `cb_max_failures`, `cb_cooldown_seconds` del servicio | Abierto → 503 `service unavailable` sin llamar al servicio |
+| Balanceo y salud | `upstream_urls` de la ruta; `health_path`, `health_fail_threshold` del servicio | Round-robin entre instancias sanas; el poller chequea cada 30 s, saca instancias y desactiva (y reactiva) servicios caídos |
+| WebSocket | — | `Upgrade: websocket` pasa por todo el pipeline; `curl` no lo habla, probalo con `websocat ws://localhost:8080/echo/ws` |
+
+Las métricas están en `GET localhost:9090/metrics` con el token de admin o de lectura.
+
 ## Desarrollo
 
 | Qué | Comando |
