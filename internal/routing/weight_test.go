@@ -55,6 +55,16 @@ func TestCA_02_1_SplitByWeight(t *testing.T) {
 	}
 }
 
+func TestCA_02_1_GroupSurvivesInterleavedPrefix(t *testing.T) {
+	// B-24: another prefix of the same length between the two versions must not split the group.
+	tbl := seeded(NewTable(1, []catalog.Route{
+		weighted("v1", "/api/v1/users", 50), weighted("o", "/api/v1/items", 50), weighted("v2", "/api/v1/users", 50),
+	}))
+	if got := draws(tbl, "GET", "/api/v1/users", 1000); got["v1"] == 0 || got["v2"] == 0 {
+		t.Errorf("both versions must get traffic: %v", got)
+	}
+}
+
 func TestCA_02_2_ZeroWeightGetsNothing(t *testing.T) {
 	tbl := NewTable(1, []catalog.Route{weighted("on", "/a", 1), weighted("off", "/a", 0)})
 	if got := draws(tbl, "GET", "/a", 2000); got["off"] != 0 || got["on"] != 2000 {

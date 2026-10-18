@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"math/rand/v2"
 	"slices"
+	"strings"
 
 	"github.com/deivi/api-gateway/internal/catalog"
 )
@@ -15,7 +16,7 @@ type Table struct {
 	intn    func(n int) int
 }
 
-// NewTable keeps only routes of active services (CA-01.6) and sorts them by prefix length.
+// NewTable keeps only routes of active services (CA-01.6) and sorts them by prefix length, then by prefix.
 func NewTable(version int64, routes []catalog.Route) *Table {
 	t := &Table{Version: version, routes: make([]Route, 0, len(routes)), intn: rand.IntN}
 	for _, r := range routes {
@@ -23,7 +24,10 @@ func NewTable(version int64, routes []catalog.Route) *Table {
 			t.routes = append(t.routes, Route{Route: r, prefix: staticPrefix(r.PathPattern), filters: decodeFilters(r.Filters)})
 		}
 	}
-	slices.SortStableFunc(t.routes, func(a, b Route) int { return cmp.Compare(len(b.prefix), len(a.prefix)) })
+	// Ties broken by prefix so each prefix group stays contiguous for groupEnds (B-24).
+	slices.SortStableFunc(t.routes, func(a, b Route) int {
+		return cmp.Or(cmp.Compare(len(b.prefix), len(a.prefix)), strings.Compare(a.prefix, b.prefix))
+	})
 	groupEnds(t.routes)
 	return t
 }
