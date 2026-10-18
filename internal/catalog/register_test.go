@@ -33,6 +33,12 @@ func TestCA_16_4_InvalidFields(t *testing.T) {
 		// B-11: credentials would end up in audit_log.after and in routes (RNF-07, CA-23.1).
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "http://user:pass@svc:1" }},
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "https://token@svc" }},
+		// B-21: a query or fragment would end up in the same places (RNF-07).
+		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "http://svc:1/?api_key=x" }},
+		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "http://svc:1?" }},
+		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "http://svc:1#f" }},
+		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "http://svc:1#" }},
+		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "http:opaque" }},
 	}
 	for _, c := range cases {
 		in := RegisterInput{Name: "a", UpstreamURL: "http://a:1"}

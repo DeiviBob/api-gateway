@@ -242,6 +242,21 @@ func TestCA_17_5_FailedDiscoveryChangesNothing(t *testing.T) {
 	}
 }
 
+// B-21: an upstream_url with a query is a 400 that leaves no row with the secret (RNF-07).
+func TestRNF_07_UpstreamQueryChangesNothing(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	in := catalog.RegisterInput{Name: "q", UpstreamURL: "http://svc:1/?api_key=secret", AutoDiscover: ptr(false)}
+	if _, err := catalog.NewRegistry(pool, 1<<20).Register(ctx, in, "register", "r"); !errors.Is(err, catalog.ErrInvalid) {
+		t.Fatalf("err = %v", err)
+	}
+	var services, audits int
+	err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM services), (SELECT count(*) FROM audit_log)`).Scan(&services, &audits)
+	if err != nil || services != 0 || audits != 0 {
+		t.Errorf("services=%d audits=%d, %v", services, audits, err)
+	}
+}
+
 // B-20: a re-register without public_prefix keeps the stored one (CA-16.5) and discovers under it.
 func TestCA_16_5_ReRegisterWithoutPrefixDiscoversUnderStoredPrefix(t *testing.T) {
 	pool := dbtest.Start(t)
