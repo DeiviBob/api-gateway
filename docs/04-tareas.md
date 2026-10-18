@@ -654,7 +654,8 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Hecho cuando: el test de fugas recorre `%d`, `%t`, `%#v` y `json.Marshal`, y los DSN `gateway:pw@postgres:5432/gateway`, `postgres:/u:pw@h/db`, `postgres://u:12/pw@h/db`, `?sslinline=true&sslkey=pw`; ninguno filtra; `parse` rechaza las URLs con userinfo y los dos primeros DSN.
   - Depende de: B-07
 
-- [ ] **B-09** — Tests de config que dejan pasar mutaciones · S · causa: el test de fugas busca `JWT_SECRET` como texto (el `[]byte` sale como números o base64) y ningún test compara los valores no-default con su campo · test: `internal/config/config_test.go`
+- [x] **B-09** — Tests de config que dejan pasar mutaciones · S · causa: el test de fugas busca `JWT_SECRET` como texto (el `[]byte` sale como números o base64) y ningún test compara los valores no-default con su campo · test: `internal/config/config_test.go` (`TestConfig_DoesNotLeakSecrets`, `TestCA_27_6_NonDefaultValuesReachConfig`, `TestCA_27_5_LoadReadsProcessEnv`, casos nuevos en `InvalidFormat`, `ValidBoundsAccepted` y `RedactsCredentialsInEveryURLShape`)
+  - Nota: las 6 mutaciones del "Hecho cuando" dan rojo (corridas en una copia); sin cambios en `config.go`. Se suma `REDIS_ADDR=redis:65536`, porque `:65536` ya cae por el host vacío y no ejercita el tope del puerto.
   - Qué: afirmar `string(cfg.redacted().JWTSecret) == "[REDACTED]"` (H-02); `TestCA_27_6_NonDefaultValuesReachConfig` compara el `Config` completo con todas las variables seteadas, con JWKS, issuer y audience en un subcaso (H-04); DSN `key=value` en el test de fugas, ratio `-0.1`/`-Inf`, OTLP `http://otel-collector:4318` aceptado, `REDIS_ADDR=:65536` y `TestCA_27_5_LoadReadsProcessEnv` con `t.Setenv` (H-05, parte de H-14). H-02, H-04 y H-05 de `05-verificacion.md` (cuarta verificación).
   - Cubre: CA-27.2, CA-27.5, CA-27.6, CA-27.9, RNF-07, RNF-11
   - Archivos: `internal/config/config_test.go`

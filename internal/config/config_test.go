@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -132,6 +134,10 @@ func TestCA_27_2_InvalidFormat(t *testing.T) {
 		{"REQUEST_DEADLINE_MS", "10000000000000"}, // H-02: overflowed to a negative deadline
 		{"REQUEST_DEADLINE_MS", "3600001"},        // H-02
 		{"OTEL_TRACES_SAMPLER_ARG", "NaN"},        // H-03
+		{"OTEL_TRACES_SAMPLER_ARG", "-0.1"},       // B-09
+		{"OTEL_TRACES_SAMPLER_ARG", "-Inf"},       // B-09
+		{"REDIS_ADDR", ":65536"},                  // B-09
+		{"REDIS_ADDR", "redis:65536"},             // B-09
 		{"TRUSTED_PROXIES", "0.0.0.0/0"},          // H-13
 		{"TRUSTED_PROXIES", "10.0.0.0/8,::/0"},    // H-13
 		{"CORS_ORIGINS", "https://app.example.com/path"},
@@ -197,6 +203,7 @@ func TestCA_27_2_ValidBoundsAccepted(t *testing.T) {
 		{"REQUEST_DEADLINE_MS", "3600000", func(c Config) any { return c.RequestDeadline }, time.Hour},
 		{"OTEL_TRACES_SAMPLER_ARG", "0", func(c Config) any { return c.TraceSampleRatio }, 0.0},
 		{"OTEL_TRACES_SAMPLER_ARG", "1", func(c Config) any { return c.TraceSampleRatio }, 1.0},
+		{"OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4318", func(c Config) any { return c.OTLPEndpoint }, "http://otel-collector:4318"}, // B-09
 		{"ADMIN_TOKEN", strings.Repeat("x", 32), func(c Config) any { return c.AdminToken }, strings.Repeat("x", 32)},
 		{"JWT_SECRET", strings.Repeat("y", 32), func(c Config) any { return string(c.JWTSecret) }, strings.Repeat("y", 32)},
 	}
@@ -444,6 +451,17 @@ func TestCA_27_5_EmptyRealVariableFallsBackToDotEnv(t *testing.T) {
 	}
 }
 
+// B-09: the public Load reads the process environment, not only the .env file.
+func TestCA_27_5_LoadReadsProcessEnv(t *testing.T) {
+	for k, v := range with(validEnv(), "PORT", "7001") {
+		t.Setenv(k, v)
+	}
+	cfg, err := Load(filepath.Join(t.TempDir(), "absent.env"))
+	if err != nil || cfg.Port != 7001 {
+		t.Fatalf("Load() Port = %d, err = %v; want 7001, nil", cfg.Port, err)
+	}
+}
+
 func TestCA_27_5_MissingDotEnvIsFine(t *testing.T) {
 	if _, err := load(filepath.Join(t.TempDir(), "absent.env"), lookupFrom(validEnv())); err != nil {
 		t.Fatalf("Load() error = %v, want nil", err)
@@ -462,6 +480,69 @@ func TestCA_27_6_Defaults(t *testing.T) {
 	}
 	for name, env := range map[string]map[string]string{"absent": validEnv(), "empty": empty} {
 		t.Run(name, func(t *testing.T) { checkDefaults(t, env) })
+	}
+}
+
+// B-09: every variable reaches its own field.
+func TestCA_27_6_NonDefaultValuesReachConfig(t *testing.T) {
+	common := map[string]string{
+		"POSTGRES_DSN":                "postgres://db.internal:5433/gw",
+		"ADMIN_TOKEN":                 tokenA,
+		"ADMIN_READONLY_TOKEN":        tokenB,
+		"REGISTER_TOKEN":              tokenC,
+		"PORT":                        "7002",
+		"REDIS_ADDR":                  "redis.internal:6380",
+		"REDIS_PASS":                  "redis-pass",
+		"CORS_ORIGINS":                "https://a.example.com",
+		"CORS_ALLOW_HEADERS":          "X-Tenant-Id",
+		"MAX_BODY_BYTES":              "2048",
+		"REQUEST_DEADLINE_MS":         "2500",
+		"TRUSTED_PROXIES":             "10.0.0.0/8",
+		"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.example.com:4318",
+		"OTEL_TRACES_SAMPLER_ARG":     "0.25",
+		"JWT_ISSUER":                  "https://issuer.example.com/",
+		"JWT_AUDIENCE":                "audience-api",
+	}
+	want := Config{
+		PostgresDSN:        "postgres://db.internal:5433/gw",
+		AdminToken:         tokenA,
+		AdminReadonlyToken: tokenB,
+		RegisterToken:      tokenC,
+		JWTIssuer:          "https://issuer.example.com/",
+		JWTAudience:        "audience-api",
+		Port:               7002,
+		RedisAddr:          "redis.internal:6380",
+		RedisPass:          "redis-pass",
+		CORSOrigins:        []string{"https://a.example.com"},
+		CORSAllowHeaders:   []string{"X-Tenant-Id"},
+		MaxBodyBytes:       2048,
+		RequestDeadline:    2500 * time.Millisecond,
+		TrustedProxies:     []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+		OTLPEndpoint:       "https://otel.example.com:4318",
+		TraceSampleRatio:   0.25,
+	}
+	hmac := want
+	hmac.JWTSecret = []byte(secret)
+	jwks := want
+	jwks.JWTJWKSURL = "https://idp.example.com/jwks"
+
+	tests := map[string]struct {
+		env  map[string]string
+		want Config
+	}{
+		"secret": {with(maps.Clone(common), "JWT_SECRET", secret), hmac},
+		"jwks":   {with(maps.Clone(common), "JWT_JWKS_URL", jwks.JWTJWKSURL), jwks},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := parse(lookupFrom(tt.env))
+			if err != nil {
+				t.Fatalf("parse() error = %v", err)
+			}
+			if !reflect.DeepEqual(plain(got), plain(tt.want)) {
+				t.Fatalf("parse() =\n%+v\nwant\n%+v", plain(got), plain(tt.want))
+			}
+		})
 	}
 }
 
@@ -584,6 +665,10 @@ func TestConfig_DoesNotLeakSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// B-09: a []byte prints as numbers or base64, so the text search below cannot see it.
+	if got := string(cfg.redacted().JWTSecret); got != hidden {
+		t.Errorf("redacted().JWTSecret = %q, want %q", got, hidden)
+	}
 	var buf bytes.Buffer
 	slog.New(slog.NewJSONHandler(&buf, nil)).Info("cfg", "config", cfg)
 	outs := map[string]string{
@@ -618,6 +703,7 @@ func TestConfig_RedactsCredentialsInEveryURLShape(t *testing.T) {
 		"DSN password with digits and ?": {PostgresDSN: "postgres://u:" + leak + "?x@h/db"},
 		"DSN inline sslkey":              {PostgresDSN: "postgres://h/db?sslinline=true&sslkey=" + leak},
 		"DSN userinfo":                   {PostgresDSN: "postgres://u:" + leak + "@h:5432/db"},
+		"DSN key=value":                  {PostgresDSN: "host=h user=u password=" + leak + " dbname=db"}, // B-09
 		"JWKS query":                     {JWTJWKSURL: "https://idp.example.com/jwks?token=" + leak},
 		"JWKS userinfo":                  {JWTJWKSURL: "https://u:" + leak + "@idp.example.com/jwks"},
 		"OTLP userinfo and query":        {OTLPEndpoint: "https://u:" + leak + "@otel:4318/v1?key=" + leak},
