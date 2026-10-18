@@ -3,6 +3,8 @@ SHELL := /bin/bash -eo pipefail
 
 IMAGE ?= api-gateway
 MAX_IMAGE_BYTES := 20000000
+# Same tag as compose.yaml.
+PROMETHEUS_IMAGE := prom/prometheus:v3.15.0
 
 .PHONY: test lint integration e2e build rules
 
@@ -37,5 +39,10 @@ build:
 	@out=$$(docker run --rm $(IMAGE) -healthcheck 2>&1) && { echo "-healthcheck exited 0 without a server"; exit 1; }; \
 	echo "$$out" | grep -q '^healthcheck:' || { echo "-healthcheck did not run: $$out"; exit 1; }
 
+# Checks the scrape config and checks and tests the alert rules with the promtool of the
+# compose's Prometheus (CA-30.2, CA-30.3). /dev/null stands in for the token secret.
 rules:
-	@echo "rules: added in T-48" && exit 1
+	docker run --rm -v "$(CURDIR)/deploy/prometheus:/etc/prometheus:ro" -v /dev/null:/run/secrets/prometheus_token:ro \
+		-w /etc/prometheus --entrypoint promtool $(PROMETHEUS_IMAGE) check config prometheus.yml
+	docker run --rm -v "$(CURDIR)/deploy/prometheus:/etc/prometheus:ro" \
+		-w /etc/prometheus --entrypoint promtool $(PROMETHEUS_IMAGE) test rules alerts_test.yml

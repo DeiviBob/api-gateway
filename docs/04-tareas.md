@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 79 / 102 tareas (T y B)
+**Progreso:** 80 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -502,12 +502,14 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Nota: `app/shutdown.go`: `publicServer` (lectura 10 s, escritura 60 s, inactividad 120 s) y `adminServer` (lectura 5 s) con constantes nuevas en `config`; `drain` marca `admin.Deps.ShuttingDown` (`/readyz` → 503 `shutting down`), hace `Shutdown` del público con `config.ShutdownGrace` (cierra el listener: conexión nueva rechazada) y, si vence, `Close`; las conexiones tomadas (`Hijacked.Track`, ahora exportado) tienen lo que queda del plazo y después `CloseAll`. El resto sale por los `defer` en orden RN-19: seguidores de salud y tabla → poller → trazas → `admin.Shutdown` (5 s) → pools. Poller, listener y snapshot corren sobre un contexto propio (`WithoutCancel`), así no se cortan con la señal antes del drenaje. `run` recibe `options{adminAddr, grace}` (S-01). Integración con la app entera: request de 10 s que termina bien con admin respondiendo y el público rechazando, y corte a 1 s de plazo; unitarios de `drain` con hijack. Atajo `ponytail:` en `drain`: espera las conexiones tomadas mirando `Len` cada 50 ms en vez de un aviso de `Hijacked`.
 
 
-- [ ] **T-48** — Prometheus y reglas de alerta · M · [P]
+- [x] **T-48** — Prometheus y reglas de alerta · M · [P]
   - Qué: `deploy/prometheus/{prometheus.yml,alerts.yml,alerts_test.yml}` con las 10 alertas de fuente §11.3; Prometheus v3 en el compose (9091, token de lectura como secreto, 15 s); `make rules` y paso `promtool` en CI.
   - Cubre: HU-30 (CA-30.1 a CA-30.4), HU-33 (CA-33.2, parte de Prometheus)
   - Archivos: `deploy/prometheus/*`, `compose.yaml`, `Makefile`, `.github/workflows/ci.yml`
   - Hecho cuando: `make rules` pasa `check rules` y `test rules` (cada alerta dispara a su duración y no un intervalo antes); el target aparece `up` en la UI.
   - Depende de: Fase 4
+  - Nota: `deploy/prometheus/`: `prometheus.yml` (15 s de raspado y evaluación, job `gateway`, `credentials_file` = secreto de compose `prometheus_token` desde `ADMIN_READONLY_TOKEN`), `alerts.yml` (las 10 de fuente §11.3, grupo cada 15 s) y `alerts_test.yml` (16 casos: cada alerta dispara a su duración y no 15 s antes, más casos bajo el umbral). Compose: `prom/prometheus:v3.15.0` (la última v3) en `127.0.0.1:9091`, y `ADMIN_READONLY_TOKEN` pasa a ser obligatorio en el compose (y en `.env.example`/README). `make rules`: `promtool check config` (valida también las reglas) y `test rules` en la misma imagen; job `rules` en CI. e2e: Prometheus ve el target `up` y carga las 10 reglas cada 15 s. Supuestos: latencia p99 > X = más del 1 % de las requests sobre el bucket `le="X"` (exacto en los bordes; `histogram_quantile` nunca pasa de 5000, así que `CriticalLatencyP99` no dispararía), con `le=~"X(\\.0+)?"` porque Prometheus 3 guarda `le="1000.0"` (verificado en el compose); `CircuitBreakerOpenLong` con estado ≠ 0 (abierto o semiabierto, que alterna en una caída larga); errores de upstream = `gateway_upstream_errors_total` / `gateway_requests_total` por servicio; `CanaryHighErrorRate` = 5xx / requests por servicio con `max(gateway_circuit_breaker_state) == 0`; `HighRateLimitRejections` suma los 429 de todas las instancias; un solo target (`gateway`): el `gateway-2` del perfil `multi` no se raspa (si no, `GatewayDown` dispararía sin el perfil). En esta nube `TestCA_33_1` (HTTPS a example.com) falla porque los contenedores no tienen salida a internet; el resto del e2e pasa. Sin atajos `ponytail:`.
+
 
 ## Fase 6 · Deseables
 
