@@ -17,6 +17,7 @@ import (
 	"github.com/deivi/api-gateway/internal/config"
 	"github.com/deivi/api-gateway/internal/gateway"
 	"github.com/deivi/api-gateway/internal/platform/db"
+	"github.com/deivi/api-gateway/internal/platform/redisx"
 	"github.com/deivi/api-gateway/internal/routing"
 )
 
@@ -36,7 +37,7 @@ const (
 	readHeaderTimeout = 10 * time.Second
 )
 
-// Run starts the gateway in the D-16 order — admin server → database → migrations → route table →
+// Run starts the gateway in the D-16 order — admin server → database → migrations → Redis → route table →
 // public server — and blocks until ctx ends (nil) or a step or a server fails (error).
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	return run(ctx, cfg, log, fmt.Sprintf(":%d", config.AdminPort))
@@ -77,7 +78,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	if err := db.Migrate(ctx, cfg.PostgresDSN); err != nil {
 		return fmt.Errorf("%w: %w", errMigrations, err)
 	}
-	// Redis (T-29) and the health poller (T-41) start here, before the table.
+	// Redis is optional at start: without it the gateway runs degraded and reconnects (CA-26.2, S-08).
+	rdb := redisx.New(cfg.RedisAddr, cfg.RedisPass)
+	defer func() { _ = rdb.Close() }()
+	bg, stopBG := context.WithCancel(ctx)
+	defer stopBG()
+	if !redisx.Connect(ctx, rdb, log) {
+		go redisx.Reconnect(bg, rdb, log)
+	}
+	// The health poller (T-41) starts here, before the table.
 	if err := tables.Reload(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errTable, err)
 	}

@@ -42,6 +42,7 @@ func testConfig(t *testing.T, dsn string) (config.Config, string) {
 		AdminToken:   "admin-token-0123456789abcdef0123456789",
 		Port:         p,
 		MaxBodyBytes: 1 << 20,
+		RedisAddr:    freeAddr(t), // nothing listens: Redis is down unless a test starts it there
 	}, public
 }
 

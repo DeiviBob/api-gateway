@@ -3,14 +3,18 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/deivi/api-gateway/internal/obs"
@@ -136,5 +140,51 @@ func TestCA_26_1_TableLoadFailureEndsStart(t *testing.T) {
 	if c, err := new(net.Dialer).DialContext(ctx, "tcp", public); err == nil {
 		_ = c.Close()
 		t.Error("public port open after the table failed")
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// With Redis down the process starts, logs ERROR and is ready; once Redis comes up it connects
+// (CA-26.2, CA-32.4).
+func TestCA_26_2_StartsWithoutRedisAndConnectsLater(t *testing.T) {
+	pool := dbtest.Start(t)
+	cfg, public := testConfig(t, pool.Config().ConnString())
+	admin := freeAddr(t)
+	var logs syncBuffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = run(ctx, cfg, obs.NewLogger(&logs), admin) }()
+
+	waitStatus(t, "http://"+public+"/anything", http.StatusNotFound)
+	if got, err := get(t, "http://"+admin+"/readyz"); err != nil || got != http.StatusOK {
+		t.Errorf("GET /readyz with Redis down = %d, %v; want 200", got, err)
+	}
+	if !strings.Contains(logs.String(), `"level":"ERROR","msg":"redis unavailable`) {
+		t.Errorf("no ERROR about Redis: %s", logs.String())
+	}
+
+	m := miniredis.NewMiniRedis()
+	if err := m.StartAddr(cfg.RedisAddr); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), `"msg":"redis connected"`) {
+		if time.Now().After(deadline) {
+			t.Fatalf("never connected to Redis: %s", logs.String())
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

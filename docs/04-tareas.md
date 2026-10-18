@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 60 / 102 tareas (T y B)
+**Progreso:** 61 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -344,12 +344,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Nota: nunca escribir `JWT_JWKS_URL` en logs (ni en errores que terminen en logs) con usuario y contraseña: se enmascaran los dos. `URL.Redacted()` solo enmascara la contraseña, así que hace falta reemplazar `User` entero; el `url.Error` de `http.Client` tampoco oculta el usuario. Test: URL con `user:pass@` y JWKS caído → el log no contiene ni `user` ni `pass` (RNF-07).
   - Nota: `auth/jwks.go`: `NewJWKS(JWKSConfig{URL, Client, Now, Log, Timeout})` descarga recién con el primer token (arranque y `/readyz` no dependen, S-07). `Key(ctx, kid)`: camino rápido con `RWMutex` si la clave existe y tiene < 10 min; si no, un mutex de refresco (un solo download a la vez y los que esperan reusan el resultado: hace lo de `singleflight` sin sumar la dependencia) y se descarga solo si pasó ≥ 1 min desde el último intento, exitoso o no (cubre "kid desconocido como máximo 1/min" y evita martillar un JWKS caído). Timeout 5 s con contexto propio (`WithoutCancel`), body ≤ 1 MB, claves RSA y EC P-256 parseadas con stdlib (`ecdsa.ParseUncompressedPublicKey` rechaza puntos fuera de la curva), se ignoran `use` ≠ `sig` y otros tipos. Fallo → log ERROR y siguen las claves anteriores; sin claves nunca → 401 `invalid token`. Redirecciones solo a `https`. Logs: `redactURL` deja esquema, host y path y se loguea `url.Error.Err` (no el `url.Error`, que cita el usuario); test con `user:pass@` y query. `NewJWT` con `Keys` fija `RS256`+`ES256` y elige la clave por `kid`; `iss`/`aud` siempre con JWKS (los garantiza `config`, CA-27.9). `app.authProviders(cfg, log)`: JWKS gana sobre el secreto. Sin atajos `ponytail:`.
 
-- [ ] **T-29** — Cliente Redis con arranque degradado · S · [P]
+- [x] **T-29** — Cliente Redis con arranque degradado · S · [P]
   - Qué: `platform/redisx`: cliente con timeout de 50 ms por operación en el camino caliente; en `app`, si Redis no responde al arrancar, log ERROR y reconexión en segundo plano.
   - Cubre: HU-26 (CA-26.2), HU-32 (CA-32.4)
   - Archivos: `internal/platform/redisx/client.go`, `internal/app/app.go`, tests de integración
   - Hecho cuando: integración con Redis detenido: el proceso arranca, `/readyz` 200 y, al levantar Redis, se conecta.
   - Depende de: Fase 2
+  - Nota: `platform/redisx/client.go`: `New(addr, pass)` con dial, lectura, escritura y espera del pool en `HotTimeout` = 50 ms, sin reintentos (`MaxRetries: -1`, `DialerRetries: 1`) y `ContextTimeoutEnabled` (opciones verificadas en el código de go-redis v9.23.0): con Redis colgado una operación termina en ~50 ms (test con un socket que no responde). `Connect` hace un ping y, si falla, log ERROR; `Reconnect` reintenta con backoff 100 ms → 2 s hasta que responde (log INFO `redis connected`) o termina el contexto; el cliente ya reconecta solo en el comando siguiente, así que esto solo avisa. `app.run`: Redis después de las migraciones y antes de la tabla (CA-26.1); la goroutine de reconexión vive en un contexto que se cancela al salir de `run`. Integración (Postgres real + miniredis levantado después en la misma dirección): arranca con Redis caído, `/readyz` 200 y luego se conecta. `testConfig` apunta Redis a un puerto libre. Dependencias nuevas: `redis/go-redis/v9` v9.23.0 y `alicebob/miniredis/v2` v2.40.0 (tests), previstas en §2. Sin atajos `ponytail:`.
 
 - [ ] **T-30** — API keys: crear, listar y revocar · M
   - Qué: `apikeys`: `gw_` + 64 hex de `crypto/rand`, SHA-256 en la base, validaciones, listado sin clave ni hash, revocación con borrado de caché `apikey:<hash>`; endpoints en `admin` con auditoría sin secretos.
