@@ -54,6 +54,18 @@ func (f *fakeRegistry) DeleteRoute(_ context.Context, _, actor, _ string) (strin
 	return "audit-d1", f.err
 }
 
+func (f *fakeRegistry) DeleteService(_ context.Context, _, actor, _ string) (string, error) {
+	f.actor = actor
+	f.calls++
+	return "audit-s1", f.err
+}
+
+func (f *fakeRegistry) DeactivateService(_ context.Context, _, actor, _ string) (string, error) {
+	f.actor = actor
+	f.calls++
+	return "audit-s2", f.err
+}
+
 func (f *fakeRegistry) MarkAuditError(ctx context.Context, auditID string) error {
 	if err := ctx.Err(); err != nil { // like a real transaction on an expired context
 		return err

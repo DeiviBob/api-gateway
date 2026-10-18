@@ -180,3 +180,42 @@ func TestCA_18_4_5_Patch(t *testing.T) {
 		t.Errorf("missing: %d %q", w.Code, w.Body.String())
 	}
 }
+
+func TestCA_20_1_To_20_4_ServiceEndpoints(t *testing.T) {
+	h, pool, rl := routesEnv(t, false)
+	if w := do(h, "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/orders"}`); w.Code != 201 {
+		t.Fatalf("create: %d %q", w.Code, w.Body.String())
+	}
+
+	if w := do(h, "POST", "/gateway/services/orders/deactivate", ""); w.Code != 200 || w.Body.String() != `{"status":"deactivated"}`+"\n" {
+		t.Errorf("deactivate: %d %q", w.Code, w.Body.String())
+	}
+	if _, ok := rl.Current().Lookup("GET", "", "/orders"); ok {
+		t.Error("deactivated service still in the table")
+	}
+	if w := do(h, "POST", "/gateway/register", `{"name":"orders","upstream_url":"http://orders:8000","auto_discover":false}`); w.Code != 201 {
+		t.Fatalf("register: %d %q", w.Code, w.Body.String())
+	}
+	if _, ok := rl.Current().Lookup("GET", "", "/orders"); !ok {
+		t.Error("re-registered service not back in the table (CA-20.3)")
+	}
+
+	if w := do(h, "DELETE", "/gateway/services/orders", ""); w.Code != 200 || w.Body.String() != `{"status":"deregistered"}`+"\n" {
+		t.Errorf("delete: %d %q", w.Code, w.Body.String())
+	}
+	if _, ok := rl.Current().Lookup("GET", "", "/orders"); ok {
+		t.Error("deleted service still in the table")
+	}
+	var routes int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM routes`).Scan(&routes); err != nil || routes != 0 {
+		t.Errorf("routes = %d, %v", routes, err)
+	}
+
+	for _, c := range []struct{ method, path string }{
+		{"DELETE", "/gateway/services/orders"}, {"POST", "/gateway/services/orders/deactivate"},
+	} {
+		if w := do(h, c.method, c.path, ""); w.Code != 404 || w.Body.String() != "service \"orders\" not found\n" {
+			t.Errorf("%s %s: %d %q", c.method, c.path, w.Code, w.Body.String())
+		}
+	}
+}

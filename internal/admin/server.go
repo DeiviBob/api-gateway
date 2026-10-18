@@ -19,6 +19,8 @@ type Registrar interface {
 	CreateRoute(ctx context.Context, in catalog.RouteInput, actor, requestID string) (catalog.Route, string, error)
 	UpdateRoute(ctx context.Context, id string, patch map[string]json.RawMessage, actor, requestID string) (catalog.Route, string, error)
 	DeleteRoute(ctx context.Context, id, actor, requestID string) (string, error)
+	DeleteService(ctx context.Context, name, actor, requestID string) (string, error)
+	DeactivateService(ctx context.Context, name, actor, requestID string) (string, error)
 	MarkAuditError(ctx context.Context, auditID string) error
 }
 
@@ -56,6 +58,8 @@ func NewHandler(d Deps) http.Handler {
 	api.HandleFunc("POST /gateway/routes", s.createRoute)
 	api.HandleFunc("PATCH /gateway/routes/{id}", s.updateRoute)
 	api.HandleFunc("DELETE /gateway/routes/{id}", s.deleteRoute)
+	api.HandleFunc("DELETE /gateway/services/{name}", s.deleteService)
+	api.HandleFunc("POST /gateway/services/{name}/deactivate", s.deactivateService)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
