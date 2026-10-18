@@ -55,6 +55,18 @@ En cualquier momento: `/estado` (dónde estamos y qué sigue), `/cambio` (cambia
 - Ponytail (escribir menos código): sí, modo full.
 - Graphify (mapa del código): sí.
 
+## Claude Code en la nube
+
+El kit está en `.claude/skills/` y `.claude/agents/` (sin el prefijo `vibe:`), así que funciona igual en local y en claude.ai/code. En las sesiones de la nube (`CLAUDE_CODE_REMOTE=true`):
+
+- **`/clear` no existe.** Cuando el flujo diga "`/clear` y después `/x`", decí "abrí una sesión nueva y corré `/x`".
+- **Una sesión, una rama.** Cada sesión arranca de un clon nuevo de `main` y trabaja en su propia rama. Al terminar el paso: commit (regla de "Preferencias"), push de la rama y recordale al usuario crear el PR y mergearlo antes de abrir la sesión siguiente; lo que no está en `main` no lo ve la próxima.
+- **Secretos.** No hay `.env`. Para el compose y los tests, generá valores de prueba con `openssl rand -hex 32` en un `.env` de la sesión (ignorado por git). Nunca pidas ni uses secretos reales.
+- **Docker** lo arranca el hook de inicio (`.claude/nube/sesion.sh`); si `docker info` falla, corré `dockerd` en segundo plano. Los tests de integración y `make build` tardan: corrélos con un timeout de hasta 10 minutos o en segundo plano.
+- **ponytail y Graphify no están instalados.** Seguí sin ellos: ubicate con búsquedas y leyendo el código, y seguí escribiendo menos código y marcando los atajos con `ponytail:`. En `/verificar` y `/entregar`, anotá que `/ponytail:ponytail-review` o `/ponytail:ponytail-debt` quedan para correrlos en local.
+- **Prueba manual:** sin navegador; usá `curl` contra el compose.
+- **El CI corre en cada PR:** si falla, revisá el resultado antes de dar el paso por terminado.
+
 ## Stack y comandos
 
 <!-- Lo completa /arquitectura. -->
