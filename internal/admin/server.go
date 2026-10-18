@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/deivi/api-gateway/internal/apikeys"
@@ -58,6 +59,7 @@ type Deps struct {
 	DB           Pinger
 	Metrics      http.Handler // GET /metrics, for every role but register (RN-13)
 	Audit        Auditor      // rejected writes and GET /gateway/audit; nil turns both off (the logs stay)
+	ShuttingDown *atomic.Bool // true once the shutdown starts: /readyz answers 503 (CA-32.3); nil = never
 	MaxBodyBytes int64
 	Log          *slog.Logger
 }

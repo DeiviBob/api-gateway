@@ -31,7 +31,7 @@ func TestCA_26_1_StartsInOrderAndStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	logs := &syncBuffer{}
-	go func() { done <- run(ctx, cfg, obs.NewLogger(logs), admin) }()
+	go func() { done <- run(ctx, cfg, obs.NewLogger(logs), options{adminAddr: admin}) }()
 
 	waitStatus(t, "http://"+public+"/anything", http.StatusNotFound)
 	if got, err := get(t, "http://"+admin+"/readyz"); err != nil || got != http.StatusOK {
@@ -72,7 +72,7 @@ func TestCA_25_1_PublicPortOpensOnlyAfterTheTable(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- run(runCtx, cfg, obs.NewLogger(io.Discard), admin) }()
+	go func() { done <- run(runCtx, cfg, obs.NewLogger(io.Discard), options{adminAddr: admin}) }()
 
 	waitStatus(t, "http://"+admin+"/healthz", http.StatusOK)
 	waitLockedQuery(t, pool)
@@ -114,7 +114,7 @@ func TestCA_26_1_StartMigratesAnEmptyDatabase(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	admin := freeAddr(t)
-	go func() { _ = run(runCtx, cfg, obs.NewLogger(io.Discard), admin) }()
+	go func() { _ = run(runCtx, cfg, obs.NewLogger(io.Discard), options{adminAddr: admin}) }()
 
 	waitStatus(t, "http://"+public+"/anything", http.StatusNotFound)
 	var n int
@@ -134,7 +134,7 @@ func TestCA_26_1_TableLoadFailureEndsStart(t *testing.T) {
 	cfg, public := testConfig(t, pool.Config().ConnString())
 	done := make(chan error, 1)
 	admin := freeAddr(t)
-	go func() { done <- run(ctx, cfg, obs.NewLogger(io.Discard), admin) }()
+	go func() { done <- run(ctx, cfg, obs.NewLogger(io.Discard), options{adminAddr: admin}) }()
 
 	select {
 	case err := <-done:
@@ -172,7 +172,7 @@ func TestCA_26_2_StartsWithoutRedisAndConnectsLater(t *testing.T) {
 	var logs syncBuffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { _ = run(ctx, cfg, obs.NewLogger(&logs), admin) }()
+	go func() { _ = run(ctx, cfg, obs.NewLogger(&logs), options{adminAddr: admin}) }()
 
 	waitStatus(t, "http://"+public+"/anything", http.StatusNotFound)
 	if got, err := get(t, "http://"+admin+"/readyz"); err != nil || got != http.StatusOK {

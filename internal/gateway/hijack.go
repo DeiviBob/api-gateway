@@ -35,7 +35,8 @@ func (h *Hijacked) CloseAll() {
 	}
 }
 
-func (h *Hijacked) track(c net.Conn) net.Conn {
+// Track registers c until it closes and returns the connection to use instead of c.
+func (h *Hijacked) Track(c net.Conn) net.Conn {
 	tc := &trackedConn{Conn: c, h: h}
 	h.mu.Lock()
 	h.conns[tc] = struct{}{}

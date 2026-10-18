@@ -122,7 +122,7 @@ func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	w.status = http.StatusSwitchingProtocols
 	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err == nil && w.hijacked != nil {
-		conn = w.hijacked.track(conn)
+		conn = w.hijacked.Track(conn)
 	}
 	return conn, rw, err
 }

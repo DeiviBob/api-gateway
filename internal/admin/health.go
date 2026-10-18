@@ -14,9 +14,13 @@ const readyDBTimeout = time.Second
 // healthz answers without checking any dependency (CA-32.1).
 func healthz(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
 
-// readyz needs a loaded table and a database that answers in < 1 s (CA-32.2, CA-32.3).
+// readyz needs no shutdown in progress, a loaded table and a database that answers in < 1 s (CA-32.2, CA-32.3).
 // Redis is not checked: the gateway works degraded without it (CA-32.4).
 func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
+	if s.ShuttingDown != nil && s.ShuttingDown.Load() { // out of rotation while the public port drains (RN-19)
+		httpx.Error(w, r, http.StatusServiceUnavailable, "shutting down")
+		return
+	}
 	if s.Tables.Current() == nil {
 		httpx.Error(w, r, http.StatusServiceUnavailable, "routes not loaded")
 		return

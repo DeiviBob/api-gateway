@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -604,5 +605,20 @@ func TestCA_28_6_AdminWritesAreLogged(t *testing.T) {
 		if !strings.Contains(logs.String(), c.want) || strings.Count(logs.String(), "admin write") != 1 {
 			t.Errorf("%s %s: log %s\nwant %s", c.method, c.path, logs.String(), c.want)
 		}
+	}
+}
+
+func TestCA_32_3_ReadyzDuringShutdown(t *testing.T) {
+	var down atomic.Bool
+	h := NewHandler(Deps{Tokens: allTokens, Registry: &fakeRegistry{}, Tables: &fakeTables{cur: routing.NewTable(1, nil)}, DB: fakeDB{}, ShuttingDown: &down})
+	if w := call(h, "GET", "/readyz", "", ""); w.Code != 200 {
+		t.Fatalf("before: %d", w.Code)
+	}
+	down.Store(true)
+	if w := call(h, "GET", "/readyz", "", ""); w.Code != 503 || w.Body.String() != "shutting down\n" {
+		t.Errorf("during shutdown: %d %q", w.Code, w.Body.String())
+	}
+	if w := call(h, "GET", "/healthz", "", ""); w.Code != 200 {
+		t.Errorf("healthz during shutdown: %d", w.Code)
 	}
 }

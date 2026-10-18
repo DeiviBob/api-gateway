@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 78 / 102 tareas (T y B)
+**Progreso:** 79 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -493,12 +493,14 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Nota: dependencias `go.opentelemetry.io/otel` (+ `sdk`, `trace`, `exporters/otlp/otlptrace/otlptracehttp`) v1.47.0, la última estable, revisadas en su código. `obs/trace.go`: `NewTracing(ctx, endpoint, ratio)`; vacío → proveedor no-op (no genera ni exporta, CA-31.1); si no, exportador OTLP/HTTP a `<endpoint>/v1/traces` (`WithEndpointURL` usa el path tal cual, así que se agrega como indica la variable estándar) en lotes, `Sampler` = `ParentBased(TraceIDRatioBased)`, recurso `service.name=api-gateway`; `Propagator` W3C. `gateway`: `Options.Tracing`; `logging` extrae el `traceparent` y abre el span raíz (servidor, método, path, status, servicio; ERROR en 5xx); las etapas abren hijos con el proveedor del span del contexto (`startSpan`, sin pasar tracers): `auth` (si la ruta no es `none`), `ratelimit` (si se consulta Redis) y `upstream` por intento (cliente, `gateway.instance`, status; termina al recibir los headers) que se inyecta como `traceparent` al servicio. `trace_id` en el log solo si el span graba. `app` lo arma y hace `Shutdown` con 5 s al salir. Supuestos: los spans de Auth y RateLimit solo existen cuando la etapa trabaja; sin muestrear igual se manda `traceparent` (flag 00) para que el servicio pueda sumarse al mismo id. Imagen 10,1 MB (`make build`; en la nube con un contexto con `vendor/`, porque `docker build` no confía en la CA del proxy). Sin atajos `ponytail:`.
 
 
-- [ ] **T-47** — Apagado ordenado y timeouts de servidor · M · [P]
+- [x] **T-47** — Apagado ordenado y timeouts de servidor · M · [P]
   - Qué: SIGTERM/SIGINT → `/readyz` 503 `shutting down`, `public.Shutdown` con 15 s, cierre de conexiones tomadas, luego poller, listener, admin y pools; timeouts 10/60/120 s y 5 s.
   - Cubre: HU-26 (CA-26.5, CA-26.6, CA-26.7), HU-32 (CA-32.3 `shutting down`)
   - Archivos: `internal/app/{app.go,shutdown.go}`, tests de integración
   - Hecho cuando: integración: request de 10 s termina bien, conexión nueva rechazada, admin responde durante el drenaje; a los 15 s se corta (RNF-06).
   - Depende de: Fase 4
+  - Nota: `app/shutdown.go`: `publicServer` (lectura 10 s, escritura 60 s, inactividad 120 s) y `adminServer` (lectura 5 s) con constantes nuevas en `config`; `drain` marca `admin.Deps.ShuttingDown` (`/readyz` → 503 `shutting down`), hace `Shutdown` del público con `config.ShutdownGrace` (cierra el listener: conexión nueva rechazada) y, si vence, `Close`; las conexiones tomadas (`Hijacked.Track`, ahora exportado) tienen lo que queda del plazo y después `CloseAll`. El resto sale por los `defer` en orden RN-19: seguidores de salud y tabla → poller → trazas → `admin.Shutdown` (5 s) → pools. Poller, listener y snapshot corren sobre un contexto propio (`WithoutCancel`), así no se cortan con la señal antes del drenaje. `run` recibe `options{adminAddr, grace}` (S-01). Integración con la app entera: request de 10 s que termina bien con admin respondiendo y el público rechazando, y corte a 1 s de plazo; unitarios de `drain` con hijack. Atajo `ponytail:` en `drain`: espera las conexiones tomadas mirando `Len` cada 50 ms en vez de un aviso de `Hijacked`.
+
 
 - [ ] **T-48** — Prometheus y reglas de alerta · M · [P]
   - Qué: `deploy/prometheus/{prometheus.yml,alerts.yml,alerts_test.yml}` con las 10 alertas de fuente §11.3; Prometheus v3 en el compose (9091, token de lectura como secreto, 15 s); `make rules` y paso `promtool` en CI.
