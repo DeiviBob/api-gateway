@@ -1,15 +1,19 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
+	"sync/atomic"
 	"time"
 
+	"github.com/deivi/api-gateway/internal/obs"
 	"github.com/deivi/api-gateway/internal/resilience"
 	"github.com/deivi/api-gateway/internal/routing"
 )
@@ -17,18 +21,140 @@ import (
 // defaultAttemptTimeout applies when the route's timeout_ms is ≤ 0 (CA-13.7).
 const defaultAttemptTimeout = 5 * time.Second
 
+// retryBodyMaxBytes is the largest body kept in memory to be resent (D-23).
+const retryBodyMaxBytes = 1 << 20
+
+// firstBackoff doubles on each retry: 50 ms, 100 ms, 200 ms… (fuente §7.2).
+const firstBackoff = 50 * time.Millisecond
+
+// What ErrorHandler turns into 504 `gateway timeout` and 502 `upstream unavailable`.
+var (
+	errDeadline  = errors.New("request deadline exceeded")
+	errExhausted = errors.New("upstream attempts exhausted")
+)
+
 // transport is the proxy's RoundTripper: each attempt picks an instance, has its own timeout and
-// reports to the passive ejection.
+// reports to the passive ejection; failed attempts are retried within the request deadline (HU-13).
 type transport struct {
-	inner   http.RoundTripper
-	bal     *balancer
-	ejector *resilience.Ejector
+	inner    http.RoundTripper
+	bal      *balancer
+	ejector  *resilience.Ejector
+	budgets  *resilience.Budgets
+	deadline time.Duration // REQUEST_DEADLINE_MS
+	metrics  *obs.Metrics
 }
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	m := req.Context().Value(matchKey{}).(match)
-	inst := t.bal.pick(m.route, "")
-	return t.attempt(req, m.route, inst)
+	r := req.Context().Value(matchKey{}).(match).route
+	t.budgets.Request(r.ServiceID)
+	ctx, cancel := context.WithTimeout(req.Context(), t.deadline)
+	resp, err := t.attempts(req.WithContext(ctx), r)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &cancelBody{resp.Body, cancel} // the deadline also covers reading the body
+	return resp, nil
+}
+
+// attempts runs up to retry_count + 1 attempts. Only a body that is known and ≤ 1 MB is kept and
+// resent; any other body streams in a single attempt (CA-13.9, CA-13.10).
+func (t *transport) attempts(req *http.Request, r *routing.Route) (*http.Response, error) {
+	total := r.RetryCount + 1
+	var body []byte
+	switch {
+	case req.Body == nil || req.Body == http.NoBody:
+	case total > 1 && req.ContentLength > 0 && req.ContentLength <= retryBodyMaxBytes:
+		var err error
+		body, err = io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("read request body: %w", err)
+		}
+	default:
+		total = 1
+	}
+	var failed string
+	for i := 0; ; i++ {
+		if t.deadlineHit(req) { // no time left: no new attempt (CA-13.6)
+			return nil, errDeadline
+		}
+		inst := t.bal.pick(r, failed)
+		var sent atomic.Bool
+		ar := req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			WroteHeaders: func() { sent.Store(true) },
+		}))
+		if body != nil {
+			ar.Body = io.NopCloser(bytes.NewReader(body))
+			ar.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+		}
+		resp, err := t.attempt(ar, r, inst)
+		switch {
+		case t.deadlineHit(req):
+			closeBody(resp)
+			return nil, errDeadline
+		case req.Context().Err() != nil: // the client went away
+			closeBody(resp)
+			return nil, req.Context().Err()
+		case err == nil && !retryStatus(resp.StatusCode):
+			return resp, nil // CA-13.2
+		case i == total-1 || (sent.Load() && !idempotent(req.Method)): // CA-13.5, CA-13.3
+			closeBody(resp)
+			return nil, fmt.Errorf("%w: %w", errExhausted, attemptErr(resp, err))
+		case !t.budgets.TryRetry(r.ServiceID): // CA-13.8: the first result as it came
+			return resp, err
+		}
+		closeBody(resp)
+		if !sleep(req.Context(), firstBackoff<<i) {
+			return nil, errDeadline
+		}
+		t.metrics.Retry(r.ServiceName)
+		failed = inst
+	}
+}
+
+// deadlineHit tells the request deadline apart from the client going away.
+func (t *transport) deadlineHit(req *http.Request) bool {
+	return errors.Is(req.Context().Err(), context.DeadlineExceeded)
+}
+
+// retryStatus are the answers worth another attempt (fuente §7.2).
+func retryStatus(code int) bool {
+	return code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
+}
+
+// idempotent methods are retried even after the request was sent (RN-10).
+func idempotent(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodPut, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+func attemptErr(resp *http.Response, err error) error {
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("upstream answered %d", resp.StatusCode)
+}
+
+func closeBody(resp *http.Response) {
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+}
+
+// sleep waits d unless ctx ends first.
+func sleep(ctx context.Context, d time.Duration) bool {
+	tm := time.NewTimer(d)
+	defer tm.Stop()
+	select {
+	case <-tm.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // attempt sends req to inst. The timeout covers the whole attempt, body included (D-08), except for

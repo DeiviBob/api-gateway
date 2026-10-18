@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -11,6 +12,9 @@ import (
 	"github.com/deivi/api-gateway/internal/resilience"
 	"github.com/deivi/api-gateway/internal/routing"
 )
+
+// defaultRequestDeadline mirrors the default of REQUEST_DEADLINE_MS, for callers that leave it out.
+const defaultRequestDeadline = 15 * time.Second
 
 // Tables gives the current route table; *routing.Reloader satisfies it.
 type Tables interface {
@@ -29,6 +33,8 @@ type Options struct {
 	Now              func() time.Time
 	Upstream         http.RoundTripper   // nil = the pool of RNF-10
 	Ejector          *resilience.Ejector // nil = a fresh one
+	Budgets          *resilience.Budgets // nil = a fresh one
+	RequestDeadline  time.Duration       // REQUEST_DEADLINE_MS; 0 = 15 s
 }
 
 // NewHandler builds the public pipeline: Logging → CORS → SizeLimit → RouteMatch → Auth → RateLimit → Proxy;
@@ -59,9 +65,18 @@ func newRoundTripper(opts Options) *transport {
 	if opts.Ejector == nil {
 		opts.Ejector = resilience.NewEjector(time.Now)
 	}
+	if opts.Budgets == nil {
+		opts.Budgets = resilience.NewBudgets(time.Now)
+	}
+	if opts.Metrics == nil {
+		opts.Metrics = obs.NewMetrics(nil)
+	}
 	return &transport{
-		inner:   opts.Upstream,
-		bal:     &balancer{inRotation: func(i string) bool { return !opts.Ejector.Ejected(i) }},
-		ejector: opts.Ejector,
+		inner:    opts.Upstream,
+		bal:      &balancer{inRotation: func(i string) bool { return !opts.Ejector.Ejected(i) }},
+		ejector:  opts.Ejector,
+		budgets:  opts.Budgets,
+		deadline: cmp.Or(opts.RequestDeadline, defaultRequestDeadline),
+		metrics:  opts.Metrics,
 	}
 }

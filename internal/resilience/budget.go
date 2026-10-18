@@ -9,6 +9,9 @@ import (
 const (
 	budgetBuckets = 10 // one per second of the window
 	budgetRatio   = 0.2
+	// budgetMinRetries is allowed whatever the traffic: with the ratio alone a quiet service (one request
+	// in 10 s) could never retry and CA-13.1 would fail. It stays ≤ 20 so CA-13.8 (100 requests, 20 retries) holds.
+	budgetMinRetries = 10
 )
 
 // Budgets keeps the retry budget per service, local to this gateway (RN-04).
@@ -35,7 +38,8 @@ func (bu *Budgets) Request(serviceID string) {
 	bu.current(serviceID).requests++
 }
 
-// TryRetry spends one retry if the retries of the window stay under 20 % of its requests (CA-13.8).
+// TryRetry spends one retry if the retries of the window stay within 20 % of its requests (CA-13.8),
+// or within budgetMinRetries.
 func (bu *Budgets) TryRetry(serviceID string) bool {
 	bu.mu.Lock()
 	defer bu.mu.Unlock()
@@ -46,7 +50,7 @@ func (bu *Budgets) TryRetry(serviceID string) bool {
 			requests, retries = requests+b.requests, retries+b.retries
 		}
 	}
-	if float64(retries+1) > budgetRatio*float64(requests) {
+	if float64(retries+1) > max(budgetRatio*float64(requests), budgetMinRetries) {
 		return false
 	}
 	cur.retries++

@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 70 / 102 tareas (T y B)
+**Progreso:** 71 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -426,12 +426,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-37
   - Nota: `gateway/transport.go`: el `ReverseProxy` usa un `transport` propio sobre el pool de RNF-10 (`Options.Upstream` lo reemplaza en tests). El `Rewrite` deja solo el path; cada intento hace `ProxyRequest.SetURL` con la instancia elegida (base path y query de la instancia incluidos, como antes). Timeout por intento (`timeout_ms`, ≤ 0 → 5 s) con un timer que cubre también el body; en un 101 solo cubre el handshake (para T-43). Cada intento informa al `Ejector` (red, timeout o 5xx = error), salvo si el cliente se fue. `gateway/balancer.go`: round-robin por id de ruta sobre las instancias en rotación; si no hay ninguna, sobre todas (CA-03.3); `pick(route, avoid)` evita la que falló si hay otra (CA-03.4, probado en unitario: los reintentos llegan con T-39). `Options.Ejector`. Sin atajos `ponytail:`.
 
-- [ ] **T-39** — Reintentos, plazo total y tope de body · M
+- [x] **T-39** — Reintentos, plazo total y tope de body · M
   - Qué: reintentos ante red/timeout/502/503/504 con backoff 50/100 ms, regla de idempotencia con `httptrace.WroteHeaders`, body guardado solo si ≤ 1 MB (`retryBodyMaxBytes`, D-23) y `GetBody`, streaming en el resto, presupuesto, `REQUEST_DEADLINE_MS` → 504, 502 `upstream unavailable`.
   - Cubre: HU-13 (CA-13.1 a CA-13.6, CA-13.8, CA-13.9, CA-13.10)
   - Archivos: `internal/gateway/{transport.go,retry.go}`, tests
   - Hecho cuando: tests por CA, incluidos 1 048 576 bytes (reintenta), 1 048 577 bytes (un intento) y chunked (un intento, streaming verificado sin leer entero).
   - Depende de: T-38
+  - Nota: `gateway/transport.go`: `RoundTrip` abre el plazo total (`Options.RequestDeadline` = `REQUEST_DEADLINE_MS`, cubre también la lectura del body) y `attempts` corre hasta `retry_count + 1` intentos. El body se guarda (y se reenvía con `GetBody`) solo si `retry_count > 0` y `Content-Length` está entre 1 y 1 048 576; sin body se reintenta; > 1 MB o chunked → un intento en streaming (D-23). Se reintenta ante error de red/timeout o 502/503/504; un método no idempotente solo si falló antes de `httptrace.WroteHeaders`. Agotados → 502 `upstream unavailable`; plazo agotado (en un intento o en la espera) o sin tiempo para empezar otro → 504 `gateway timeout`; backoff 50 ms × 2ⁿ, otra instancia en cada reintento (`pick(route, avoid)`), `gateway_retries_total` por reintento hecho. Sin presupuesto se devuelve el resultado de ese intento tal cual (CA-13.8: un 503 llega como 503). Tests de tiempos con `synctest` y un `RoundTripper` falso (sin sockets); 1 MB + 1, chunked con streaming verificado y body idéntico por intento con servidores reales. **Supuesto a confirmar:** el presupuesto permite siempre al menos 10 reintentos por ventana de 10 s (`budgetMinRetries` en `resilience/budget.go`); con el 20 % solo, un servicio con poco tráfico no reintentaría nunca y CA-13.1 fallaría; 10 ≤ 20 mantiene CA-13.8. Sin atajos `ponytail:` nuevos.
 
 - [ ] **T-40** — Breaker en el proxy y métricas de fallo · M
   - Qué: consultar el breaker por intento (503 `service unavailable` si está abierto), definir fallo según RN-11, breaker compartido por servicio, etiqueta `reason` y gauge del breaker.

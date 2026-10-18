@@ -59,7 +59,11 @@ func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) ht
 				return
 			}
 			log.Error("upstream error", "request_id", httpx.RequestID(r.Context()), "error", err)
-			httpx.Error(w, r, http.StatusBadGateway, "upstream unavailable")
+			if errors.Is(err, errDeadline) { // CA-13.6
+				httpx.Error(w, r, http.StatusGatewayTimeout, "gateway timeout")
+				return
+			}
+			httpx.Error(w, r, http.StatusBadGateway, "upstream unavailable") // CA-13.5
 		},
 	}
 }
