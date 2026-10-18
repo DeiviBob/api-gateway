@@ -1,151 +1,152 @@
 # Verificación — API Gateway
 
-> Resultado: APTO | Fecha: 2026-10-17
-> Alcance: Fase 1 completa (T-06 a T-14, T-72) + B-10 a B-18 (HU-01, HU-04, HU-16 hasta CA-16.8, HU-17 parcial, CA-23.1, HU-24, HU-25 parcial, CA-26.1/26.3/26.4, arranque de HU-27, CA-28.4, HU-32 parcial, HU-33, RNF-01, RNF-10) · Spec v1.4 · Última tarea incluida: T-14 (+ B-18)
+> Resultado: NO APTO | Fecha: 2026-10-18
+> Alcance: todo lo implementado: Fase 0, Fase 1 (T-06 a T-14, T-72, T-74, B-10 a B-18) y de la Fase 2 T-16, T-17 y T-73 (HU-01, HU-04, HU-16 con CA-16.9, HU-17 parcial, HU-18, CA-23.1, HU-24, HU-25 parcial, CA-26.1/26.3/26.4, HU-27, CA-28.4, HU-32 parcial, HU-33, RN-25, RN-27, RNF-01, RNF-07, RNF-10) · Spec v1.4 · Última tarea incluida: T-74 (+ B-09)
 
-Octava verificación. Rango nuevo: `6b8980b..bf5202a` (B-17, B-18). La séptima (`6b8980b`, NO APTO por H-01) quedó en git; sus dos bugs se cerraron (ver §5.1). T-16, T-17 y T-73 (Fase 2) quedan fuera.
+Novena verificación. Rango nuevo desde la octava (`b925c10`): T-74 y B-09, que son solo tests. T-16, T-17 y T-73 (commits `4f6daf0`, `2ac73fd`, `2b8bfb6`) quedaron fuera de la octava y se verifican acá por primera vez. La octava (APTO con condiciones) quedó en git.
 
 ## 1. Chequeos automáticos
 | Chequeo | Comando | Resultado |
 |---|---|---|
-| Tests | `go test -race -count=1 ./...` | 101 tests de primer nivel pasan / 0 fallan (194 con subtests) |
-| Integración | `go test -race -count=1 -tags integration ./...` | 136 pasan / 0 fallan (229 con subtests) |
+| Tests | `go test -race -count=1 ./...` | 109 tests de primer nivel pasan / 0 fallan (210 con subtests) |
+| Integración | `go test -race -count=1 -tags integration ./...` | 147 pasan / 0 fallan (248 con subtests) |
 | E2E | `go test -count=1 -tags e2e ./test/e2e/...` | 2 pasan / 0 fallan |
 | Lint | `golangci-lint run ./...` | 0 issues |
 | Tipos | `go vet -tags integration ./...` y `-tags e2e` | OK |
 | Build | `make build` | OK, imagen de 4 460 032 bytes (límite 20 MB) |
 | Vulnerabilidades | `govulncheck@v1.9.0 ./...` | Ninguna |
-| Benchmark RNF-01 | `go test -bench Lookup -benchmem ./internal/routing` | 2 079 ns/op, 0 allocs con 1 000 rutas |
+| Benchmark RNF-01 | `go test -bench Lookup -benchmem ./internal/routing` | 2 092 ns/op, 0 allocs con 1 000 rutas |
 
 ## 2. Criterios de aceptación
 | CA | Cómo se verifica | Estado | Notas |
 |---|---|---|---|
-| CA-01.1 | `TestCA_01_1_LongestPrefixWins`, `TestCA_01_1_EscapedCharactersRouteLikeTheirDecodedForm` | ✅ | |
-| CA-01.2 | `TestCA_01_2_PrefixEndsOnSegmentBoundary`, `TestRouteMatchErrors` | ✅ | |
-| CA-01.3 | `TestCA_01_3_MethodFilterIgnoresCase` | ✅ | Manual: `DELETE` en ruta `GET` → 404 |
-| CA-01.4 | `TestCA_01_4_EmptyMethodsAcceptAny` | ✅ | |
-| CA-01.5 | `TestCA_01_5_StaticPrefix` | ✅ | |
-| CA-01.6 | `TestCA_01_6_InactiveServiceNotInTable`, `TestCA_01_6_And_25_6_…` | ✅ | |
-| CA-01.7 | `TestCA_01_7_Normalize`, `TestCA_01_7_UpstreamGetsNormalizedPath` | ✅ | |
-| CA-01.8 | `TestCA_01_8_…`, `TestRouteMatchErrors`, `TestRN_25_UpstreamKeepsReservedEscapes` | ✅ | Sub-delims crudos sin test (H-09) |
-| CA-04.1 a 04.4 | `TestCA_04_1_…` a `TestCA_04_4_…` | ✅ | |
-| CA-04.5 | `TestCA_04_5_ForwardedHeadersAndNoHopByHop`, `TestCA_04_5_OnlyWebSocketUpgradeReachesUpstream` | ✅ | B-17 cierra el `h2c`; XFF múltiple sin test (H-11) |
-| CA-04.6 | `TestCA_04_6_ForwardedProtoOnlyFromTrustedProxy` | ✅ | |
-| CA-04.7 | `TestCA_04_7_ResponseKeptExceptCORS` | ✅ | |
-| CA-16.1 a 16.3 | `TestCA_16_1_…`, `TestCA_16_2_…`, `TestCA_16_1_And_16_3_…` | ✅ | |
-| CA-16.4 | `TestCA_16_4_InvalidFields`, `TestCA_16_4_TrailingSlashStripped` | ✅ | Límites 0/100 sin test (H-18); validación floja (H-15, H-20) |
-| CA-16.5 a 16.7 | `TestCA_16_5_…`, `TestCA_16_1_RoutesCountsServiceRoutes`, `TestCA_16_7_…` | ✅ | |
-| CA-16.8 | `TestCA_16_8_…`, `TestCA_16_1_And_16_8_…`, `TestCA_25_2_ReloadSurvivesClientCancel` | ✅ | "Antes de responder" lo cubren los tests de error (H-31) |
-| CA-17.1, 17.4, 17.5 | `TestCA_17_*` | ✅ | Timeout de 10 s sin test (H-18) |
-| CA-23.1 | `TestCA_16_8_And_23_1_…`, `TestCA_23_1_ReloadTimeoutStillMarksAuditError` | ✅ | B-18 cierra el contexto vencido; cliente que corta y tope sin test (H-06) |
-| CA-24.1 a 24.7 | `TestCA_24_*` | ✅ | Manual: 401 sin token, 200 con token |
-| CA-25.1 | `TestCA_25_1_*`, revisión de `app.go` | ✅ | El código cumple; el test no detecta el orden (H-04) |
-| CA-25.2 | `TestCA_25_2_*` | ✅ | Recargas concurrentes sin test (H-12) |
-| CA-25.3 | `TestCA_25_3_ConcurrentReadersSeeWholeVersions` | ✅ | Reloj real |
+| CA-01.1 a 01.7 | `TestCA_01_*` (`routing`, `gateway`) | ✅ | |
+| CA-01.8, RN-25 | `TestCA_01_8_…`, `TestRouteMatchErrors`, `TestRN_25_…` | ✅ | Sub-delims crudos con test desde T-74 |
+| CA-04.1 a 04.4, 04.6, 04.7 | `TestCA_04_*` | ✅ | |
+| CA-04.5 | `TestCA_04_5_*` | ✅ | XFF múltiple y `Forwarded` con test desde T-74 |
+| CA-16.1 a 16.8 | `TestCA_16_*`, `TestCA_25_2_ReloadSurvivesClientCancel` | ✅ | |
+| CA-16.9 | `TestCA_16_9_*`, `TestRN_27_*`, `TestRegisterErrors` (admin, 409) | ✅ | Un `public_prefix` sin rutas no se compara (H-18) |
+| RN-27 | `TestRN_27_*`, sonda de integración §3 | ❌ | Un `DELETE` deja prefijos anidados prohibidos y bloquea las escrituras de los dos servicios (H-01) |
+| CA-17.1, 17.4, 17.5 | `TestCA_17_*` | ✅ | El test del timeout de 10 s mira el campo, no el cliente usado (H-22) |
+| CA-18.1 | `TestCA_18_1_*`, `TestCA_18_1_6_7_CreateListDelete`, manual §3 | ⚠️ | `host`, `canary_match`, `ip_allow`, `ip_deny`, `cache_enabled` son de T-49 y siguientes, y hoy se descartan sin aviso (H-03) |
+| CA-18.2 | `TestCA_18_2_*`, manual §3 | ⚠️ | Host/CIDR/`canary_match` de T-49+; enteros fuera de `int4` → 500 (H-02); el 400 no nombra el campo ante un error de tipo (H-17) |
+| CA-18.3 | `TestCA_18_3_*`, manual §3 | ✅ | |
+| CA-18.4 | `TestCA_18_4_*`, manual §3 | ✅ | El código conserva los campos no enviados, pero ningún test lo detecta (H-04) |
+| CA-18.5 | `TestCA_18_5_*`, `TestCA_18_4_5_Patch`, manual §3 | ✅ | |
+| CA-18.6 | `TestCA_18_6_*`, manual §3 | ⚠️ | "Se recrea en el próximo registro" sin test (H-04); T-21 reescribe esa parte |
+| CA-18.7 | `TestCA_18_7_EmptyListIsAnArray`, `TestCA_18_1_6_7_…` | ✅ | |
+| CA-18.8 | `TestCA_18_8_*`, manual §3 | ✅ | |
+| CA-18.9 | `TestCA_18_9_*`, `TestCA_18_RouteWriteErrors` | ⚠️ | El aviso a otras instancias y el reintento de respaldo son de T-22 |
+| CA-18.10 | `TestCA_18_10_*`, manual §3 | ✅ | Los casos que nombra el CA dan 409; el `DELETE` queda afuera (H-01) |
+| CA-23.1 | `TestCA_16_8_And_23_1_…`, `TestCA_23_1_*`, `routes_integration_test.go` | ✅ | Contenido de `before`/`after`/`request_id` de las rutas sin comprobar (H-04) |
+| CA-24.1 a 24.7 | `TestCA_24_*`, manual §3 | ✅ | El token `register` sobre `/gateway/routes` da 403 (manual), sin test (H-04) |
+| CA-25.1 | `TestCA_25_1_*` | ✅ | Orden con `LOCK TABLE` desde T-74 |
+| CA-25.2 | `TestCA_25_2_*` | ✅ | El test de recargas serializadas depende de un `Sleep` real (H-04) |
+| CA-25.3 | `TestCA_25_3_ConcurrentReadersSeeWholeVersions` | ✅ | |
 | CA-25.6 | `TestCA_01_6_And_25_6_…` | ⚠️ | La métrica `gateway_config_version` es de T-33 |
-| CA-26.1 | `TestCA_26_1_*`, manual §3 | ⚠️ | Redis y poller son de T-29/T-41; fallos de migración y de tabla sin test (H-05) |
+| CA-26.1 | `TestCA_26_1_*`, manual §3 | ⚠️ | Migración y fallo de tabla con test desde T-74; Redis y poller son de T-29/T-41 |
 | CA-26.3, 26.4 | `TestCA_26_3_*`, `TestCA_26_4_*` | ✅ | |
-| CA-27.1/2/3/8/9 (arranque) | `config_test.go`, `TestCA_26_1_InvalidConfigExitsNamingVariable` | ✅ | |
-| CA-28.4 | `TestCA_28_4_RequestIDReachesUpstreamAndErrors` | ✅ | Manual: id del cliente en respuesta y upstream |
-| CA-32.1, 32.2 | `TestCA_32_1_…`, `TestCA_32_2_And_32_3_Readyz` | ✅ | |
-| CA-32.3 | `TestCA_32_2_And_32_3_Readyz` | ⚠️ | Corte a 1 s sin test (H-18); `shutting down` es de T-47 |
-| CA-33.1 | `make build`, `TestCA_33_1_ProxiesToPublicHTTPSUpstream` | ✅ | Necesita internet (H-08) |
-| CA-33.2 | `TestCA_33_2_RequestThroughComposeReachesEcho`, manual §3 | ⚠️ | Sin Prometheus (T-48) y sin dueño en la trazabilidad (H-07) |
-| CA-33.3 | Revisión: `README.md`, `extra_hosts` en `compose.yaml` | ✅ | |
-| RNF-01 | `TestRNF_01_LookupP99`, `BenchmarkLookup1000`, depguard | ✅ | Peor caso (404) sin medir, sin test de "0 SQL" (H-24) |
-| RNF-10 | `TestRNF_10_UpstreamPool` | ✅ | No prueba que el proxy use el pool (H-18) |
+| CA-27.1 a 27.9 | `config_test.go`, `TestCA_26_1_InvalidConfigExitsNamingVariable` | ✅ | B-09 cerró los huecos de mutación |
+| CA-28.4 | `TestCA_28_4_*`, manual §3 | ✅ | |
+| CA-32.1, 32.2 | `TestCA_32_*` | ✅ | |
+| CA-32.3 | `TestCA_32_2_And_32_3_Readyz` | ⚠️ | El corte a 1 s tiene test desde T-74; `shutting down` es de T-47 |
+| CA-33.1 | `make build`, `TestCA_33_1_…` | ✅ | Necesita internet (H-10) |
+| CA-33.2 | `TestCA_33_2_…`, manual §3 | ⚠️ | Prometheus es de T-48 |
+| CA-33.3 | Revisión de `README.md` y `compose.yaml` | ✅ | |
+| RNF-01 | `TestRNF_01_LookupP99`, `BenchmarkLookup1000`, depguard | ✅ | Peor caso (404) sin medir (H-23) |
+| RNF-07 | `TestConfig_*` | ✅ | |
+| RNF-10 | `TestRNF_10_UpstreamPool` | ✅ | El proxy usa el pool, con test desde T-74 |
 
-**Resumen:** 38 ✅ · 0 ❌ · 4 ⚠️ (partes de CA asignadas a T-29/T-41, T-33, T-47 y T-48)
+**Resumen:** 27 ✅ · 1 ❌ · 9 ⚠️ (CA-18.2 y CA-18.6 tienen partes propias sin cubrir, en H-02, H-03 y H-04; el resto son partes asignadas a T-21, T-22, T-29/T-41, T-33, T-47, T-48 y T-49+)
 
 ## 3. Prueba manual
-Compose levantado con `docker compose -p verif up --build --wait` y secretos generados al momento; después `down -v`.
+Compose levantado con `docker compose -p verif up -d --build --wait` y secretos generados al momento (con `ADMIN_READONLY_TOKEN`); después `down -v`.
 
 | Paso | Resultado esperado | Resultado obtenido |
 |---|---|---|
-| `GET :8080/echo/hello` | 200 de `echo`, path `/hello`, `X-Forwarded-*` | ✅ |
-| `GET /echo/items/42?x=1` con `X-Request-ID: verif-xyz` | 200, query intacta, mismo id en respuesta y upstream | ✅ |
-| `DELETE /echo/items/42` y `GET /nope` | 404 | ✅ |
-| `/echo/%2e%2e/admin`, `/echo/a%2Fb`, `/echo/a;b` | 400 | ✅ |
-| `:9090/healthz`, `/readyz` | 200 | ✅ |
-| `GET /gateway/routes` sin token / con admin | 401 / 200 | ✅ |
-| Puertos | 9090 solo en `127.0.0.1` | ✅ |
-| `Connection: Upgrade, HTTP2-Settings` + `Upgrade: h2c` (curl a mano y `--http2`) | El upstream no recibe `Upgrade`, `Connection` ni `HTTP2-Settings`; 200 HTTP/1.1 | ✅ (cierra H-01 de la séptima) |
-| `Upgrade: websocket` con `Sec-WebSocket-*` | Llega al upstream como websocket | ✅ (`echo` no hace handshake: 200) |
-| Postgres detenido + reinicio del gateway | Sale ≠ 0 con ERROR que nombra la base | ✅ `exit=1`, `database unavailable: …` |
+| `GET :8080/echo/hello`, `/echo/items/42?x=1` con `X-Request-ID: verif-9` | 200, query intacta, mismo id en respuesta y upstream | ✅ |
+| `/echo/%2e%2e/admin`, `/echo/a%2Fb`, `/echo/a;b` / `GET /nope` | 400 / 404 | ✅ |
+| `:9090/healthz`, `/readyz`; puertos | 200; 9090 solo en `127.0.0.1` | ✅ |
+| `Upgrade: h2c` + `HTTP2-Settings` | No llegan al upstream | ✅ |
+| `POST /gateway/routes` (`echo`, `/manual`, métodos `get,post`) | 201, `source=manual`, defaults, métodos `["GET","POST"]`; `GET :8080/manual/x` → 200 | ✅ |
+| Mismo alta con métodos `POST,GET` / `weight: 101` / body `{` | 409 `route already exists` / 400 `invalid weight` / 400 `invalid request body` | ✅ |
+| Alta con token readonly / register; `GET` con readonly | 403 / 403 / 200 | ✅ |
+| `PATCH` `{"timeout_ms":1234,"allowed_methods":["get"]}` | 200 con la ruta completa; `POST :8080/manual/x` → 404 | ✅ |
+| `PATCH` `{"source":…}` / `{"weight":-1}` / id `nope` / a `/echo/items/{id}` GET | 400 `field "source" is not editable` / 400 / 404 `route not found` / 409 | ✅ |
+| Alta y `PATCH` que anidan con otro servicio (`/manual/deep`, `/other/deep`) | 409 `route conflicts with service "…"` | ✅ |
+| `DELETE` dos veces; proxy después | 200 `{"status":"deleted"}`, 404, 404 | ✅ |
+| `audit_log` | `route.create`, `route.update`, `route.delete`, `service.register` en `ok`, con actor | ✅ |
+| `register` con `public_prefix=/echo/sub`, `auto_discover:false` | 409 según el texto de CA-16.9 | 201: sin rutas no hay prefijo que comparar (H-18) |
+| Canary manual: `echo` y `other` con `/other`, después `/other/users` en cualquiera de los dos | Según RN-27, anidado con el profundo en los dos lados es válido | 409 en los dos órdenes: el estado intermedio siempre es conflicto (H-18) |
 
-**Mutaciones ejecutadas** (`go test -overlay`, sin tocar el árbol):
+**Sonda de integración** (`go test -overlay`, Postgres real, sin tocar el árbol):
 
-| Mutación | Resultado | Hallazgo |
+| Caso | Resultado | Hallazgo |
 |---|---|---|
-| `proxy.go`: sin el filtro de B-17 | Rojo | — |
-| `proxy.go`: B-17 sin borrar `Connection` | Rojo | — |
-| `server.go`: `MarkAuditError(ctx)` (revertir B-18) | Rojo | — |
-| `server.go`: `MarkAuditError(r.Context())` | Verde | H-06 |
-| `server.go`: `markCtx` sin `WithTimeout` | Verde | H-06 |
-| `app.go`: ignorar el error de `tables.Reload` (unit + integración) | Verde | H-05 |
-| Sonda: `Upgrade: wébsocket` (UTF-8) | 502 `upstream unavailable`, sin llegar al upstream | H-30 |
+| `a` y `b` registrados con el mismo spec (`/api/v1/orders`, `/api/v1/orders/orders`); `DELETE` de las dos rutas profundas de `a` | Aceptado: queda `b` con `/api/v1/orders/orders` dentro del `/api/v1/orders` de `a` | H-01 |
+| Después: `PATCH {"weight":50}` en una ruta de `b` / re-`register` de `b` | 409 `route conflicts with service "a"` en los dos | H-01 |
+| `POST` con `timeout_ms = 3 000 000 000` | Error no centinela de pgx (`greater than maximum value for int4`) → 500 | H-02 |
 
-El revisor de tests corrió además: `readyDBTimeout = 30s`, `initial_weight` solo 1..99, sin `db.Migrate`, `discoveryTimeout = 10min`, XFF solo el primer header y `Reloader` sin mutex: todas en verde (H-05, H-11, H-12, H-18).
+**Mutaciones** (las del revisor de tests, corridas con `go test -overlay`; control: `weight > 1000` da rojo):
+
+| Mutación | Resultado (unit + integración) | Hallazgo |
+|---|---|---|
+| `roles.go`: token `register` vale para cualquier `POST` | Verde | H-04 |
+| `UpdateRoute` sin copiar `StripPrefix` / `RetryCount` / `AllowedMethods` / `Filters` | Verde (las 4) | H-04 |
+| Auditoría de `route.update` con `before`/`after` invertidos; `route.delete` sin `request_id` | Verde (las 2) | H-04 |
+| `validate`: métodos sin el chequeo de solo letras | Verde | H-04 |
+| `CreateRoute`: chequeo RN-27 antes de `bumpVersion` (pierde S-35) | Verde | H-04 |
+| `validate` sin `TrimSpace` de `path_pattern` | Verde | H-22 |
 
 ## 4. Revisión de código
-- **General (`vibe:revisor`):** B-17 y B-18 correctos; comparó el filtro con `reverseproxy.go` de Go 1.27 (`Rewrite` después de quitar hop-by-hop; `handleUpgradeResponse` compara contra la request saliente, así que un 101 no pedido da 502). Sin Críticos ni Altos. Bajos nuevos: `Upgrade` no ASCII y cancelación del cliente salen como 502 con ERROR (H-30, lo confirmé con una sonda), test de B-18 sin el tope (H-06, confirmado), test de B-17 sin upstream que intente el 101 (H-31), `time.Now()` directo en `logging.go` (H-31). Confirmó abiertos H-13, H-11, H-12, H-02, H-03 y H-28 de la anterior.
-- **Tests (`vibe:revisor-tests`):** los tests de B-17 y B-18 fallan al revertir el arreglo. Marcó como **Alto** que nada prueba que el arranque migre una base vacía ni que un fallo de tabla corte el arranque (m9, m10). Confirmé m10. Lo registro como **Medio** (H-05): el código cumple (`app.go:78-80`, revisado), el e2e arranca sobre una base vacía, y es el mismo hueco que la séptima clasificó como Medio. Medios nuevos: B-18 sin el caso del cliente que corta (H-06), XFF múltiple y `Forwarded` entrante sin comprobar (H-11), recargas concurrentes sin test (H-12), carrera de tiempo en el test de CA-25.1 (en H-04). Bajos: `got` compartido entre iteraciones, peer IPv4-mapped, `bearer` en minúsculas, CA-32.1 sin dependencias, log ERROR con base caída (H-31).
-- **Seguridad (`vibe:auditor-seguridad`):** probó 12 variantes contra B-17 (listas con coma, varias líneas, mayúsculas, espacios, `websocket/13`, 101 del upstream, `PRI *`, `CONNECT`): ninguna hace pasar `h2c`. Marcó como **Alto** que las rutas `auth_type=jwt` (el default) se sirven sin token y que el `X-User-ID` del cliente llega al upstream. Lo registro como **Medio** (H-01): Auth (HU-10) y el borrado de identidad (CA-11.1, RN-09) son tareas aprobadas de la Fase 3, la Fase 1 no las promete y su objetivo es el compose local; pero condiciona la entrega (ver §6). Medios: túnel websocket si el upstream responde 101 sin handshake (H-02) y sin timeouts de servidor ni tope de body (H-03). Bajos: H-15, H-16, H-20 de siempre. Sin secretos en el repo ni en la historia; govulncheck limpio.
-- **Rendimiento (`vibe:auditor-rendimiento`):** RNF-01 con margen. Nuevo Medio: sin `ResponseHeaderTimeout` hacia el upstream, un upstream colgado retiene goroutines y conexiones (en H-03). Nuevo Bajo: el benchmark dice que `/svc999` es el peor caso, pero el peor real es un 404 que recorre las 1 000 rutas, y no mide `Normalize` (H-24). Sigue: `BufferPool` (H-13), `INSERT` por operación (H-14), logger sin buffer, recarga con `json_agg` y allocs de `Normalize` (H-27). B-17 y B-18 no cambian el costo.
-- **Ponytail (`/ponytail-review` de `6b8980b..HEAD`):** "Ship". Sin código de más.
+- **General (`vibe:revisor`):** HU-18, CA-16.9 y RN-27 cumplen lo esencial. Marcó **Alto** que un `DELETE` rompe RN-27 y deja a los servicios sin poder escribir; lo confirmé contra Postgres (§3) y queda **Alto** (H-01). Medios: enteros fuera de `int4` → 500 (H-02, confirmado), H-17 de la octava ahora también en rutas (H-05), campos de CA-18.1 que se descartan sin aviso (H-03). Bajos: `updated_at` nunca se actualiza (H-16, confirmado con `grep`), un error de tipo no nombra el campo (H-17), `null` fija el campo y abre los métodos (H-15), la excepción canary ignora los métodos (H-18). Confirmó abiertos H-15, H-16, H-20, H-25 y H-29 de la octava.
+- **Tests (`vibe:revisor-tests`):** las mutaciones de T-74 y B-09 quedan cubiertas, salvo "Reloader sin mutex", cuyo test depende de un `Sleep` real. Marcó **Alto** que el token `register` sobre `/gateway/routes` y un PATCH que pisa campos no enviados no tienen test. No pudo correr mutaciones; las corrí yo y sobreviven las 10 (§3). Las registro como **Medio** (H-04), igual que la octava con los huecos de test: el código cumple. El 403 del token `register` lo comprobé a mano y la copia de campos de `UpdateRoute` la revisé en `routes.go:207-214`. Medios nuevos: S-35 sin test de concurrencia, contenido de la auditoría, métodos no alfabéticos, recreación de CA-18.6 (en H-04). Bajos en H-22.
+- **Seguridad (`vibe:auditor-seguridad`):** SQL parametrizado, roles en el servidor con comparación en tiempo constante, auditoría en la misma transacción. Marcó **Medio** el `DELETE` sin RN-27 (está en H-01, como Alto). Bajos: enteros y `\x00` → 500 (en H-02), POST que descarta campos y deja `ip_allow` abierto (en H-03), `path_pattern` flojo (H-19), `filters[].args` libre en la auditoría (H-20), un token `register` puede bloquear las rutas futuras de otro servicio (en H-18). Sin secretos en el repo ni en la historia; govulncheck limpio. Siguen H-01, H-02, H-03, H-15 y H-16 de la octava.
+- **Rendimiento (`vibe:auditor-rendimiento`):** el camino caliente no cambió (2,1 µs/op, 0 allocs). Medio: el chequeo RN-27 es O(propios × ajenos) con el lock global de `config_state` tomado (35 ms con 10 000 rutas, medido en una copia); cada escritura recarga todo el catálogo sin coalescer (H-06). Bajos: consultas redundantes en `UpdateRoute`, `GET /gateway/routes` sin paginar (la spec no lo pide) (H-21). Siguen H-13, H-14, H-24, H-27, H-03 y H-29 de la octava.
+- **Ponytail (`/ponytail-review` de `4f6daf0^..HEAD`):** "Fix 1 first" (el `DELETE` de H-01). Código que sobra: `UpdateRoute` lee la ruta tres veces (`service_id`, `to_jsonb … FOR UPDATE` y `routeByID`) antes de escribir. Un `SELECT … FROM routes JOIN services … FOR UPDATE OF s, r` las junta y ahorra unas 10 líneas (H-21). El resto es lo mínimo: `written` lo comparten `register` y las rutas, y `conflict.go` no tiene capas de más.
 
 ## 5. Hallazgos
 | ID | Severidad | Descripción | Evidencia | Propuesta |
 |---|---|---|---|---|
-| H-01 | Medio | Sin etapa Auth en la Fase 1, las rutas `jwt`/`apikey` se sirven sin token y el `X-User-ID`/`X-User-Scopes` del cliente llega al upstream (el auditor lo marcó Alto) | `gateway/server.go:19`; sonda `TestProbeIdentityUpstreamView` del auditor | Condición de entrega (§6). Si la Fase 1 se expone: `/cambio` con un guard de una línea (401 a toda ruta con `AuthType != none` hasta T-25) y borrar los dos headers en `Rewrite` |
-| H-02 | Medio | Un upstream que responde 101 sin handshake websocket real abre un túnel crudo: lo que viaja dentro se saltea ruteo, métodos y, desde la Fase 3, auth y rate limit. El upgrade se acepta en cualquier ruta y método | `proxy.go:40-46`; sonda `TestProbeWebsocketTunnelBypassesRouting` | Que T-43 (HU-05) lo cubra: solo `GET` con `Sec-WebSocket-Key`/`Version: 13`, validar `Sec-WebSocket-Accept` en el 101, y solo rutas con websocket |
-| H-03 | Medio | Sin `ResponseHeaderTimeout` hacia el upstream, sin `Read`/`Write`/`IdleTimeout` en el servidor público y sin tope de body: un upstream colgado o un cliente lento retienen goroutines y conexiones | `proxy.go:17-23`, `app.go:103` (atajo de T-47); T-38, SizeLimit | Planificado en T-38/T-47; condición de entrega (§6). Mientras tanto, una línea `tr.ResponseHeaderTimeout = 5 * time.Second` con `shortcut:` |
-| H-04 | Medio | El test de CA-25.1 no distingue abrir el público antes o después de la tabla, y depende de `connect_timeout=2`: con CI lento puede comprobar con `run` ya terminado | Séptima H-02; `app_test.go:50-61`, `:93-109` | `LOCK TABLE routes` desde otra sesión; quitar `connect_timeout`; verificar que `done` sigue abierto antes de mirar el puerto |
-| H-05 | Medio | CA-26.1: ningún test unit/integración prueba que se migre al arrancar (`dbtest.Start` ya migra) ni que un fallo de tabla corte el arranque (el revisor lo marcó Alto) | Mutación §3 en verde; séptima H-03 | `TestCA_26_1_StartMigratesAnEmptyDatabase` y `TestCA_26_1_TableLoadFailureEndsStart` (`REVOKE SELECT ON routes`) |
-| H-06 | Medio | El test de B-18 no detecta usar `r.Context()` (cliente que corta → fila en `ok`) ni quitar el tope de 5 s (`MarkAuditError` colgado para siempre) | Mutaciones §3 en verde; `admin_test.go:319` | Caso con `afterSaved = cancel` + `tables.err`; fake que exija `ctx.Deadline()` |
-| H-07 | Medio | CA-33.2 pide Prometheus y el compose no lo levanta; T-14 figura como si lo cubriera entero y T-48 no lo menciona | `04-tareas.md:200`, `:735` | Corregido el 2026-10-18 en `04-tareas.md` (T-14 parcial, T-48 y trazabilidad) |
-| H-08 | Medio | El e2e no corre en CI, CA-33.1 necesita internet, y usa los puertos fijos 8080/9090 | Séptima H-06 | Job de e2e en CI (o motivo anotado); skip sin internet; puertos por variable |
-| H-09 | Medio | Ningún test manda sub-delims crudos | Séptima H-07 | Sumar casos a `TestRN_25_…` |
-| H-10 | Medio | B-15 probado solo con prefijo vacío | Séptima H-08 | Caso con `prefix = "/api"` |
-| H-11 | Medio | XFF con varios headers y `Forwarded` entrante sin comprobar: tomar solo el primer `X-Forwarded-For` pasa la suite | Mutación del revisor; `gateway_test.go:127-154` | Dos headers XFF → cadena completa; afirmar `Forwarded == ""` |
-| H-12 | Medio | CA-25.2 con recargas concurrentes sin test: sin el mutex del `Reloader` todo sigue verde (`-race` no lo ve, `cur` es atómico) | Mutación del revisor; `reloader_test.go:89` | `Loader` que retiene v4 hasta que v5 guarde; esperar versión 5 |
-| H-13 | Medio | `ReverseProxy` sin `BufferPool`: 32 KB por request | Séptima H-09 | `sync.Pool`, medir con `-benchmem` |
-| H-14 | Medio | Un `INSERT` por operación y chequeo de conflictos O(n·m) con el lock global | Séptima H-10 | `INSERT … unnest` (en T-21) y tope por spec (`/cambio`) |
-| H-15 | Medio | `upstream_url` acepta query y fragmento: secretos en `routes`/`audit_log`, y `discover` pide `…?x=1/openapi.json` | `register.go:56`, `discovery.go:42` | Rechazar `RawQuery`, `Fragment`, `Opaque` |
-| H-16 | Medio | SSRF de `register` más amplio que §9: sigue redirects y el 502 lleva el error de red | `register.go:111`, `discovery.go:48-55` | `CheckRedirect` + motivo genérico; §9 al día |
-| H-17 | Medio | `Register` con `r.Context()`: cliente que corta durante el `COMMIT` → 500 sin recargar | `admin/register.go:16` | Contexto sin cancelación con tope |
-| H-18 | Medio | Huecos de test heredados: umbral de 1 s de `/readyz`, timeout de 10 s del OpenAPI, `initial_weight` 0/100, proxy sin probar el pool de RNF-10, CA-16.5 y `before` de CA-23.1 a medias | Mutaciones del revisor y de la séptima | Una tarea de tests junto con H-04 a H-06, H-09 a H-12 |
-| H-19 | Medio | Re-registrar con otro `upstream_url` no mueve el tráfico de las rutas `openapi` | Séptima H-15 | Que T-21 lo cubra |
-| H-20 | Bajo | `public_prefix`, claves de `paths` y `path_pattern` solo exigen `/` inicial | `register.go:59-63`, `routes.go:63` | Exigir `Normalize(p) == p` |
-| H-21 | Bajo | Riesgo residual de C-03 (`..%3B`, `%252e`, UTF-8 sobrelargo) | Séptima H-17 | Anotarlo en arquitectura §9 |
-| H-22 | Bajo | `/readyz` da 200 antes de que escuche el público | `app.go:77-83` | Abrir el listener antes de `Reload` |
-| H-23 | Bajo | SIGTERM durante el arranque sale con 1 y ERROR | `app.go:69-80` | `ctx.Err()` → `nil`, o T-47 |
-| H-24 | Bajo | RNF-01: depguard no es transitivo, sin test de "0 SQL"; el benchmark mide `/svc999` (posición ~900) y no el 404, que recorre todo, ni `Normalize` | `.golangci.yml:51-55`, `table_bench_test.go:23` | `QueryTracer` de T-22; caso 404 y `Normalize + Lookup` en el benchmark |
-| H-25 | Bajo | Los 4 atajos usan `shortcut:`; CLAUDE.md pide `ponytail:` | `grep` | Unificar la etiqueta |
-| H-26 | Bajo | `db.NewPool` sin uso en producción | `platform/db/pool.go:11` | Moverlo a `dbtest` |
-| H-27 | Bajo | Rendimiento menor: allocs de `Normalize`, `url.Parse` por request, logger a stdout sin buffer (lock compartido), recarga completa con `json_agg` en cada escritura | Auditor; `normalize.go`, `proxy.go:32`, `obs/log.go:10`, `route.go:74` | Solo si T-60 lo muestra |
-| H-28 | Bajo | Imágenes del compose sin digest | `compose.yaml:7`, `:22` | `@sha256:` + Dependabot |
-| H-29 | Bajo | Con prefijos idénticos, el orden lo decide `json_agg` sin `ORDER BY` | `catalog/route.go:74` | `ORDER BY` determinista |
-| H-30 | Bajo | `Upgrade` no ASCII y cancelación del cliente salen como 502 `upstream unavailable` con ERROR: ruido para las alertas de 5xx (T-33/T-48) | Sonda §3; `proxy.go:56-59` | Si `r.Context().Err() != nil`, log en Info; filtro de upgrade antes del proxy |
-| H-31 | Bajo | Tests menores: `got` compartido entre iteraciones (B-17, CA-04.4, CA-04.6), sin upstream que intente el 101 de `h2c`, peer IPv4-mapped, `bearer` en minúsculas, CA-32.1 sin dependencias, orden de CA-16.8, ERROR con base caída; `time.Now()` sin inyectar en `logging.go` | Revisores | Junto a la tarea de tests; el reloj, en T-45 |
-| H-32 | Bajo | Siguen los Bajos de la sexta (H-16, H-18 a H-22, H-24, H-28) y los túneles websocket no se cierran en el apagado | Sexta verificación; `app.go:86` | T-43/T-47 |
+| H-01 | Alto | `DeleteRoute` no corre el chequeo de RN-27. Borrar la ruta profunda de un canary deja un anidado prohibido: el subárbol pasa 100 % al otro servicio. Desde ahí, toda escritura de los dos servicios da 409, aunque sea un `PATCH` de `weight` o el re-`register` de cada deploy | `routes.go:261-281`, `conflict.go:56-87`; sonda §3; revisor (Alto) y auditor (Medio) | `/cambio` chico (CA-18.10 suma el `DELETE`) y `B-19`: lock del servicio + `checkPrefixConflicts` en `DeleteRoute`, con test de integración. Opcional: que el chequeo falle solo por pares que incluyan la ruta escrita |
+| H-02 | Medio | Enteros fuera de `int4` (`timeout_ms`, `rate_limit_rpm`, `retry_count`, `cb_*`, `health_fail_threshold`) y `\x00` en strings dan 500 `internal error` con ERROR en el log, en vez de 400. `retry_count` y `timeout_ms` no tienen tope | `routes.go:59-80`, `register.go:65-72`; sonda §3 | Tope `math.MaxInt32` y rechazo de caracteres de control → 400 `invalid <campo>`. Topes de negocio (p. ej. `retry_count` ≤ 5) por `/cambio` |
+| H-03 | Medio | `POST /gateway/routes` descarta sin aviso los campos de CA-18.1 que todavía no existen: un `ip_allow` responde 201 y la ruta queda abierta | `httpx/json.go:20`, `routes.go:37-49`; nota de T-16 | 400 `field "<campo>" is not supported yet` para esos 5 campos hasta T-49 (o `DisallowUnknownFields`), con test |
+| H-04 | Medio | Huecos de test en HU-18/HU-24 (el código cumple): 10 mutaciones en verde (§3); S-35 sin test de concurrencia; CA-18.6 "se recrea" sin test; contenido de la auditoría de rutas sin comprobar; `TestCA_25_2_ConcurrentReloadsAreSerialized` depende de `time.Sleep(100ms)`. El revisor marcó Alto el token `register` y el PATCH que pisa campos | §3; `admin_test.go:181-204`, `routes_integration_test.go:204-220`, `reloader_test.go:141` | Una tarea de tests: matriz de roles con `POST`/`PATCH /gateway/routes`, PATCH de un campo comparando la ruta entera, auditoría campo a campo, métodos `G3T`/`GET,POST`, S-35 con `FOR UPDATE` desde otra sesión, recreación tras `DELETE`, `synctest` en el test de recargas |
+| H-05 | Medio | `CreateRoute`/`UpdateRoute`/`DeleteRoute` reciben `r.Context()`: si el cliente corta durante el `COMMIT`, el cambio puede quedar guardado con 500 y sin recargar (octava H-17, ahora también en rutas) | `admin/routes.go:23,49,61`, `admin/register.go:16` | `context.WithoutCancel` con tope, como la recarga |
+| H-06 | Medio | El chequeo RN-27 es O(propios × ajenos) dentro del lock global de `config_state`, y cada escritura recarga todo el catálogo, una por escritura y sin coalescer (incluye la octava H-14) | `conflict.go:31-46`; 35 ms con 10 000 rutas; `server.go:117` | En alta y edición, comparar solo el prefijo nuevo; `INSERT … unnest` en T-21; coalescer recargas si T-60 lo muestra |
+| H-07 | Medio | Sin Auth en las Fases 1 y 2, las rutas `jwt`/`apikey` se sirven sin token y el `X-User-*` del cliente llega al upstream (octava H-01) | `gateway/server.go:19` | Condición de entrega (§6) hasta T-25/T-26 |
+| H-08 | Medio | Túnel websocket si el upstream responde 101 sin handshake (octava H-02) | `proxy.go:40-46` | T-43 |
+| H-09 | Medio | Sin timeouts de servidor, sin `ResponseHeaderTimeout` y sin tope de body (octava H-03) | `proxy.go:17-23`, `app.go:103` | T-38/T-47; condición de entrega |
+| H-10 | Medio | El e2e no corre en CI, CA-33.1 necesita internet y usa los puertos fijos 8080/9090 (octava H-08) | `test/e2e/smoke_test.go:23` | Job de CI, skip sin internet, puertos por variable |
+| H-11 | Medio | `ReverseProxy` sin `BufferPool` (octava H-13) | `proxy.go:28` | `sync.Pool`, medir con `-benchmem` |
+| H-12 | Medio | `upstream_url` acepta query y fragmento (octava H-15) | `register.go:56` | Rechazar `RawQuery`, `Fragment`, `Opaque` |
+| H-13 | Medio | SSRF de `register` más amplio que §9: sigue redirects y el 502 lleva el error de red (octava H-16) | `discovery.go:48-55` | `CheckRedirect` + motivo genérico |
+| H-14 | Medio | Re-registrar con otro `upstream_url` no mueve el tráfico de las rutas `openapi` (octava H-19) | Séptima H-15 | T-21 |
+| H-15 | Bajo | En PATCH, `null` agrega el campo a `pinned_fields` sin cambiarlo; `allowed_methods: null` abre la ruta a todos los métodos (documentado en T-17) | `routes.go:215-228` | Fijar solo claves no `null`; exigir `[]` explícito en listas |
+| H-16 | Bajo | `routes.updated_at` nunca se actualiza | `grep updated_at`: solo `00001_init.sql:37` | `updated_at = now()` en `updateRoute` |
+| H-17 | Bajo | `{"weight":"x"}` da 400 `invalid request body`; CA-18.2 pide nombrar el campo | `routes.go:215-221` | Campo de `*json.UnmarshalTypeError` |
+| H-18 | Bajo | Bordes de RN-27 a decidir: la excepción canary ignora métodos (S-33); un canary anidado no se puede armar con rutas manuales (cada paso intermedio da 409); un `register` con `public_prefix` anidado y sin rutas se acepta (CA-16.9 lo nombra); un token `register` puede bloquear las rutas futuras de otro servicio (no está en §9) | §3; `conflict.go:31-46`; `03-arquitectura.md:340` | Aclarar en spec y §9 por `/cambio`, o anotar como riesgo aceptado |
+| H-19 | Bajo | `path_pattern`, `public_prefix` y claves de `paths` solo exigen `/` inicial (`..`, `//`, `?`, `#` pasan) (octava H-20) | `routes.go:63`, `register.go:59-63` | Exigir `Normalize(p) == p` sin `?`/`#` |
+| H-20 | Bajo | `filters[].args` es JSON libre que queda en `audit_log` y en `GET /gateway/routes`: riesgo de secretos cuando existan filtros con credenciales | `routes.go:31-32` | Validar contra el registro de filtros y redactar en T-25+ |
+| H-21 | Bajo | `UpdateRoute` lee la ruta tres veces y `CreateRoute` repite con `routeByID` lo que da el `RETURNING`; `GET /gateway/routes` sin paginar (la spec no lo pide) | `routes.go:189-245` | Juntar las lecturas con `FOR UPDATE OF s, r` si se toca por otro motivo |
+| H-22 | Bajo | Tests menores: sin `TrimSpace` de `path_pattern` (mutación en verde); el agrupado de `checkPrefixConflicts` depende del `ORDER BY`; `cutBrace` copia el `split_part`; el test del timeout de 10 s mira el campo; CA-25.1 unitario tarda 10 s; `TestCA_27_5_LoadReadsProcessEnv` (B-09) se rompe si el shell tiene una variable inválida | Revisor de tests; §3 | Junto a H-04; limpiar las variables conocidas con `t.Setenv(k, "")` |
+| H-23 | Bajo | Siguen abiertos de la octava: C-03 residual (H-21), `/readyz` antes del listener (H-22), SIGTERM al arrancar (H-23), RNF-01 sin 404 ni "0 SQL" (H-24), `shortcut:` vs `ponytail:` (H-25), `db.NewPool` sin uso (H-26), allocs y `url.Parse` por request (H-27), compose sin digest (H-28), `json_agg` sin `ORDER BY` (H-29), `Upgrade` no ASCII → 502 con ERROR (H-30), túneles websocket en el apagado (H-32) | Octava §5 | Como estaban propuestos |
 
-### 5.1 Hallazgos de la séptima verificación
+### 5.1 Hallazgos de la octava verificación
 | Anterior | Estado |
 |---|---|
-| H-01 (Alto, `h2c` smuggling) | Cerrado por B-17 (test, mutaciones y prueba manual) |
-| H-04 (auditoría con contexto vencido) | Cerrado por B-18 (huecos de test en H-06) |
-| H-02, H-03, H-05 a H-15 | Siguen abiertos: H-04, H-05, H-07, H-08, H-09, H-10, H-13, H-14, H-15, H-16, H-17, H-18, H-19 |
-| H-16 a H-26 | Siguen abiertos: H-20 a H-29, H-32 |
-| Fase 0: B-09 | Sigue abierta |
+| H-04, H-05, H-06, H-09, H-10, H-11, H-12, H-18, H-31 | Cerrados por T-74 (mutaciones de la octava en rojo); quedan restos: test de recargas con `Sleep` (H-04), timeout de 10 s (H-22), reloj de `logging.go` (T-45) |
+| H-07 | Cerrado el 2026-10-18 en `04-tareas.md` |
+| H-01, H-02, H-03, H-08, H-13, H-15, H-16, H-17, H-19 | Siguen: H-07, H-08, H-09, H-10, H-11, H-12, H-13, H-05, H-14 |
+| H-14 | Sigue, dentro de H-06 |
+| H-20 a H-30, H-32 | Siguen: H-19, H-21, H-23 |
+| Fase 0: B-09 | Cerrada (6 mutaciones en rojo) |
 
 ## 6. Conclusión
-**APTO**, con condiciones. No hay ❌ ni hallazgos Críticos o Altos abiertos; los cuatro ⚠️ son partes de CA asignadas a tareas futuras (T-29/T-41, T-33, T-47, T-48). B-17 y B-18 cierran lo que bloqueaba la séptima.
+**NO APTO** por un ❌ (RN-27) y un Alto (H-01): un `DELETE` de rutas deja el catálogo en un estado que RN-27 prohíbe, y desde ahí los dos servicios no pueden escribir, ni siquiera re-registrarse. Es una acción normal de administración (borrar una ruta de un canary) y se probó contra Postgres.
 
-Dos revisores marcaron un **Alto** que bajé a Medio, con evidencia. **Decidilo vos:** si no estás de acuerdo, el resultado es NO APTO.
-- **H-01** (seguridad): rutas `jwt` abiertas sin token. Auth es de la Fase 3 según el plan aprobado, y la Fase 1 no lo promete.
-- **H-05** (tests): arranque sin test de migración ni de fallo de tabla. El código cumple, el e2e lo ejercita, y la séptima lo clasificó igual.
+Para volver a APTO alcanza con H-01: `/cambio` chico (CA-18.10 incluye el `DELETE`) y `B-19` con su test. H-02 y H-03 son baratos y conviene sumarlos a la misma corrección.
 
-**Condición de entrega:** la Fase 1 es un esqueleto para el compose local o un entorno interno. Por H-01 y H-03 no se expone a internet hasta T-25 (Auth) y T-38/T-47 (timeouts). Si se quiere exponer antes, hace falta `/cambio` con el guard de H-01 y el timeout de H-03.
+El revisor de tests marcó **Alto** dos huecos que bajé a Medio (H-04), con evidencia de que el código cumple. **Decidilo vos.** Si preferís dejarlos en Alto, también bloquean.
 
-H-07 ya está corregido en `04-tareas.md`. Los huecos de test H-04 a H-06, H-09 a H-12, H-18 y H-31 quedan en T-74.
+Siguen las condiciones de la octava: no se expone a internet hasta T-25 (Auth) y T-38/T-47 (timeouts) (H-07, H-09).
