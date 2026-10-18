@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 31 / 79 tareas
+**Progreso:** 31 / 80 tareas
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -197,11 +197,27 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
 
 - [x] **T-14** — Arranque, compose y servicio de ejemplo · M
   - Qué: `app`: orden de arranque D-16 (config → admin → base → migraciones → tabla → público), salida ≠ 0 con log ERROR. `compose.yaml` (Postgres, Redis, gateway, `echo`). `examples/echo` con `openapi.json`, `/health` y auto-registro con `REGISTER_TOKEN`. README inicial con `host.docker.internal`. Test e2e de punta a punta.
-  - Cubre: HU-26 (CA-26.1), HU-25 (CA-25.1, puerto público cerrado), HU-33 (CA-33.1 llamada HTTPS, CA-33.2, CA-33.3)
+  - Cubre: HU-26 (CA-26.1), HU-25 (CA-25.1, puerto público cerrado), HU-33 (CA-33.1 llamada HTTPS, CA-33.2 parcial: sin Prometheus, CA-33.3)
   - Archivos: `internal/app/app.go`, `cmd/gateway/main.go`, `compose.yaml`, `examples/echo/*`, `test/e2e/smoke_test.go`, `README.md`
   - Hecho cuando: `go test -tags e2e ./test/e2e/...` levanta el compose, `echo` queda registrado y la request responde 200; integración: base caída → código ≠ 0; config inválida (p. ej. sin `ADMIN_TOKEN`) → código ≠ 0 y el error nombra la variable (cierra el ⚠️ de CA-27.1/2/3/8/9); `TestRun` se reemplaza.
   - Depende de: T-12, T-13
   - Nota: `app.Run(ctx, cfg, log)`: pool `pgxpool` perezoso → admin 9090 → ping (tope 10 s) → `db.Migrate` → `Reload` → público; cada fallo devuelve `errDatabase`/`errMigrations`/`errTable` y `main` loguea ERROR y sale con 1 (probado también con el binario real). CA-25.1 se prueba sin Docker con una "base" TCP que acepta y no responde: `/healthz` 200, `/readyz` 503 y puerto público cerrado. `examples/echo` (stdlib) se construye con el mismo `Dockerfile` (`ARG CMD`) y reintenta el registro cada 2 s hasta el 201. Compose: `POSTGRES_PASSWORD` nueva en `.env.example` (el DSN del gateway se arma con ella; `REGISTER_TOKEN` pasa a ser obligatoria para el compose), 9090 solo en `127.0.0.1`, `extra_hosts: host-gateway` para `host.docker.internal` en Linux, Redis sin persistencia. E2E con `TestMain` (un compose para todos): `/echo/hello` → 200 con prefijo quitado y CA-33.1 vía ruta manual a `https://example.com` (necesita internet). Prometheus queda para T-48; Redis y poller no se conectan todavía (T-29, T-41). Atajo (`shortcut:` en `app.go`): al salir los servidores se cierran sin gracia; el apagado ordenado es de T-47.
+
+- [ ] **T-74** — Tests que dejan pasar mutaciones en la Fase 1 · M
+  - Qué: hallazgos de `05-verificacion.md` (octava verificación).
+    - CA-25.1 (H-04): `LOCK TABLE routes` desde otra sesión, `/readyz` 503 y dial al público que falla; al soltar, 404. Sin `connect_timeout` en el DSN del test y `done` todavía abierto antes de mirar el puerto.
+    - CA-26.1 (H-05): `TestCA_26_1_StartMigratesAnEmptyDatabase` (Postgres sin migrar → existe `config_state`) y `TestCA_26_1_TableLoadFailureEndsStart` (`REVOKE SELECT ON routes` → `errTable` y público cerrado); fallo de base con la línea ERROR `database unavailable` en `cmd/gateway`.
+    - CA-23.1 (H-06): cliente que corta (`afterSaved = cancel`) + recarga fallida → fila marcada; el fake de `MarkAuditError` exige `ctx.Deadline()`.
+    - RN-25 y CA-17.5 (H-09, H-10): sub-delims crudos (`/p/items:batch`, `/p/a+b=c`, `/p/x@y!$&'()*,`, `/p/a~b`) en `TestRN_25_…`; B-15 con `prefix = "/api"` y mensaje `invalid path "x"`.
+    - CA-04.5 y CA-04.6 (H-11, parte de H-31): dos headers `X-Forwarded-For` → cadena completa; `Forwarded` entrante no llega; peer `[::ffff:…]` confiable; `*got = seen{}` en cada iteración; upstream que responde 101 `h2c` → el cliente no recibe 101.
+    - CA-25.2 (H-12): `Loader` que retiene v4 hasta que v5 guarde → `Current().Version == 5`.
+    - Umbrales (H-18): `/readyz` a 999 ms → 200 y a 1 s → 503 con `synctest`; timeout de 10 s del OpenAPI; `initial_weight` 0 y 100 y `cb_max_failures` 0 aceptados; el proxy usa el `Transport` de RNF-10.
+    - Menores (H-31): `bearer` en minúsculas; CA-32.1 con `fakeDB{block: true}` → 200 inmediato; CA-16.8: el fake de `Reload` comprueba que todavía no se respondió.
+  - Cubre: CA-04.5, CA-04.6, CA-16.4, CA-16.8, CA-17.1, CA-17.5, CA-23.1, CA-24.1, CA-25.1, CA-25.2, CA-26.1, CA-32.1, CA-32.3, RN-25, RNF-10
+  - Archivos: `internal/app/*_test.go`, `cmd/gateway/main_test.go`, `internal/admin/admin_test.go`, `internal/gateway/gateway_test.go`, `internal/routing/reloader_test.go`, `internal/catalog/*_test.go`; código solo si un umbral necesita exponerse para el test
+  - Hecho cuando: cada mutación de §3 de la octava verificación que quedó en verde (y las del revisor: sin `db.Migrate`, `readyDBTimeout = 30s`, `initial_weight` 1..99, `discoveryTimeout = 10min`, XFF solo el primero, `Reloader` sin mutex, quitar sub-delims, B-15 solo sin prefijo, `Transport: http.DefaultTransport`) hace fallar un test; suite completa en verde.
+  - Depende de: T-14, B-18
+  - Nota: el reloj inyectable en `gateway/logging.go` (H-31) queda para T-45.
 
 ## Fase 2 · Enrutamiento y administración de rutas
 
@@ -455,7 +471,7 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
 
 - [ ] **T-48** — Prometheus y reglas de alerta · M · [P]
   - Qué: `deploy/prometheus/{prometheus.yml,alerts.yml,alerts_test.yml}` con las 10 alertas de fuente §11.3; Prometheus v3 en el compose (9091, token de lectura como secreto, 15 s); `make rules` y paso `promtool` en CI.
-  - Cubre: HU-30 (CA-30.1 a CA-30.4)
+  - Cubre: HU-30 (CA-30.1 a CA-30.4), HU-33 (CA-33.2, parte de Prometheus)
   - Archivos: `deploy/prometheus/*`, `compose.yaml`, `Makefile`, `.github/workflows/ci.yml`
   - Hecho cuando: `make rules` pasa `check rules` y `test rules` (cada alerta dispara a su duración y no un intervalo antes); el target aparece `up` en la UI.
   - Depende de: Fase 4
@@ -732,7 +748,8 @@ Bugs `B-xx` registrados por `/arreglar`.
 | CA-32.3 | T-13, T-47 |
 | CA-32.4 | T-29 |
 | CA-33.1 | T-03, T-14 |
-| CA-33.2, 33.3 | T-14 |
+| CA-33.2 | T-14, T-48 |
+| CA-33.3 | T-14 |
 | CA-33.4 | T-23 |
 | CA-34.1 – CA-34.5 | T-50 |
 | CA-35.1 – CA-35.4 | T-49 |
@@ -763,3 +780,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.1 | 2026-10-17 | Detalle: cuarta `/verificar` de la Fase 0 (APTO): se agregan B-08 (redacción: H-01, H-03, H-06), B-09 (tests: H-02, H-04, H-05) y T-71 (CI e imagen: H-07, H-08, H-10, H-11). |
 | 1.2 | 2026-10-17 | C-03: se agrega T-72 (Fase 1); referencia a spec v1.3 y arquitectura v1.3. |
 | 1.3 | 2026-10-17 | C-04: se agrega T-73 (Fase 2); T-16 y T-17 suman CA-18.10; nota en T-21; referencia a spec v1.4 y arquitectura v1.4. |
+| 1.3 | 2026-10-18 | Detalle: octava `/verificar` de la Fase 1 (APTO con condiciones): se agrega T-74 (tests: H-04 a H-06, H-09 a H-12, H-18, H-31); CA-33.2 queda parcial en T-14 y se suma a T-48 (H-07). |

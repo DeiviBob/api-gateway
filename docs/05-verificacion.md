@@ -103,7 +103,7 @@ El revisor de tests corrió además: `readyDBTimeout = 30s`, `initial_weight` so
 | H-04 | Medio | El test de CA-25.1 no distingue abrir el público antes o después de la tabla, y depende de `connect_timeout=2`: con CI lento puede comprobar con `run` ya terminado | Séptima H-02; `app_test.go:50-61`, `:93-109` | `LOCK TABLE routes` desde otra sesión; quitar `connect_timeout`; verificar que `done` sigue abierto antes de mirar el puerto |
 | H-05 | Medio | CA-26.1: ningún test unit/integración prueba que se migre al arrancar (`dbtest.Start` ya migra) ni que un fallo de tabla corte el arranque (el revisor lo marcó Alto) | Mutación §3 en verde; séptima H-03 | `TestCA_26_1_StartMigratesAnEmptyDatabase` y `TestCA_26_1_TableLoadFailureEndsStart` (`REVOKE SELECT ON routes`) |
 | H-06 | Medio | El test de B-18 no detecta usar `r.Context()` (cliente que corta → fila en `ok`) ni quitar el tope de 5 s (`MarkAuditError` colgado para siempre) | Mutaciones §3 en verde; `admin_test.go:319` | Caso con `afterSaved = cancel` + `tables.err`; fake que exija `ctx.Deadline()` |
-| H-07 | Medio | CA-33.2 pide Prometheus y el compose no lo levanta; T-14 figura como si lo cubriera entero y T-48 no lo menciona | `04-tareas.md:200`, `:735` | Corrección de detalle: "CA-33.2 (parcial)" en T-14, CA-33.2 en T-48 y `T-14, T-48` en la trazabilidad |
+| H-07 | Medio | CA-33.2 pide Prometheus y el compose no lo levanta; T-14 figura como si lo cubriera entero y T-48 no lo menciona | `04-tareas.md:200`, `:735` | Corregido el 2026-10-18 en `04-tareas.md` (T-14 parcial, T-48 y trazabilidad) |
 | H-08 | Medio | El e2e no corre en CI, CA-33.1 necesita internet, y usa los puertos fijos 8080/9090 | Séptima H-06 | Job de e2e en CI (o motivo anotado); skip sin internet; puertos por variable |
 | H-09 | Medio | Ningún test manda sub-delims crudos | Séptima H-07 | Sumar casos a `TestRN_25_…` |
 | H-10 | Medio | B-15 probado solo con prefijo vacío | Séptima H-08 | Caso con `prefix = "/api"` |
@@ -148,4 +148,4 @@ Dos revisores marcaron un **Alto** que bajé a Medio, con evidencia. **Decidilo 
 
 **Condición de entrega:** la Fase 1 es un esqueleto para el compose local o un entorno interno. Por H-01 y H-03 no se expone a internet hasta T-25 (Auth) y T-38/T-47 (timeouts). Si se quiere exponer antes, hace falta `/cambio` con el guard de H-01 y el timeout de H-03.
 
-Recomendado antes de seguir: corregir el detalle de trazabilidad de H-07. Además, sumar una tarea de tests que cierre H-04 a H-06, H-09 a H-12, H-18 y H-31.
+H-07 ya está corregido en `04-tareas.md`. Los huecos de test H-04 a H-06, H-09 a H-12, H-18 y H-31 quedan en T-74.
