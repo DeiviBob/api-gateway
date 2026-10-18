@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 47 / 101 tareas (T y B)
+**Progreso:** 48 / 101 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -221,12 +221,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
 
 ## Fase 2 · Enrutamiento y administración de rutas
 
-- [ ] **T-15** — Reparto canary por peso · S · [P]
+- [x] **T-15** — Reparto canary por peso · S · [P]
   - Qué: selección por peso entre candidatas del mismo prefijo, peso 0 excluido, suma 0 → `created_at` más antiguo (desempate por `id`), reparto tras filtrar método.
   - Cubre: HU-02 (CA-02.1 a CA-02.5)
   - Archivos: `internal/routing/{weight.go,weight_test.go}`
   - Hecho cuando: 10 000 sorteos con semilla dentro de ±2 puntos; tests de peso 0, suma 0 y método.
   - Depende de: Fase 1
+  - Nota: `NewTable` marca en cada ruta dónde termina su grupo de prefijo estático idéntico (contiguo por el orden por largo); `Lookup` toma la primera que coincide y `Table.pick` sortea entre las del grupo que aceptan el método, sin asignar memoria (dos pasadas). Una sola candidata o suma 0 → `created_at` más antiguo y luego `id` menor. Azar con `math/rand/v2` (`Table.intn`, reemplazable en tests con semilla PCG). CA-02.5 probado con el `Reloader` (versión nueva → el sorteo siguiente usa el peso nuevo); el e2e de admin es de T-18. Sin atajos `ponytail:`.
 
 - [x] **T-16** — Rutas manuales: crear, listar y borrar · M · [P]
   - Qué: `POST/GET/DELETE /gateway/routes`, validación de campos, métodos normalizados, 409 por índice único, 404 por id inválido, auditoría; helper común de escritura (500 `internal error` / `table rebuild failed` con auditoría `error`).

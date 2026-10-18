@@ -1,7 +1,6 @@
 package routing
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/deivi/api-gateway/internal/catalog"
@@ -11,7 +10,8 @@ import (
 type Route struct {
 	catalog.Route
 
-	prefix string // static prefix of PathPattern, set by NewTable
+	prefix   string // static prefix of PathPattern, set by NewTable
+	groupEnd int    // index past the last route with the same prefix (groupEnds)
 }
 
 // staticPrefix is everything before the first '{' (RN-01).
@@ -28,6 +28,5 @@ func (r *Route) matches(method, path string) bool {
 	if rest := path[len(r.prefix):]; rest != "" && !strings.HasSuffix(r.prefix, "/") && rest[0] != '/' {
 		return false
 	}
-	return len(r.AllowedMethods) == 0 ||
-		slices.ContainsFunc(r.AllowedMethods, func(m string) bool { return strings.EqualFold(m, method) })
+	return r.acceptsMethod(method)
 }
