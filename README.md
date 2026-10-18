@@ -77,6 +77,8 @@ curl -X DELETE localhost:9090/gateway/apikeys/<id> -H "Authorization: Bearer $AD
 
 Las métricas están en `GET localhost:9090/metrics` con el token de admin o de lectura.
 
+Trazas: con `OTEL_EXPORTER_OTLP_ENDPOINT` (por ejemplo `http://otel-collector:4318`) el gateway manda spans por OTLP/HTTP a `<endpoint>/v1/traces`, con la tasa de `OTEL_TRACES_SAMPLER_ARG`; si la request trae `traceparent`, se respeta su decisión. Vacío = sin trazas. El `trace_id` aparece en la línea `request` del log y el servicio recibe `traceparent`.
+
 ## Auditoría
 
 Toda escritura de administración queda en `audit_log`, también las rechazadas (401 como `anonymous`, 403 y 400 con el rol del token). Se consulta con el token de admin o de lectura, de la más reciente a la más vieja:

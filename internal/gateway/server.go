@@ -7,6 +7,9 @@ import (
 	"net/netip"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/obs"
 	"github.com/deivi/api-gateway/internal/resilience"
@@ -43,6 +46,7 @@ type Options struct {
 	Health           HealthView           // nil = every instance healthy
 	Hijacked         *Hijacked            // connections taken over, for the shutdown; nil = not tracked
 	RequestDeadline  time.Duration        // REQUEST_DEADLINE_MS; 0 = 15 s
+	Tracing          trace.TracerProvider // nil = no traces (CA-31.1)
 }
 
 // NewHandler builds the public pipeline: Logging → CORS → SizeLimit → RouteMatch → Auth → RateLimit → Proxy;
@@ -54,6 +58,9 @@ func NewHandler(tables Tables, opts Options, log *slog.Logger) http.Handler {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	if opts.Tracing == nil {
+		opts.Tracing = noop.NewTracerProvider()
+	}
 	h := newProxy(newRoundTripper(opts), opts.TrustedProxies, log)
 	if opts.RateLimiter != nil {
 		h = rateLimit(opts.RateLimiter, opts.TrustedProxies, opts.Now, opts.Metrics, log, h)
@@ -62,7 +69,7 @@ func NewHandler(tables Tables, opts Options, log *slog.Logger) http.Handler {
 	h = routeMatch(tables, h)
 	h = sizeLimit(opts.MaxBodyBytes, h)
 	h = cors(opts.CORSOrigins, opts.CORSAllowHeaders, h)
-	return logging(log, opts.Metrics, opts.Hijacked, h)
+	return logging(log, opts.Metrics, opts.Hijacked, opts.Tracing.Tracer(tracerName), h)
 }
 
 // newRoundTripper is the proxy's transport over opts.Upstream, or over the RNF-10 pool.

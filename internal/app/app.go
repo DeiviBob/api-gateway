@@ -40,6 +40,8 @@ const (
 	dbStartTimeout = 10 * time.Second
 	// reloadTimeout bounds a reload triggered by a notice.
 	reloadTimeout = 5 * time.Second
+	// traceFlushTimeout bounds sending the pending spans on exit.
+	traceFlushTimeout = 5 * time.Second
 	// readHeaderTimeout keeps slow clients from holding connections; the full set of server timeouts is T-47.
 	readHeaderTimeout = 10 * time.Second
 )
@@ -118,6 +120,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	defer propagate(ctx, pool, tables, log)()
 	snapshot := &health.Snapshot{}
 	defer watchHealth(ctx, pool, health.NewStore(rdb), snapshot, log)()
+	tracing, stopTracing, err := obs.NewTracing(ctx, cfg.OTLPEndpoint, cfg.TraceSampleRatio)
+	if err != nil {
+		return err
+	}
+	defer func() { // flush the last spans; a collector that is down must not hold the exit
+		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), traceFlushTimeout)
+		defer cancel()
+		if err := stopTracing(flushCtx); err != nil {
+			log.Warn("traces not flushed", "error", err)
+		}
+	}()
 
 	pipeline := gateway.Options{
 		TrustedProxies: cfg.TrustedProxies, CORSOrigins: cfg.CORSOrigins, CORSAllowHeaders: cfg.CORSAllowHeaders, MaxBodyBytes: cfg.MaxBodyBytes,
@@ -128,6 +141,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 		Breakers:        resilience.NewBreakers(time.Now),
 		Health:          snapshot,
 		Hijacked:        gateway.NewHijacked(),
+		Tracing:         tracing,
 	}
 	metrics.Watch(gateway.Sources(tables, pipeline))
 	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, pipeline, log), errc)

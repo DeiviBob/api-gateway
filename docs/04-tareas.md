@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 77 / 102 tareas (T y B)
+**Progreso:** 78 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -484,12 +484,14 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: Fase 4
   - Nota: `gateway/logging.go`: `reqState` suma `upstream` (instancia del último intento, la pone `transport.attempt`) y `userID` (la etapa Auth); `stateOf(ctx)` evita chequeos en cada etapa. La línea `request` sale con `LogAttrs` al nivel de `levelOf(status)` (5xx ERROR, 4xx WARN, resto INFO) y solo agrega `service`, `upstream` y `user_id` si se conocen; `trace_id` llega con T-46. El streaming ya funcionaba (`statusWriter` con `Flush`/`Unwrap`): el test lo prueba con un 207 y un primer fragmento que llega antes del fin. Administración: el envoltorio por escritura de T-44 pasa a `trackWrite` y loguea INFO `admin write` (acción, `target`, actor, status) o WARN `admin write rejected` (400/401/403); `setTarget` da el nombre en `register` y el id en las altas. Ciclo de vida: `gateway started` (ya estaba), `gateway shutting down` y `gateway stopped`; el poller ya logueaba fallos y recuperaciones (T-41/T-42). `obs/log.go` no cambió (JSON a INFO, sin DEBUG). Ajuste de test: `TestCA_17_9` lee la primera línea del log, porque ahora la sigue la de `admin write`. Sin atajos `ponytail:`.
 
-- [ ] **T-46** — Trazas OpenTelemetry · M · [P]
+- [x] **T-46** — Trazas OpenTelemetry · M · [P]
   - Qué: `otlptracehttp` + `ParentBased(TraceIDRatioBased)`, propagador W3C, spans raíz/Auth/RateLimit/intento, `traceparent` al upstream, `trace_id` en el log; sin endpoint no hay trazas.
   - Cubre: HU-31 (CA-31.1 a CA-31.4)
   - Archivos: `internal/obs/trace.go`, `internal/gateway/*.go`, tests con exportador en memoria
   - Hecho cuando: tests de muestreo (1, 0, `traceparent` respetado), spans esperados y header propagado; `make build` sigue < 20 MB.
   - Depende de: Fase 4
+  - Nota: dependencias `go.opentelemetry.io/otel` (+ `sdk`, `trace`, `exporters/otlp/otlptrace/otlptracehttp`) v1.47.0, la última estable, revisadas en su código. `obs/trace.go`: `NewTracing(ctx, endpoint, ratio)`; vacío → proveedor no-op (no genera ni exporta, CA-31.1); si no, exportador OTLP/HTTP a `<endpoint>/v1/traces` (`WithEndpointURL` usa el path tal cual, así que se agrega como indica la variable estándar) en lotes, `Sampler` = `ParentBased(TraceIDRatioBased)`, recurso `service.name=api-gateway`; `Propagator` W3C. `gateway`: `Options.Tracing`; `logging` extrae el `traceparent` y abre el span raíz (servidor, método, path, status, servicio; ERROR en 5xx); las etapas abren hijos con el proveedor del span del contexto (`startSpan`, sin pasar tracers): `auth` (si la ruta no es `none`), `ratelimit` (si se consulta Redis) y `upstream` por intento (cliente, `gateway.instance`, status; termina al recibir los headers) que se inyecta como `traceparent` al servicio. `trace_id` en el log solo si el span graba. `app` lo arma y hace `Shutdown` con 5 s al salir. Supuestos: los spans de Auth y RateLimit solo existen cuando la etapa trabaja; sin muestrear igual se manda `traceparent` (flag 00) para que el servicio pueda sumarse al mismo id. Imagen 10,1 MB (`make build`; en la nube con un contexto con `vendor/`, porque `docker build` no confía en la CA del proxy). Sin atajos `ponytail:`.
+
 
 - [ ] **T-47** — Apagado ordenado y timeouts de servidor · M · [P]
   - Qué: SIGTERM/SIGINT → `/readyz` 503 `shutting down`, `public.Shutdown` con 15 s, cierre de conexiones tomadas, luego poller, listener, admin y pools; timeouts 10/60/120 s y 5 s.
