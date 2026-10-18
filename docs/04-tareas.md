@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 68 / 102 tareas (T y B)
+**Progreso:** 69 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -394,12 +394,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: Fase 3
   - Nota: `ratelimit/sliding_window.lua` (embebido, `redis.NewScript` → `EVALSHA` con caída a `EVAL`): por cada clave borra lo que tiene score ≤ ahora − 60 s, cuenta y lee el más viejo; solo si ninguna está llena agrega la request a todas con `PEXPIRE` 60 s (una rechazada no consume cupo). `Limiter.Allow(ctx, now, reqID, limits...)`: los límites ≤ 0 no van a Redis (sin límites no hay viaje); `Decision` trae `Limit`/`Remaining`/`Reset` del límite con menos cupo (CA-12.6) y `RetryAfter` = el mayor tiempo hasta que salga la más vieja entre los límites llenos. Claves `RouteKey`/`ConsumerKey` (§6). El member lleva `ms-reqID-` + `crypto/rand.Text()`: con solo el request id (que puede venir del cliente) dos requests iguales pisarían su entrada y el límite se esquivaría. Integración con Redis 8 real (`platform/redisx/redistest`, testcontainers genérico): 61 requests concurrentes por 2 limitadores → 60 pasan. Sin atajos `ponytail:`.
 
-- [ ] **T-35** — Rate limit: etapa del pipeline · M
+- [x] **T-35** — Rate limit: etapa del pipeline · M
   - Qué: etapa RateLimit: cliente por `user_id` o IP (`TRUSTED_PROXIES`), límite de ruta + consumidor, headers `X-RateLimit-*` del más ajustado, 429 con `Retry-After`, falla abierta con métrica.
   - Cubre: HU-12 (CA-12.4, CA-12.5, CA-12.6, CA-12.7, CA-12.8)
   - Archivos: `internal/gateway/ratelimit.go`, tests
   - Hecho cuando: tests por CA; con Redis detenido pasa y `gateway_ratelimit_store_errors_total` sube 1.
   - Depende de: T-33, T-34
+  - Nota: `gateway/ratelimit.go`: etapa entre Auth y Proxy (los filtros siguen en el `Rewrite`); cliente = `user_id` de la identidad o `httpx.ClientIP` con `TRUSTED_PROXIES` (CA-12.7); límite de ruta `rl:r:<route>:<cliente>` y, con API key de `rate_limit_rpm` > 0, `rl:k:<id>`, en un solo `Allow`. Sin límites no toca Redis ni agrega headers. Headers `X-RateLimit-*` en éxito y en 429 (+ `Retry-After`), en segundos redondeados hacia arriba. Supuesto: `X-RateLimit-Reset` = segundos hasta que salga la request más vieja de la ventana del límite más ajustado (la spec no fija el formato). Redis caído: pasa sin headers, `gateway_ratelimit_store_errors_total` +1 por request y log ERROR solo en la transición (INFO al volver, como T-31). `Options.RateLimiter` (nil = sin etapa) y `Options.Now`. Sin atajos `ponytail:`.
 
 - [x] **T-36** — Circuit breaker por servicio · S · [P]
   - Qué: `resilience.Breakers` en memoria: cerrado/abierto/semiabierto con una sola prueba, cooldown desde el último fallo, parámetros que cambian en caliente.

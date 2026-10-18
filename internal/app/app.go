@@ -20,6 +20,7 @@ import (
 	"github.com/deivi/api-gateway/internal/obs"
 	"github.com/deivi/api-gateway/internal/platform/db"
 	"github.com/deivi/api-gateway/internal/platform/redisx"
+	"github.com/deivi/api-gateway/internal/ratelimit"
 	"github.com/deivi/api-gateway/internal/routing"
 )
 
@@ -103,7 +104,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 
 	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, gateway.Options{
 		TrustedProxies: cfg.TrustedProxies, CORSOrigins: cfg.CORSOrigins, CORSAllowHeaders: cfg.CORSAllowHeaders, MaxBodyBytes: cfg.MaxBodyBytes,
-		Auth: authProviders(cfg, keys, log), Metrics: metrics,
+		Auth: authProviders(cfg, keys, log), Metrics: metrics, RateLimiter: ratelimit.New(rdb),
 	}, log), errc)
 	if err != nil {
 		return err
