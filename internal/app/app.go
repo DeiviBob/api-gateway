@@ -14,6 +14,7 @@ import (
 
 	"github.com/deivi/api-gateway/internal/admin"
 	"github.com/deivi/api-gateway/internal/apikeys"
+	"github.com/deivi/api-gateway/internal/audit"
 	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/config"
@@ -76,6 +77,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 		Tables:       tables,
 		DB:           pool,
 		Metrics:      metrics.Handler(),
+		Audit:        audit.NewStore(pool),
 		MaxBodyBytes: cfg.MaxBodyBytes,
 		Log:          log,
 	}), errc)

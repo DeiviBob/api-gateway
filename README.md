@@ -77,6 +77,17 @@ curl -X DELETE localhost:9090/gateway/apikeys/<id> -H "Authorization: Bearer $AD
 
 Las métricas están en `GET localhost:9090/metrics` con el token de admin o de lectura.
 
+## Auditoría
+
+Toda escritura de administración queda en `audit_log`, también las rechazadas (401 como `anonymous`, 403 y 400 con el rol del token). Se consulta con el token de admin o de lectura, de la más reciente a la más vieja:
+
+```sh
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  'localhost:9090/gateway/audit?target=orders&from=2026-10-18T00:00:00Z&limit=50'   # {items, next_cursor}
+```
+
+Filtros: `actor`, `action`, `target`, `from` y `to` (RFC 3339, inclusivos). `limit` vale 100 por defecto y como máximo 1000; para la página siguiente se pasa `cursor=<next_cursor>` hasta que llegue `null`.
+
 ## Desarrollo
 
 | Qué | Comando |

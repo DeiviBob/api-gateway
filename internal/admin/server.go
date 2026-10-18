@@ -57,6 +57,7 @@ type Deps struct {
 	Tables       Tables
 	DB           Pinger
 	Metrics      http.Handler // GET /metrics, for every role but register (RN-13)
+	Audit        Auditor      // rejected writes and GET /gateway/audit; nil turns both off
 	MaxBodyBytes int64
 	Log          *slog.Logger
 }
@@ -69,20 +70,14 @@ type server struct{ Deps }
 func NewHandler(d Deps) http.Handler {
 	s := &server{d}
 	api := http.NewServeMux()
-	api.HandleFunc("POST "+registerPath, s.register)
+	for _, wr := range writes {
+		api.HandleFunc(wr.pattern, func(w http.ResponseWriter, r *http.Request) { wr.handle(s, w, r) })
+	}
 	api.HandleFunc("GET /gateway/routes", s.listRoutes)
-	api.HandleFunc("POST /gateway/routes", s.createRoute)
-	api.HandleFunc("PATCH /gateway/routes/{id}", s.updateRoute)
-	api.HandleFunc("DELETE /gateway/routes/{id}", s.deleteRoute)
-	api.HandleFunc("PATCH /gateway/routes/{id}/weight", s.setWeight)
-	api.HandleFunc("PATCH /gateway/routes/{id}/rate-limit", s.setRateLimit)
-	api.HandleFunc("PUT /gateway/routes/{id}/upstreams", s.replaceUpstreams)
-	api.HandleFunc("DELETE /gateway/services/{name}", s.deleteService)
-	api.HandleFunc("POST /gateway/services/{name}/deactivate", s.deactivateService)
-	api.HandleFunc("POST /gateway/apikeys", s.createAPIKey)
 	api.HandleFunc("GET /gateway/apikeys", s.listAPIKeys)
-	api.HandleFunc("DELETE /gateway/apikeys/{id}", s.revokeAPIKey)
-	api.HandleFunc("POST /gateway/apikeys/{id}/rotate", s.rotateAPIKey)
+	if d.Audit != nil {
+		api.HandleFunc("GET /gateway/audit", s.listAudit)
+	}
 	if d.Metrics != nil {
 		api.Handle("GET /metrics", d.Metrics)
 	}
@@ -90,7 +85,14 @@ func NewHandler(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
 	mux.HandleFunc("GET /readyz", s.readyz)
-	mux.Handle("/", requireRole(d.Tokens, s.untilLoaded(api)))
+	guarded := requireRole(d.Tokens, s.untilLoaded(api))
+	mux.Handle("/", guarded)
+	if d.Audit != nil {
+		// The write patterns are matched here, before the role check, so a 401 or 403 still knows its action.
+		for _, wr := range writes {
+			mux.Handle(wr.pattern, s.auditRejected(wr.action, guarded))
+		}
+	}
 	return httpx.WithRequestID(mux)
 }
 

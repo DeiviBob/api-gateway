@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 75 / 102 tareas (T y B)
+**Progreso:** 76 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -468,12 +468,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
 
 ## Fase 5 · Auditoría y operación
 
-- [ ] **T-44** — Auditoría: rechazos y consulta · M · [P]
+- [x] **T-44** — Auditoría: rechazos y consulta · M · [P]
   - Qué: auditar escrituras rechazadas (401 `anonymous`, 403 con rol, 400) desde el middleware; `GET /gateway/audit` con filtros, cursor `base64url(at:id)`, `limit` 100 / tope 1000; revisar que toda escritura audite sin secretos.
   - Cubre: HU-23 (CA-23.1 a CA-23.5)
   - Archivos: `internal/audit/{query.go,cursor.go}`, `internal/admin/{audit.go,roles.go}`, tests de integración
   - Hecho cuando: tests de integración de cada filtro, paginación hasta `next_cursor = null`, `limit` inválido, filas conservadas tras borrar un servicio y una prueba por cada acción de §7.3.
   - Depende de: Fase 4
+  - Nota: `admin/audit.go`: la tabla `writes` (patrón → acción de §7.3) registra los handlers de escritura y, en el mux de afuera, los envuelve con `auditRejected` antes del chequeo de roles, así un 401/403 sabe su acción y su `target` (`{id}` o `{name}`); si el handler respondió 400, 401 o 403 inserta una fila `denied` con el actor (`anonymous` sin token válido; si no, el rol, que se vuelve a resolver con `Tokens.authenticate`, extraído de `requireRole`) antes de devolver la respuesta. `audit.Store` (`Write` sin transacción, `Query`) y `audit.Write` acepta `Querier` (tx o pool). `GET /gateway/audit`: filtros armados con parámetros, orden `(at DESC, id DESC)`, cursor `base64url(at_unix_nanos:id)` con fila de comparación `(at, id) < (…)`, `limit + 1` para saber si hay página siguiente; `Deps.Audit` (nil = sin auditoría de rechazos ni endpoint). Supuestos: `from`/`to` en RFC 3339 (una fecha sola da 400) e inclusivos; `limit` ≤ 0 → 400 `invalid limit`; textos 400 `invalid from|to|limit|cursor`; 404, 409, 413 y 5xx sin commit no dejan fila (la tarea pide 401/403/400; el 500 `table rebuild failed` ya queda en `error`). Sin atajos `ponytail:`.
 
 - [ ] **T-45** — Logs completos · S · [P]
   - Qué: una línea `request` con todos los campos de CA-28.1, path sin query, nivel por status, eventos de ciclo de vida, administración y poller.
