@@ -26,6 +26,7 @@ func authenticate(reg *auth.Registry, log *slog.Logger, next http.Handler) http.
 			return
 		}
 		if ok {
+			stateOf(r.Context()).userID = id.UserID
 			r = r.WithContext(auth.WithIdentity(r.Context(), id))
 		}
 		next.ServeHTTP(w, r)

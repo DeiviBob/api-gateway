@@ -219,6 +219,7 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 	if err != nil { // validated at register; this is a safety net
 		return nil, fmt.Errorf("upstream %q: %w", inst, err)
 	}
+	stateOf(req.Context()).upstream = inst
 	ctx, cancel := context.WithCancel(req.Context())
 	timer := time.AfterFunc(attemptTimeout(r), cancel)
 	out := req.Clone(ctx)

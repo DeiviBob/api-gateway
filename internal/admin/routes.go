@@ -22,6 +22,7 @@ func (s *server) createRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	route, auditID, err := s.Registry.CreateRoute(r.Context(), in, string(roleFrom(r)), httpx.RequestID(r.Context()))
 	if s.written(w, r, "create route", auditID, err) {
+		setTarget(r, route.ID)
 		httpx.WriteJSON(w, http.StatusCreated, route)
 	}
 }

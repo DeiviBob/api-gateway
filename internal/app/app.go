@@ -50,7 +50,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	return run(ctx, cfg, log, fmt.Sprintf(":%d", config.AdminPort))
 }
 
-func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr string) error {
+func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr string) (err error) {
+	// Registered first, so it runs after every other deferred close; a failure is logged by the caller.
+	defer func() {
+		if err == nil {
+			log.Info("gateway stopped")
+		}
+	}()
 	// pgxpool connects lazily, so the admin server can hold the pool before the database answers;
 	// nothing uses it until the table loads (/readyz and the API answer 503 before that).
 	pool, err := pgxpool.New(ctx, cfg.PostgresDSN)
@@ -133,6 +139,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 
 	select {
 	case <-ctx.Done():
+		log.Info("gateway shutting down")
 		return nil
 	case err := <-errc:
 		return err

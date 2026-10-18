@@ -30,7 +30,8 @@ func TestCA_26_1_StartsInOrderAndStops(t *testing.T) {
 	admin := freeAddr(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, obs.NewLogger(io.Discard), admin) }()
+	logs := &syncBuffer{}
+	go func() { done <- run(ctx, cfg, obs.NewLogger(logs), admin) }()
 
 	waitStatus(t, "http://"+public+"/anything", http.StatusNotFound)
 	if got, err := get(t, "http://"+admin+"/readyz"); err != nil || got != http.StatusOK {
@@ -45,6 +46,12 @@ func TestCA_26_1_StartsInOrderAndStops(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("run() did not stop after cancel")
+	}
+	// CA-28.6: start and shutdown leave their lines, in order.
+	out := logs.String()
+	started, stopping, stopped := strings.Index(out, `"msg":"gateway started"`), strings.Index(out, `"msg":"gateway shutting down"`), strings.Index(out, `"msg":"gateway stopped"`)
+	if started < 0 || stopping < started || stopped < stopping {
+		t.Errorf("lifecycle lines missing or out of order: %s", out)
 	}
 }
 

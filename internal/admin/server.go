@@ -57,7 +57,7 @@ type Deps struct {
 	Tables       Tables
 	DB           Pinger
 	Metrics      http.Handler // GET /metrics, for every role but register (RN-13)
-	Audit        Auditor      // rejected writes and GET /gateway/audit; nil turns both off
+	Audit        Auditor      // rejected writes and GET /gateway/audit; nil turns both off (the logs stay)
 	MaxBodyBytes int64
 	Log          *slog.Logger
 }
@@ -87,11 +87,9 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("GET /readyz", s.readyz)
 	guarded := requireRole(d.Tokens, s.untilLoaded(api))
 	mux.Handle("/", guarded)
-	if d.Audit != nil {
-		// The write patterns are matched here, before the role check, so a 401 or 403 still knows its action.
-		for _, wr := range writes {
-			mux.Handle(wr.pattern, s.auditRejected(wr.action, guarded))
-		}
+	// The write patterns are matched here, before the role check, so a 401 or 403 still knows its action.
+	for _, wr := range writes {
+		mux.Handle(wr.pattern, s.trackWrite(wr.action, guarded))
 	}
 	return httpx.WithRequestID(mux)
 }

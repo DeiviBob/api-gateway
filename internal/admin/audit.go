@@ -61,30 +61,49 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 	return s.ResponseWriter.Write(b)
 }
 
-// auditRejected records a write turned down with 401, 403 or 400 under the action of its endpoint
-// (CA-23.2, D-15). Accepted writes audit themselves inside their transaction. The row is written
-// before the handler returns, so it exists by the time the client reads the answer.
-func (s *server) auditRejected(action string, next http.Handler) http.Handler {
+type targetKey struct{}
+
+// setTarget names the resource of a write whose path does not (register, creations), for its log line
+// and its audit row if it is rejected.
+func setTarget(r *http.Request, target string) {
+	if p, ok := r.Context().Value(targetKey{}).(*string); ok {
+		*p = target
+	}
+}
+
+// trackWrite logs every write of an endpoint (CA-28.6): INFO when accepted, WARN when turned down with
+// 401, 403 or 400, which is also audited under the endpoint's action (CA-23.2, D-15). Accepted writes
+// audit themselves inside their transaction. The row is written before the handler returns, so it
+// exists by the time the client reads the answer.
+func (s *server) trackWrite(action string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target := cmp.Or(r.PathValue("id"), r.PathValue("name"))
 		rec := &statusRecorder{ResponseWriter: w}
-		next.ServeHTTP(rec, r)
-		switch rec.status {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest:
-		default:
-			return
-		}
+		next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), targetKey{}, &target)))
+
+		reqID := httpx.RequestID(r.Context())
 		actor := anonymous
 		if ro, reason := s.Tokens.authenticate(r.Header.Get("Authorization")); reason == "" {
 			actor = string(ro)
 		}
+		attrs := []any{"action", action, "target", target, "actor", actor, "status", rec.status, "request_id", reqID}
+		switch rec.status {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest:
+			s.Log.Warn("admin write rejected", attrs...)
+		default:
+			if rec.status < http.StatusMultipleChoices {
+				s.Log.Info("admin write", attrs...)
+			}
+			return // other errors already logged their cause
+		}
+		if s.Audit == nil {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), reloadTimeout)
 		defer cancel()
-		err := s.Audit.Write(ctx, audit.Entry{
-			Actor: actor, Action: action, Target: cmp.Or(r.PathValue("id"), r.PathValue("name")),
-			Result: audit.ResultDenied, RequestID: httpx.RequestID(r.Context()),
-		})
+		err := s.Audit.Write(ctx, audit.Entry{Actor: actor, Action: action, Target: target, Result: audit.ResultDenied, RequestID: reqID})
 		if err != nil {
-			s.Log.Error("audit of a rejected write failed", "request_id", httpx.RequestID(r.Context()), "action", action, "error", err)
+			s.Log.Error("audit of a rejected write failed", "request_id", reqID, "action", action, "error", err)
 		}
 	})
 }

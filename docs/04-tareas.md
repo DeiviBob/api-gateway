@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 76 / 102 tareas (T y B)
+**Progreso:** 77 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -476,12 +476,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: Fase 4
   - Nota: `admin/audit.go`: la tabla `writes` (patrón → acción de §7.3) registra los handlers de escritura y, en el mux de afuera, los envuelve con `auditRejected` antes del chequeo de roles, así un 401/403 sabe su acción y su `target` (`{id}` o `{name}`); si el handler respondió 400, 401 o 403 inserta una fila `denied` con el actor (`anonymous` sin token válido; si no, el rol, que se vuelve a resolver con `Tokens.authenticate`, extraído de `requireRole`) antes de devolver la respuesta. `audit.Store` (`Write` sin transacción, `Query`) y `audit.Write` acepta `Querier` (tx o pool). `GET /gateway/audit`: filtros armados con parámetros, orden `(at DESC, id DESC)`, cursor `base64url(at_unix_nanos:id)` con fila de comparación `(at, id) < (…)`, `limit + 1` para saber si hay página siguiente; `Deps.Audit` (nil = sin auditoría de rechazos ni endpoint). Supuestos: `from`/`to` en RFC 3339 (una fecha sola da 400) e inclusivos; `limit` ≤ 0 → 400 `invalid limit`; textos 400 `invalid from|to|limit|cursor`; 404, 409, 413 y 5xx sin commit no dejan fila (la tarea pide 401/403/400; el 500 `table rebuild failed` ya queda en `error`). Sin atajos `ponytail:`.
 
-- [ ] **T-45** — Logs completos · S · [P]
+- [x] **T-45** — Logs completos · S · [P]
   - Qué: una línea `request` con todos los campos de CA-28.1, path sin query, nivel por status, eventos de ciclo de vida, administración y poller.
   - Cubre: HU-28 (CA-28.1, CA-28.2, CA-28.3, CA-28.5 parte streaming, CA-28.6)
   - Archivos: `internal/gateway/logging.go`, `internal/obs/log.go`, tests
   - Hecho cuando: tests que capturan el JSON: una línea por request (RNF-12), sin `api_key`, niveles correctos y eventos presentes.
   - Depende de: Fase 4
+  - Nota: `gateway/logging.go`: `reqState` suma `upstream` (instancia del último intento, la pone `transport.attempt`) y `userID` (la etapa Auth); `stateOf(ctx)` evita chequeos en cada etapa. La línea `request` sale con `LogAttrs` al nivel de `levelOf(status)` (5xx ERROR, 4xx WARN, resto INFO) y solo agrega `service`, `upstream` y `user_id` si se conocen; `trace_id` llega con T-46. El streaming ya funcionaba (`statusWriter` con `Flush`/`Unwrap`): el test lo prueba con un 207 y un primer fragmento que llega antes del fin. Administración: el envoltorio por escritura de T-44 pasa a `trackWrite` y loguea INFO `admin write` (acción, `target`, actor, status) o WARN `admin write rejected` (400/401/403); `setTarget` da el nombre en `register` y el id en las altas. Ciclo de vida: `gateway started` (ya estaba), `gateway shutting down` y `gateway stopped`; el poller ya logueaba fallos y recuperaciones (T-41/T-42). `obs/log.go` no cambió (JSON a INFO, sin DEBUG). Ajuste de test: `TestCA_17_9` lee la primera línea del log, porque ahora la sigue la de `admin write`. Sin atajos `ponytail:`.
 
 - [ ] **T-46** — Trazas OpenTelemetry · M · [P]
   - Qué: `otlptracehttp` + `ParentBased(TraceIDRatioBased)`, propagador W3C, spans raíz/Auth/RateLimit/intento, `traceparent` al upstream, `trace_id` en el log; sin endpoint no hay trazas.
