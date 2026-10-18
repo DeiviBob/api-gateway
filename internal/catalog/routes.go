@@ -184,21 +184,9 @@ func (r *Registry) UpdateRoute(ctx context.Context, id string, patch map[string]
 	var route Route
 	var auditID string
 	err := db.InTx(ctx, r.DB, func(tx pgx.Tx) error {
-		// Same lock order as CreateRoute (service, then route) so the RN-27 check sees a stable catalog.
-		var serviceID string
-		err := tx.QueryRow(ctx, `SELECT service_id FROM routes WHERE id = $1`, id).Scan(&serviceID)
-		if err == nil {
-			_, err = tx.Exec(ctx, `SELECT 1 FROM services WHERE id = $1 FOR UPDATE`, serviceID)
-		}
-		var before []byte
-		if err == nil {
-			err = tx.QueryRow(ctx, `SELECT to_jsonb(routes.*) FROM routes WHERE id = $1 FOR UPDATE`, id).Scan(&before)
-		}
-		if errors.Is(err, pgx.ErrNoRows) {
-			return notFoundError("route not found")
-		}
+		serviceID, before, err := lockRoute(ctx, tx, id)
 		if err != nil {
-			return fmt.Errorf("catalog: lock route: %w", err)
+			return err
 		}
 		cur, err := routeByID(ctx, tx, id)
 		if err != nil {
@@ -295,6 +283,27 @@ func (r *Registry) DeleteRoute(ctx context.Context, id, actor, requestID string)
 // MarkAuditError records that a saved change did not reach this instance's table (S-04).
 func (r *Registry) MarkAuditError(ctx context.Context, auditID string) error {
 	return db.InTx(ctx, r.DB, func(tx pgx.Tx) error { return audit.MarkError(ctx, tx, auditID) })
+}
+
+// lockRoute locks the service of a route and then the route, the same order as CreateRoute, so the
+// RN-27 check sees a stable catalog; it returns the service id and the row before the change.
+func lockRoute(ctx context.Context, tx pgx.Tx, id string) (string, []byte, error) {
+	var serviceID string
+	var before []byte
+	err := tx.QueryRow(ctx, `SELECT service_id FROM routes WHERE id = $1`, id).Scan(&serviceID)
+	if err == nil {
+		_, err = tx.Exec(ctx, `SELECT 1 FROM services WHERE id = $1 FOR UPDATE`, serviceID)
+	}
+	if err == nil {
+		err = tx.QueryRow(ctx, `SELECT to_jsonb(routes.*) FROM routes WHERE id = $1 FOR UPDATE`, id).Scan(&before)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, notFoundError("route not found")
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("catalog: lock route: %w", err)
+	}
+	return serviceID, before, nil
 }
 
 // routeByID reads one route through routeView, the same mapping the table is built from.

@@ -19,6 +19,9 @@ type Registrar interface {
 	CreateRoute(ctx context.Context, in catalog.RouteInput, actor, requestID string) (catalog.Route, string, error)
 	UpdateRoute(ctx context.Context, id string, patch map[string]json.RawMessage, actor, requestID string) (catalog.Route, string, error)
 	DeleteRoute(ctx context.Context, id, actor, requestID string) (string, error)
+	SetWeight(ctx context.Context, id string, weight int, actor, requestID string) (string, error)
+	SetRateLimit(ctx context.Context, id string, rpm int, actor, requestID string) (string, error)
+	ReplaceUpstreams(ctx context.Context, id string, urls []string, actor, requestID string) (string, error)
 	DeleteService(ctx context.Context, name, actor, requestID string) (string, error)
 	DeactivateService(ctx context.Context, name, actor, requestID string) (string, error)
 	MarkAuditError(ctx context.Context, auditID string) error
@@ -58,6 +61,9 @@ func NewHandler(d Deps) http.Handler {
 	api.HandleFunc("POST /gateway/routes", s.createRoute)
 	api.HandleFunc("PATCH /gateway/routes/{id}", s.updateRoute)
 	api.HandleFunc("DELETE /gateway/routes/{id}", s.deleteRoute)
+	api.HandleFunc("PATCH /gateway/routes/{id}/weight", s.setWeight)
+	api.HandleFunc("PATCH /gateway/routes/{id}/rate-limit", s.setRateLimit)
+	api.HandleFunc("PUT /gateway/routes/{id}/upstreams", s.replaceUpstreams)
 	api.HandleFunc("DELETE /gateway/services/{name}", s.deleteService)
 	api.HandleFunc("POST /gateway/services/{name}/deactivate", s.deactivateService)
 
@@ -92,6 +98,18 @@ func (s *server) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 		return true
 	}
 	return false
+}
+
+// decodeRequired is decode plus a check that the required field arrived: 400 `invalid request body` if not (CA-18.8).
+func (s *server) decodeRequired(w http.ResponseWriter, r *http.Request, v any, present func() bool) bool {
+	if !s.decode(w, r, v) {
+		return false
+	}
+	if !present() {
+		httpx.Error(w, r, http.StatusBadRequest, "invalid request body")
+		return false
+	}
+	return true
 }
 
 // reloadTimeout bounds the table rebuild that follows a write, and the audit update if that fails.

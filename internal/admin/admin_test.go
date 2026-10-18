@@ -54,6 +54,24 @@ func (f *fakeRegistry) DeleteRoute(_ context.Context, _, actor, _ string) (strin
 	return "audit-d1", f.err
 }
 
+func (f *fakeRegistry) SetWeight(_ context.Context, _ string, _ int, actor, _ string) (string, error) {
+	f.actor = actor
+	f.calls++
+	return "audit-w1", f.err
+}
+
+func (f *fakeRegistry) SetRateLimit(_ context.Context, _ string, _ int, actor, _ string) (string, error) {
+	f.actor = actor
+	f.calls++
+	return "audit-l1", f.err
+}
+
+func (f *fakeRegistry) ReplaceUpstreams(_ context.Context, _ string, _ []string, actor, _ string) (string, error) {
+	f.actor = actor
+	f.calls++
+	return "audit-u2", f.err
+}
+
 func (f *fakeRegistry) DeleteService(_ context.Context, _, actor, _ string) (string, error) {
 	f.actor = actor
 	f.calls++

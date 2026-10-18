@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 49 / 101 tareas (T y B)
+**Progreso:** 50 / 101 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -245,12 +245,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-16
   - Nota: `catalog.UpdateRoute` (`route.update`, `before`/`after`): rechaza antes de abrir la transacción cualquier campo fuera de los 10 editables (`path_pattern`, `allowed_methods`, `strip_prefix`, `auth_type`, `auth_scopes`, `rate_limit_rpm`, `timeout_ms`, `retry_count`, `filters`, `weight`) con 400 `field "<campo>" is not editable` (CA-18.5; también `service_name`/`upstream_*`, que no se editan acá). Lee la ruta, le aplica el parche con `json.Unmarshal` sobre un `RouteInput`, reusa `validate`, 23505 → 409 y `checkPrefixConflicts`; bloquea servicio y luego ruta (mismo orden que `CreateRoute`). En `source = openapi` agrega a `pinned_fields` las claves enviadas (supuesto: se fijan las enviadas, hayan cambiado o no; `{}` es un parche válido que igual sube la versión). Un `null` vacía las listas y no toca los escalares. `admin`: helper `pathRouteID` compartido con `DELETE`. El test de pines convierte una ruta en `openapi` por SQL porque las descubiertas llegan con T-21.
 
-- [ ] **T-18** — Peso, rate limit y upstreams en caliente · S
+- [x] **T-18** — Peso, rate limit y upstreams en caliente · S
   - Qué: `PATCH …/weight`, `PATCH …/rate-limit`, `PUT …/upstreams` con sus validaciones, `pinned_fields` y auditoría.
   - Cubre: HU-19 (CA-19.1 a CA-19.4)
   - Archivos: `internal/catalog/routes.go`, `internal/admin/routes.go`, tests
   - Hecho cuando: tests de integración por endpoint; la request siguiente en la misma instancia ve el cambio.
   - Depende de: T-16
+  - Nota: `catalog/hot.go`: `SetWeight` (`route.update_weight`), `SetRateLimit` (`route.update_rate_limit`) y `ReplaceUpstreams` (`route.replace_upstreams`, `upstream_url` = primer elemento) validan antes de abrir la transacción y comparten `hotWrite` (lock servicio → ruta con el nuevo `lockRoute`, que ahora usa también `UpdateRoute`; cambio; pin del campo solo si `source = openapi`; `bumpVersion`; auditoría con `before`/`after`). Sin RN-27: no cambia el path. `validUpstreamURL` sale de `register` y se aplica a cada URL de la lista (sin userinfo, query ni fragmento, RNF-07). Admin: body sin el campo → 400 `invalid request body` (`decodeRequired`); `upstream_urls` ausente o `[]` → 400 `upstream_urls cannot be empty`. Supuestos: rpm negativo → 400 `invalid rate_limit_rpm`; URL inválida → 400 `invalid upstream_urls` (la spec no fija los textos). CA-19.5 entre instancias es de T-22/T-23. Sin atajos `ponytail:`.
 
 - [x] **T-19** — Baja y desactivación de servicios · S · [P]
   - Qué: `DELETE /gateway/services/{name}` (cascada) y `POST …/deactivate` (`manual`), auditoría.
