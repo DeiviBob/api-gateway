@@ -7,6 +7,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/platform/db/dbtest"
 )
@@ -61,5 +63,40 @@ func TestCA_16_9_IdenticalPrefixIsAccepted(t *testing.T) {
 	// A sibling prefix is not nested.
 	if _, err := r.Register(ctx, catalog.RegisterInput{Name: "ordersbis", UpstreamURL: url, PublicPrefix: ptr("/api/v1/ordersbis")}, "register", "r"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// B-19: deleting the deep route of one side of a canary would leave the other side's deep prefix nested
+// inside a service that no longer has it (RN-27), so the delete is refused and nothing changes.
+func TestRN_27_DeleteThatLeavesNestedPrefixChangesNothing(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	url := openapiServer(t, spec)
+	r := catalog.NewRegistry(pool, 1<<20)
+	for _, name := range []string{"orders", "orders-canary"} {
+		if _, err := r.Register(ctx, catalog.RegisterInput{Name: name, UpstreamURL: url, PublicPrefix: ptr("/api/v1/orders")}, "register", "r"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The spec gives two deep routes (GET and POST /orders): deleting the first still leaves one.
+	rows, err := pool.Query(ctx, `SELECT r.id FROM routes r JOIN services s ON s.id = r.service_id
+		WHERE s.name = 'orders' AND r.path_pattern = '/api/v1/orders/orders' ORDER BY r.id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("deep routes = %v, %v", ids, err)
+	}
+	if _, err := r.DeleteRoute(ctx, ids[0], "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	id := ids[1]
+	before := counts(t, pool)
+	if _, err := r.DeleteRoute(ctx, id, "admin", "r"); !errors.Is(err, catalog.ErrConflict) || err.Error() != `route conflicts with service "orders-canary"` {
+		t.Fatalf("err = %v", err)
+	}
+	if after := counts(t, pool); after != before {
+		t.Errorf("changed: %v → %v", before, after)
 	}
 }

@@ -298,7 +298,7 @@ Origen: API de administración (fuente §8) · Prioridad: Debe
 - **CA-18.6** — Dado `DELETE /gateway/routes/{id}`, entonces 200 `{"status":"deleted"}`; si era descubierta, se recrea en el próximo registro salvo que se quite del spec.
 - **CA-18.7** — Dado `GET /gateway/routes`, entonces 200 con las rutas en memoria (solo servicios activos) y los campos de fuente §8 más los deseables; sin rutas, `[]`.
 - **CA-18.8** — Dado un `id` inexistente o con formato inválido, entonces 404 `route not found`; JSON ilegible o campo obligatorio ausente, 400 `invalid request body`.
-- **CA-18.10** — Dado `POST` o `PATCH /gateway/routes` que deja una ruta anidada con una de otro servicio (RN-27), entonces 409 `route conflicts with service "<nombre>"` y no cambia nada (C-04).
+- **CA-18.10** — Dado `POST`, `PATCH` o `DELETE /gateway/routes` que deja una ruta anidada con una de otro servicio (RN-27), entonces 409 `route conflicts with service "<nombre>"` y no cambia nada (C-04).
 - **CA-18.9** — Dado cualquier escritura de HU-16 a HU-22, cuando falla la base de datos, entonces 500 `internal error` y no cambia nada; cuando la base guardó el cambio pero falla la reconstrucción de la tabla, entonces 500 `table rebuild failed`, el cambio queda guardado, se publica el aviso igual, la instancia reintenta en la recarga de respaldo y la auditoría registra `result = error` (S-04).
 
 ### HU-19 — Cambiar peso, rate limit y upstreams en caliente
@@ -722,3 +722,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 1.3 | 2026-10-17 | C-03: 400 `invalid path` también ante `;` y `\` sin codificar, `%5C` y `%00` (H-03 de la sexta verificación). Cambian CA-01.8, RN-25 y D-05; se agrega S-32. |
 | 1.4 | 2026-10-17 | C-04: 409 si una ruta queda anidada con una de otro servicio (H-01 de la sexta verificación). Se agregan RN-27, CA-16.9, CA-18.10, S-33 a S-35; se aclara CA-02.1. |
 | 1.4 | 2026-10-17 | Aclaración de RN-27 en T-73 (decidida con el usuario): un anidado no es conflicto si el servicio con el prefijo más corto también tiene el más profundo; sin esto, un canary con el mismo spec daba 409, contra CA-16.9. |
+| 1.4 | 2026-10-18 | Corrección de detalle desde `/arreglar` B-19 (H-01 de la novena verificación): CA-18.10 nombra también el `DELETE`, que RN-27 ya prohibía (un borrado no puede dejar un anidado). |

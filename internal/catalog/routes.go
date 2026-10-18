@@ -258,11 +258,20 @@ func (r *Registry) UpdateRoute(ctx context.Context, id string, patch map[string]
 
 // DeleteRoute removes a route of any source and returns the id of its audit row (CA-18.6).
 // A discovered one comes back on the next register while the spec still declares it.
+// Removing a deep route can leave another service's prefix nested in this one, so RN-27 runs too (B-19).
 func (r *Registry) DeleteRoute(ctx context.Context, id, actor, requestID string) (string, error) {
 	var auditID string
 	err := db.InTx(ctx, r.DB, func(tx pgx.Tx) error {
+		// Same lock order as UpdateRoute (service, then route).
+		var serviceID string
+		err := tx.QueryRow(ctx, `SELECT service_id FROM routes WHERE id = $1`, id).Scan(&serviceID)
+		if err == nil {
+			_, err = tx.Exec(ctx, `SELECT 1 FROM services WHERE id = $1 FOR UPDATE`, serviceID)
+		}
 		var before []byte
-		err := tx.QueryRow(ctx, `DELETE FROM routes WHERE id = $1 RETURNING to_jsonb(routes.*)`, id).Scan(&before)
+		if err == nil {
+			err = tx.QueryRow(ctx, `DELETE FROM routes WHERE id = $1 RETURNING to_jsonb(routes.*)`, id).Scan(&before)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return notFoundError("route not found")
 		}
@@ -270,6 +279,9 @@ func (r *Registry) DeleteRoute(ctx context.Context, id, actor, requestID string)
 			return fmt.Errorf("catalog: delete route: %w", err)
 		}
 		if _, err := bumpVersion(ctx, tx); err != nil {
+			return err
+		}
+		if err := checkPrefixConflicts(ctx, tx, serviceID); err != nil {
 			return err
 		}
 		auditID, err = audit.Write(ctx, tx, audit.Entry{
