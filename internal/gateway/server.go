@@ -8,6 +8,7 @@ import (
 
 	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/obs"
+	"github.com/deivi/api-gateway/internal/resilience"
 	"github.com/deivi/api-gateway/internal/routing"
 )
 
@@ -26,6 +27,8 @@ type Options struct {
 	Metrics          *obs.Metrics // nil = a private registry nobody scrapes
 	RateLimiter      RateLimiter  // nil = no rate limit stage
 	Now              func() time.Time
+	Upstream         http.RoundTripper   // nil = the pool of RNF-10
+	Ejector          *resilience.Ejector // nil = a fresh one
 }
 
 // NewHandler builds the public pipeline: Logging → CORS → SizeLimit → RouteMatch → Auth → RateLimit → Proxy;
@@ -37,7 +40,7 @@ func NewHandler(tables Tables, opts Options, log *slog.Logger) http.Handler {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	h := newProxy(opts.TrustedProxies, log)
+	h := newProxy(newRoundTripper(opts), opts.TrustedProxies, log)
 	if opts.RateLimiter != nil {
 		h = rateLimit(opts.RateLimiter, opts.TrustedProxies, opts.Now, opts.Metrics, log, h)
 	}
@@ -46,4 +49,19 @@ func NewHandler(tables Tables, opts Options, log *slog.Logger) http.Handler {
 	h = sizeLimit(opts.MaxBodyBytes, h)
 	h = cors(opts.CORSOrigins, opts.CORSAllowHeaders, h)
 	return logging(log, opts.Metrics, h)
+}
+
+// newRoundTripper is the proxy's transport over opts.Upstream, or over the RNF-10 pool.
+func newRoundTripper(opts Options) *transport {
+	if opts.Upstream == nil {
+		opts.Upstream = newTransport()
+	}
+	if opts.Ejector == nil {
+		opts.Ejector = resilience.NewEjector(time.Now)
+	}
+	return &transport{
+		inner:   opts.Upstream,
+		bal:     &balancer{inRotation: func(i string) bool { return !opts.Ejector.Ejected(i) }},
+		ejector: opts.Ejector,
+	}
 }

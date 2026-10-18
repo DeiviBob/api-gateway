@@ -24,20 +24,16 @@ func newTransport() *http.Transport {
 	return tr
 }
 
-// newProxy forwards to the route's single upstream_url. ReverseProxy drops hop-by-hop
+// newProxy forwards through rt, which picks the instance of each attempt. ReverseProxy drops hop-by-hop
 // headers both ways and, with Rewrite, the incoming X-Forwarded-* and Forwarded (CA-04.5).
-func newProxy(trusted []netip.Prefix, log *slog.Logger) http.Handler {
+func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) http.Handler {
 	return &httputil.ReverseProxy{
-		Transport: newTransport(),
+		Transport: rt,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			m := pr.In.Context().Value(matchKey{}).(match)
-			target, err := url.Parse(m.route.UpstreamURL)
-			if err != nil { // validated at register; an unparsable one ends in ErrorHandler
-				target = &url.URL{Scheme: "invalid"}
-			}
 			// RawPath keeps reserved escapes like %3B, which net/url would send decoded (H-26).
+			// The transport joins it with the instance's URL (ProxyRequest.SetURL) on each attempt.
 			pr.Out.URL.Path, pr.Out.URL.RawPath = upstreamPath(m.path, m.raw, m.route.PublicPrefix, m.route.StripPrefix)
-			pr.SetURL(target)
 			if string(m.route.AuthType) == auth.APIKey { // the key never reaches the upstream (CA-09.6)
 				pr.Out.URL.RawQuery = withoutParam(pr.Out.URL.RawQuery, auth.APIKeyParam)
 			}

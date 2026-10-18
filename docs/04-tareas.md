@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 69 / 102 tareas (T y B)
+**Progreso:** 70 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -418,12 +418,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: Fase 3
   - Nota: `resilience/ejector.go`: `Report(instance, ok)` cuenta errores consecutivos (red, timeout o 5xx los decide quien llama); el 5.º expulsa 30 s y reinicia la cuenta; `Ejected` vuelve a dar false a los 30 s exactos. `resilience/budget.go`: `Request` una vez por request de cliente y `TryRetry` gasta un reintento solo si `reintentos + 1 ≤ 20 % de las requests` de los últimos 10 s (100 requests → 20 reintentos, el 21.º no). Atajo `ponytail:` en `budget.go`: la ventana son 10 cubetas de 1 s (se mueve de a segundos enteros) en vez de timestamps exactos, para no guardar memoria por request.
 
-- [ ] **T-38** — Balanceo entre instancias · M
+- [x] **T-38** — Balanceo entre instancias · M
   - Qué: `Transport` propio: round-robin sobre instancias sanas (no expulsadas), todas si ninguna está sana, otra instancia en el reintento, `upstream_url` si la lista está vacía, timeout por intento (`≤ 0` → 5 s).
   - Cubre: HU-03 (CA-03.1 a CA-03.5), HU-13 (CA-13.7)
   - Archivos: `internal/gateway/{transport.go,balancer.go}`, tests
   - Hecho cuando: tests con 3 `httptest.Server` por CA.
   - Depende de: T-37
+  - Nota: `gateway/transport.go`: el `ReverseProxy` usa un `transport` propio sobre el pool de RNF-10 (`Options.Upstream` lo reemplaza en tests). El `Rewrite` deja solo el path; cada intento hace `ProxyRequest.SetURL` con la instancia elegida (base path y query de la instancia incluidos, como antes). Timeout por intento (`timeout_ms`, ≤ 0 → 5 s) con un timer que cubre también el body; en un 101 solo cubre el handshake (para T-43). Cada intento informa al `Ejector` (red, timeout o 5xx = error), salvo si el cliente se fue. `gateway/balancer.go`: round-robin por id de ruta sobre las instancias en rotación; si no hay ninguna, sobre todas (CA-03.3); `pick(route, avoid)` evita la que falló si hay otra (CA-03.4, probado en unitario: los reintentos llegan con T-39). `Options.Ejector`. Sin atajos `ponytail:`.
 
 - [ ] **T-39** — Reintentos, plazo total y tope de body · M
   - Qué: reintentos ante red/timeout/502/503/504 con backoff 50/100 ms, regla de idempotencia con `httptrace.WroteHeaders`, body guardado solo si ≤ 1 MB (`retryBodyMaxBytes`, D-23) y `GetBody`, streaming en el resto, presupuesto, `REQUEST_DEADLINE_MS` → 504, 502 `upstream unavailable`.
