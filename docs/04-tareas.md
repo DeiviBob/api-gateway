@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 65 / 102 tareas (T y B)
+**Progreso:** 66 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -386,12 +386,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: Fase 3
   - Nota: `obs/metrics.go`: `NewMetrics(config func() (version, routes))` con registro propio (`client_golang` v1.25.0, verificado en su código): `gateway_requests_total`, `gateway_request_duration_ms` (buckets de CA-29.3, en ms), `gateway_upstream_errors_total` (constantes `Reason*`), `gateway_retries_total`, `gateway_ratelimit_store_errors_total` y los gauges `gateway_active_routes`/`gateway_config_version` leídos al raspar; colectores Go y de proceso. Supuesto: un método fuera de los estándar se etiqueta `other` (si no, un cliente crea series a voluntad). `gateway/logging.go` cuenta cada request una vez con el servicio que deja RouteMatch en un `reqState` del contexto (`unknown` sin ruta). Admin: `Deps.Metrics` en `GET /metrics` detrás de los roles (no hizo falta `admin/metrics.go`: es una línea en `server.go`). `app.newMetrics` lee el `Reloader` (`Table.Len` nuevo). Los gauges del breaker y de salud llegan con T-40 y T-42. Integración CA-29.6 con dos `Reloader` sobre la misma base. Imagen 6,4 MB. Sin atajos `ponytail:`.
 
-- [ ] **T-34** — Rate limit: ventana deslizante en Redis · M · [P]
+- [x] **T-34** — Rate limit: ventana deslizante en Redis · M · [P]
   - Qué: `ratelimit.Limiter` con script Lua (ZSET por clave, ambos límites en un `EVALSHA`, hora del gateway), cálculo de `Retry-After` y de cupo restante.
   - Cubre: HU-12 (CA-12.1, CA-12.2, CA-12.3, CA-12.5)
   - Archivos: `internal/ratelimit/{sliding_window.lua,limiter.go}`, tests (miniredis + integración)
   - Hecho cuando: test de 60 requests en 0–59 s, 429 en 59,9 s y paso en 60,1 s; integración con 2 limitadores contra el mismo Redis.
   - Depende de: Fase 3
+  - Nota: `ratelimit/sliding_window.lua` (embebido, `redis.NewScript` → `EVALSHA` con caída a `EVAL`): por cada clave borra lo que tiene score ≤ ahora − 60 s, cuenta y lee el más viejo; solo si ninguna está llena agrega la request a todas con `PEXPIRE` 60 s (una rechazada no consume cupo). `Limiter.Allow(ctx, now, reqID, limits...)`: los límites ≤ 0 no van a Redis (sin límites no hay viaje); `Decision` trae `Limit`/`Remaining`/`Reset` del límite con menos cupo (CA-12.6) y `RetryAfter` = el mayor tiempo hasta que salga la más vieja entre los límites llenos. Claves `RouteKey`/`ConsumerKey` (§6). El member lleva `ms-reqID-` + `crypto/rand.Text()`: con solo el request id (que puede venir del cliente) dos requests iguales pisarían su entrada y el límite se esquivaría. Integración con Redis 8 real (`platform/redisx/redistest`, testcontainers genérico): 61 requests concurrentes por 2 limitadores → 60 pasan. Sin atajos `ponytail:`.
 
 - [ ] **T-35** — Rate limit: etapa del pipeline · M
   - Qué: etapa RateLimit: cliente por `user_id` o IP (`TRUSTED_PROXIES`), límite de ruta + consumidor, headers `X-RateLimit-*` del más ajustado, 429 con `Retry-After`, falla abierta con métrica.
