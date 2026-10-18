@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/deivi/api-gateway/internal/admin"
 	"github.com/deivi/api-gateway/internal/apikeys"
@@ -17,6 +18,7 @@ import (
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/config"
 	"github.com/deivi/api-gateway/internal/gateway"
+	"github.com/deivi/api-gateway/internal/health"
 	"github.com/deivi/api-gateway/internal/obs"
 	"github.com/deivi/api-gateway/internal/platform/db"
 	"github.com/deivi/api-gateway/internal/platform/redisx"
@@ -96,7 +98,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	if !redisx.Connect(ctx, rdb, log) {
 		go redisx.Reconnect(bg, rdb, log)
 	}
-	// The health poller (T-41) starts here, before the table.
+	// The health poller runs in one gateway at a time (lock in Redis); it stops before the pools close.
+	pollerDone := make(chan struct{})
+	go func() { defer close(pollerDone); newPoller(pool, rdb, log).Run(bg) }()
+	defer func() { stopBG(); <-pollerDone }()
 	if err := tables.Reload(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errTable, err)
 	}
@@ -124,6 +129,19 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 		return nil
 	case err := <-errc:
 		return err
+	}
+}
+
+// newPoller checks the services of the catalog and shares what it finds through Redis and a notice.
+func newPoller(pool *pgxpool.Pool, rdb *redis.Client, log *slog.Logger) *health.Poller {
+	return &health.Poller{
+		Targets: func(ctx context.Context) ([]catalog.HealthTarget, error) { return catalog.HealthTargets(ctx, pool) },
+		States:  health.NewStore(rdb),
+		Notify: func(ctx context.Context) error {
+			_, err := pool.Exec(ctx, `SELECT pg_notify($1, '')`, healthChannel)
+			return err
+		},
+		Log: log,
 	}
 }
 

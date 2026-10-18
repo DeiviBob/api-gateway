@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 72 / 102 tareas (T y B)
+**Progreso:** 73 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -442,12 +442,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-33, T-36, T-39
   - Nota: `transport.RoundTrip` pide permiso al breaker del servicio una vez por request (abierto → 503 `service unavailable` sin llamar al upstream) y le informa el resultado final según RN-11 (`outcome`: intentos agotados o 5xx final = fallo, < 500 = éxito, cliente que se fue = `Abandoned`); antes de cada reintento vuelve a mirar `State` y corta con 503 si otra request lo abrió. Así una request con 3 intentos fallidos suma un solo fallo. `gateway_upstream_errors_total` por intento fallido (`timeout`, `connection`, `5xx`) y una vez por request cortada (`deadline`, `circuit_open`). `obs/collector.go`: `Metrics.Watch(Sources)` con `gateway_circuit_breaker_state` y `gateway_upstream_healthy` calculados al raspar; `gateway.Sources(tables, opts)` recorre los servicios e instancias de la tabla actual (`Table.Entries` nuevo), así no quedan series viejas; por ahora "en rotación" = no expulsada (T-42 suma la salud). `app` crea `Breakers`, `Ejector` y `Budgets` y los comparte con `Sources`. Sin atajos `ponytail:`.
 
-- [ ] **T-41** — Health poller: lock y chequeos · M · [P]
+- [x] **T-41** — Health poller: lock y chequeos · M · [P]
   - Qué: `health.Poller` cada 30 s con lock `lock:health-poller` (45 s, renovado), unión de instancias por servicio, GET en paralelo con timeout 5 s, conteo en `health:instances`, `pg_notify('gateway_health')`, se detiene con el contexto; sin Redis no corre.
   - Cubre: HU-15 (CA-15.1, CA-15.2, CA-15.5, CA-15.7, CA-15.8)
   - Archivos: `internal/health/{poller.go,store.go}`, tests (`synctest` + integración)
   - Hecho cuando: integración con 2 pollers: uno chequea y el otro toma el lock al vencer; apagado sin chequeos a medio hacer.
   - Depende de: T-29
+  - Nota: `catalog/health.go`: `HealthTargets` lista los servicios activos o inactivos por salud con la unión sin repetir de los `upstream_urls` de sus rutas (sin rutas, su `upstream_url`). `health/store.go`: `health:instances` (HASH url → `{fails, healthy, checked_at}`) y `lock:health-poller` con un Lua que renueva si el token es el propio o toma el lock libre (`SET NX PX`). `health/poller.go`: `Poller.Run` hace una ronda al arrancar y después cada 30 s; `Cycle` sin lock (u otro dueño) no chequea; GET a `<instancia><health_path>` en paralelo, cliente de 5 s sin seguir redirecciones (sano = < 500); si el contexto termina a mitad de la ronda no guarda nada y `Run` vuelve recién cuando terminaron sus goroutines (CA-15.7). Fallos consecutivos por instancia, `healthy = fails < umbral`, log WARN con `status` (o `unreachable`), `fails` y `threshold`, INFO al recuperarse; guarda, `pg_notify('gateway_health')` y llama a `Apply` (T-42). Supuesto: `health_fail_threshold = 0` nunca saca una instancia. El token del lock es por proceso y no se libera al apagar: el otro lo toma al vencer (45 s), como dice CA-15.5. `app` lo arranca después de Redis y antes de la tabla, y lo espera al salir. Tests con `synctest` (store y HTTP falsos) e integración con Postgres + Redis reales y 2 pollers (intervalos reducidos, S-01). Sin atajos `ponytail:`.
 
 - [ ] **T-42** — Salud aplicada al tráfico · M
   - Qué: desactivar el servicio (`health`) cuando todas sus instancias superan el umbral y reactivarlo solo; auditoría `health-poller` y logs WARN; snapshot local (aviso + cada 30 s) usado por el balanceo; gauge `gateway_upstream_healthy`.

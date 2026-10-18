@@ -13,8 +13,11 @@ import (
 	"github.com/deivi/api-gateway/internal/routing"
 )
 
-// configChannel is the NOTIFY channel of every catalog write (03-arquitectura §7.4).
-const configChannel = "gateway_config"
+// NOTIFY channels of 03-arquitectura §7.4: every catalog write, and every round of the health poller.
+const (
+	configChannel = "gateway_config"
+	healthChannel = "gateway_health"
+)
 
 // propagate keeps tables in step with the writes of every instance (HU-25): a reload on each notice
 // that brings a newer version, a check on every (re)connection of the listener, and the 30 s backup.
