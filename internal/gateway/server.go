@@ -31,10 +31,11 @@ type Options struct {
 	Metrics          *obs.Metrics // nil = a private registry nobody scrapes
 	RateLimiter      RateLimiter  // nil = no rate limit stage
 	Now              func() time.Time
-	Upstream         http.RoundTripper   // nil = the pool of RNF-10
-	Ejector          *resilience.Ejector // nil = a fresh one
-	Budgets          *resilience.Budgets // nil = a fresh one
-	RequestDeadline  time.Duration       // REQUEST_DEADLINE_MS; 0 = 15 s
+	Upstream         http.RoundTripper    // nil = the pool of RNF-10
+	Ejector          *resilience.Ejector  // nil = a fresh one
+	Budgets          *resilience.Budgets  // nil = a fresh one
+	Breakers         *resilience.Breakers // nil = a fresh one
+	RequestDeadline  time.Duration        // REQUEST_DEADLINE_MS; 0 = 15 s
 }
 
 // NewHandler builds the public pipeline: Logging → CORS → SizeLimit → RouteMatch → Auth → RateLimit → Proxy;
@@ -68,15 +69,62 @@ func newRoundTripper(opts Options) *transport {
 	if opts.Budgets == nil {
 		opts.Budgets = resilience.NewBudgets(time.Now)
 	}
+	if opts.Breakers == nil {
+		opts.Breakers = resilience.NewBreakers(time.Now)
+	}
 	if opts.Metrics == nil {
 		opts.Metrics = obs.NewMetrics(nil)
 	}
 	return &transport{
 		inner:    opts.Upstream,
-		bal:      &balancer{inRotation: func(i string) bool { return !opts.Ejector.Ejected(i) }},
+		bal:      &balancer{inRotation: inRotation(opts)},
 		ejector:  opts.Ejector,
 		budgets:  opts.Budgets,
+		breakers: opts.Breakers,
 		deadline: cmp.Or(opts.RequestDeadline, defaultRequestDeadline),
 		metrics:  opts.Metrics,
+	}
+}
+
+// inRotation is the balancing's view of an instance: not ejected (S-20).
+func inRotation(opts Options) func(string) bool {
+	return func(i string) bool { return !opts.Ejector.Ejected(i) }
+}
+
+// Sources are the gauges of the breaker and of the instances, over the routes in the current table
+// and the state of opts; the caller passes the same Breakers and Ejector it gives NewHandler.
+func Sources(tables Tables, opts Options) obs.Sources {
+	routes := func() []routing.Route {
+		if t := tables.Current(); t != nil {
+			return t.Entries()
+		}
+		return nil
+	}
+	return obs.Sources{
+		Breakers: func() []obs.BreakerState {
+			var out []obs.BreakerState
+			seen := map[string]bool{}
+			for _, r := range routes() {
+				if !seen[r.ServiceID] {
+					seen[r.ServiceID] = true
+					out = append(out, obs.BreakerState{Service: r.ServiceName, State: int(opts.Breakers.State(r.ServiceID))})
+				}
+			}
+			return out
+		},
+		Instances: func() []obs.InstanceState {
+			var out []obs.InstanceState
+			seen := map[[2]string]bool{}
+			in := inRotation(opts)
+			for _, r := range routes() {
+				for _, i := range instances(&r) {
+					if k := [2]string{r.ServiceName, i}; !seen[k] {
+						seen[k] = true
+						out = append(out, obs.InstanceState{Service: r.ServiceName, Instance: i, InRotation: in(i)})
+					}
+				}
+			}
+			return out
+		},
 	}
 }

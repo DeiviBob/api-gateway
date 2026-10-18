@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/http/httputil"
@@ -27,10 +28,11 @@ const retryBodyMaxBytes = 1 << 20
 // firstBackoff doubles on each retry: 50 ms, 100 ms, 200 ms… (fuente §7.2).
 const firstBackoff = 50 * time.Millisecond
 
-// What ErrorHandler turns into 504 `gateway timeout` and 502 `upstream unavailable`.
+// What ErrorHandler turns into 504 `gateway timeout`, 503 `service unavailable` and 502 `upstream unavailable`.
 var (
-	errDeadline  = errors.New("request deadline exceeded")
-	errExhausted = errors.New("upstream attempts exhausted")
+	errDeadline    = errors.New("request deadline exceeded")
+	errCircuitOpen = errors.New("circuit open")
+	errExhausted   = errors.New("upstream attempts exhausted")
 )
 
 // transport is the proxy's RoundTripper: each attempt picks an instance, has its own timeout and
@@ -40,15 +42,24 @@ type transport struct {
 	bal      *balancer
 	ejector  *resilience.Ejector
 	budgets  *resilience.Budgets
+	breakers *resilience.Breakers
 	deadline time.Duration // REQUEST_DEADLINE_MS
 	metrics  *obs.Metrics
 }
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Context().Value(matchKey{}).(match).route
+	done, err := t.breakers.Allow(r.ServiceID, resilience.BreakerParams{
+		MaxFailures: r.CBMaxFailures, Cooldown: time.Duration(r.CBCooldownSeconds) * time.Second,
+	})
+	if err != nil { // CA-14.1: the upstream is not called
+		t.metrics.UpstreamError(r.ServiceName, obs.ReasonCircuitOpen)
+		return nil, errCircuitOpen
+	}
 	t.budgets.Request(r.ServiceID)
 	ctx, cancel := context.WithTimeout(req.Context(), t.deadline)
 	resp, err := t.attempts(req.WithContext(ctx), r)
+	done(outcome(req, resp, err))
 	if err != nil {
 		cancel()
 		return nil, err
@@ -77,7 +88,12 @@ func (t *transport) attempts(req *http.Request, r *routing.Route) (*http.Respons
 	var failed string
 	for i := 0; ; i++ {
 		if t.deadlineHit(req) { // no time left: no new attempt (CA-13.6)
+			t.metrics.UpstreamError(r.ServiceName, obs.ReasonDeadline)
 			return nil, errDeadline
+		}
+		if i > 0 && t.breakers.State(r.ServiceID) == resilience.Open { // another request opened it meanwhile
+			t.metrics.UpstreamError(r.ServiceName, obs.ReasonCircuitOpen)
+			return nil, errCircuitOpen
 		}
 		inst := t.bal.pick(r, failed)
 		var sent atomic.Bool
@@ -92,10 +108,16 @@ func (t *transport) attempts(req *http.Request, r *routing.Route) (*http.Respons
 		switch {
 		case t.deadlineHit(req):
 			closeBody(resp)
+			t.metrics.UpstreamError(r.ServiceName, obs.ReasonDeadline)
 			return nil, errDeadline
 		case req.Context().Err() != nil: // the client went away
 			closeBody(resp)
 			return nil, req.Context().Err()
+		}
+		if reason := failReason(resp, err); reason != "" {
+			t.metrics.UpstreamError(r.ServiceName, reason)
+		}
+		switch {
 		case err == nil && !retryStatus(resp.StatusCode):
 			return resp, nil // CA-13.2
 		case i == total-1 || (sent.Load() && !idempotent(req.Method)): // CA-13.5, CA-13.3
@@ -106,11 +128,41 @@ func (t *transport) attempts(req *http.Request, r *routing.Route) (*http.Respons
 		}
 		closeBody(resp)
 		if !sleep(req.Context(), firstBackoff<<i) {
-			return nil, errDeadline
+			if t.deadlineHit(req) {
+				t.metrics.UpstreamError(r.ServiceName, obs.ReasonDeadline)
+				return nil, errDeadline
+			}
+			return nil, req.Context().Err()
 		}
 		t.metrics.Retry(r.ServiceName)
 		failed = inst
 	}
+}
+
+// outcome is the request's result for the breaker (RN-11): attempts exhausted or a final 5xx fail, any
+// answer below 500 succeeds, and a client that went away counts neither way.
+func outcome(req *http.Request, resp *http.Response, err error) resilience.Outcome {
+	switch {
+	case req.Context().Err() != nil:
+		return resilience.Abandoned
+	case err != nil || resp.StatusCode >= http.StatusInternalServerError:
+		return resilience.Failure
+	}
+	return resilience.Success
+}
+
+// failReason is the gateway_upstream_errors_total reason of one attempt, or "" if it did not fail (CA-29.4).
+func failReason(resp *http.Response, err error) string {
+	var ne net.Error
+	switch {
+	case err == nil && resp.StatusCode >= http.StatusInternalServerError:
+		return obs.Reason5xx
+	case err == nil:
+		return ""
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):
+		return obs.ReasonTimeout
+	}
+	return obs.ReasonConnection
 }
 
 // deadlineHit tells the request deadline apart from the client going away.

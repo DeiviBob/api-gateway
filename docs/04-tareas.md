@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 71 / 102 tareas (T y B)
+**Progreso:** 72 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -434,12 +434,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-38
   - Nota: `gateway/transport.go`: `RoundTrip` abre el plazo total (`Options.RequestDeadline` = `REQUEST_DEADLINE_MS`, cubre también la lectura del body) y `attempts` corre hasta `retry_count + 1` intentos. El body se guarda (y se reenvía con `GetBody`) solo si `retry_count > 0` y `Content-Length` está entre 1 y 1 048 576; sin body se reintenta; > 1 MB o chunked → un intento en streaming (D-23). Se reintenta ante error de red/timeout o 502/503/504; un método no idempotente solo si falló antes de `httptrace.WroteHeaders`. Agotados → 502 `upstream unavailable`; plazo agotado (en un intento o en la espera) o sin tiempo para empezar otro → 504 `gateway timeout`; backoff 50 ms × 2ⁿ, otra instancia en cada reintento (`pick(route, avoid)`), `gateway_retries_total` por reintento hecho. Sin presupuesto se devuelve el resultado de ese intento tal cual (CA-13.8: un 503 llega como 503). Tests de tiempos con `synctest` y un `RoundTripper` falso (sin sockets); 1 MB + 1, chunked con streaming verificado y body idéntico por intento con servidores reales. **Supuesto a confirmar:** el presupuesto permite siempre al menos 10 reintentos por ventana de 10 s (`budgetMinRetries` en `resilience/budget.go`); con el 20 % solo, un servicio con poco tráfico no reintentaría nunca y CA-13.1 fallaría; 10 ≤ 20 mantiene CA-13.8. Sin atajos `ponytail:` nuevos.
 
-- [ ] **T-40** — Breaker en el proxy y métricas de fallo · M
+- [x] **T-40** — Breaker en el proxy y métricas de fallo · M
   - Qué: consultar el breaker por intento (503 `service unavailable` si está abierto), definir fallo según RN-11, breaker compartido por servicio, etiqueta `reason` y gauge del breaker.
   - Cubre: HU-14 (CA-14.1 de punta a punta, CA-14.5, CA-14.7), HU-29 (CA-29.4, CA-29.5 parte breaker)
   - Archivos: `internal/gateway/{transport.go,proxy.go}`, `internal/obs/collector.go`, tests
   - Hecho cuando: un test por cada `reason` (`timeout`, `connection`, `5xx`, `circuit_open`, `deadline`); 3 + 2 fallos en dos rutas abren el circuito.
   - Depende de: T-33, T-36, T-39
+  - Nota: `transport.RoundTrip` pide permiso al breaker del servicio una vez por request (abierto → 503 `service unavailable` sin llamar al upstream) y le informa el resultado final según RN-11 (`outcome`: intentos agotados o 5xx final = fallo, < 500 = éxito, cliente que se fue = `Abandoned`); antes de cada reintento vuelve a mirar `State` y corta con 503 si otra request lo abrió. Así una request con 3 intentos fallidos suma un solo fallo. `gateway_upstream_errors_total` por intento fallido (`timeout`, `connection`, `5xx`) y una vez por request cortada (`deadline`, `circuit_open`). `obs/collector.go`: `Metrics.Watch(Sources)` con `gateway_circuit_breaker_state` y `gateway_upstream_healthy` calculados al raspar; `gateway.Sources(tables, opts)` recorre los servicios e instancias de la tabla actual (`Table.Entries` nuevo), así no quedan series viejas; por ahora "en rotación" = no expulsada (T-42 suma la salud). `app` crea `Breakers`, `Ejector` y `Budgets` y los comparte con `Sources`. Sin atajos `ponytail:`.
 
 - [ ] **T-41** — Health poller: lock y chequeos · M · [P]
   - Qué: `health.Poller` cada 30 s con lock `lock:health-poller` (45 s, renovado), unión de instancias por servicio, GET en paralelo con timeout 5 s, conteo en `health:instances`, `pg_notify('gateway_health')`, se detiene con el contexto; sin Redis no corre.

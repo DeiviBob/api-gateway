@@ -44,6 +44,9 @@ func (t *Table) Lookup(method, _, path string) (*Route, bool) {
 // Len is the number of routes in the table (gateway_active_routes).
 func (t *Table) Len() int { return len(t.routes) }
 
+// Entries returns the table's routes, longest prefix first, without copying them; callers must not modify them.
+func (t *Table) Entries() []Route { return t.routes }
+
 // Routes returns the routes in the table, longest prefix first; never nil (RN-21).
 func (t *Table) Routes() []catalog.Route {
 	out := make([]catalog.Route, len(t.routes))
