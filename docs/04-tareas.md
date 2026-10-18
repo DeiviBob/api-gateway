@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 53 / 101 tareas (T y B)
+**Progreso:** 54 / 101 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -286,12 +286,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: Fase 1
   - Nota: `db.Listen` (conexión propia del pool, sacada con `Hijack` para que nunca vuelva al pool; backoff 100 ms → 2 s; llama a `connected` en cada conexión, la primera incluida). `routing/poll.go`: `ReloadIfNewer` (no reconstruye si la versión no es mayor, D-06), `Check` (lee la versión con tope de 5 s y recarga si subió) y `Poll` (cada `PollInterval` = 30 s). `app/propagate.go` lo conecta después de cargar la tabla: aviso con versión → `ReloadIfNewer`; payload ilegible o (re)conexión → `Check`; `catalog.ConfigVersion` es la consulta barata. Tests: `synctest` (no recarga a 30 s − 1 ns, sí a 30 s; sin cambio no reconstruye; un fallo se reintenta al tick siguiente), integración del listener con `pg_terminate_backend` y dos instancias en el proceso (B ve el cambio de A en ~10 ms, también el peso de CA-19.5 y una escritura hecha con el listener caído); RNF-01 con un `pgx.QueryTracer` en el pool de B: 0 sentencias en 1 000 requests por el gateway. Archivos: `poll.go` en vez de tocar `reloader.go`. Sin atajos `ponytail:`.
 
-- [ ] **T-23** — Perfil `multi` del compose · S
+- [x] **T-23** — Perfil `multi` del compose · S
   - Qué: `gateway-2` en el perfil `multi` (8081, `127.0.0.1:9092`); e2e de propagación entre contenedores.
   - Cubre: HU-33 (CA-33.4), HU-25 (CA-25.4 e2e)
   - Archivos: `compose.yaml`, `test/e2e/propagation_test.go`
   - Hecho cuando: el e2e cambia un peso en `gateway` y `gateway-2` lo aplica en < 5 s.
   - Depende de: T-18, T-22
+  - Nota: `gateway-2` hereda todo de `gateway` con un ancla YAML (`<<: *gateway`) y solo cambia `profiles: [multi]` y puertos (`8081`, `127.0.0.1:9092`). El e2e levanta siempre el perfil `multi`; `TestCA_25_4_…` sigue una ruta de `echo` por id (echo tiene 3 y el orden de `GET /gateway/routes` no es estable entre recargas), cambia su peso en `:9090` y `:9092` lo muestra en ~50 ms; `:8081` también responde 200. README con el perfil. En la sesión en la nube el e2e corrió sobre una copia con el CA del proxy en la etapa de build; `TestCA_33_1_…` (example.com por HTTPS) falla ahí por el mismo proxy (x509 dentro del contenedor), no por este cambio: queda para CI o local. Sin atajos `ponytail:`.
 - [x] **T-73** — Prefijos anidados entre servicios: 409 en `register` · S · C-04
   - Qué: `catalog.ErrConflict` y un chequeo compartido (RN-27): prefijo estático de cada ruta del servicio contra los de las rutas de los demás servicios (activos o no), anidado en límite de segmento y distinto → `route conflicts with service "<nombre>"`; idéntico se acepta. Corre en la transacción de `Register` después del `UPDATE config_state` (S-35). `admin` lo traduce a 409.
   - Cubre: HU-16 (CA-16.9), RN-27

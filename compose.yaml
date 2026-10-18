@@ -27,7 +27,7 @@ services:
       timeout: 3s
       retries: 30
 
-  gateway:
+  gateway: &gateway
     build: .
     depends_on:
       postgres: { condition: service_healthy }
@@ -62,6 +62,15 @@ services:
       interval: 2s
       timeout: 4s
       retries: 30
+
+  # Second instance for the multi-instance tests (CA-33.4): `docker compose --profile multi up --build`.
+  # Same database, so a write on one reaches the other by LISTEN/NOTIFY (CA-25.4).
+  gateway-2:
+    <<: *gateway
+    profiles: [multi]
+    ports:
+      - "8081:8080"
+      - "127.0.0.1:9092:9090"
 
   echo:
     build:
