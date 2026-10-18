@@ -49,11 +49,20 @@ func upstream(t *testing.T) (string, *seen) {
 
 func newHandler(t *testing.T, trusted []netip.Prefix, routes ...catalog.Route) (http.Handler, *bytes.Buffer) {
 	t.Helper()
+	return newHandlerOpts(t, Options{TrustedProxies: trusted}, routes...)
+}
+
+// newHandlerOpts fills what a test leaves out: a 10 MB body limit.
+func newHandlerOpts(t *testing.T, opts Options, routes ...catalog.Route) (http.Handler, *bytes.Buffer) {
+	t.Helper()
 	for i := range routes {
 		routes[i].ServiceActive = true
 	}
+	if opts.MaxBodyBytes == 0 {
+		opts.MaxBodyBytes = 10 << 20
+	}
 	var logs bytes.Buffer
-	return NewHandler(fixedTables{routing.NewTable(1, routes)}, trusted, slog.New(slog.NewJSONHandler(&logs, nil))), &logs
+	return NewHandler(fixedTables{routing.NewTable(1, routes)}, opts, slog.New(slog.NewJSONHandler(&logs, nil))), &logs
 }
 
 func do(h http.Handler, method, target string, mutate ...func(*http.Request)) *httptest.ResponseRecorder {

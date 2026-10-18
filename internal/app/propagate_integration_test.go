@@ -124,7 +124,7 @@ func TestRNF_01_NoSQLOnTheHotPath(t *testing.T) {
 	}
 	within(t, b, func(tbl *routing.Table) bool { _, ok := tbl.Lookup("GET", "", "/echo"); return ok })
 
-	public := httptest.NewServer(gateway.NewHandler(b.tables, nil, obs.NewLogger(io.Discard)))
+	public := httptest.NewServer(gateway.NewHandler(b.tables, gateway.Options{MaxBodyBytes: 1 << 20}, obs.NewLogger(io.Discard)))
 	defer public.Close()
 	before := b.queries.n.Load()
 	for i := range 1000 {

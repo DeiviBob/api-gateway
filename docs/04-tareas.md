@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 55 / 102 tareas (T y B)
+**Progreso:** 56 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -303,12 +303,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
 
 ## Fase 3 · Borde y autenticación
 
-- [ ] **T-24** — CORS y límite de body · S · [P]
+- [x] **T-24** — CORS y límite de body · S · [P]
   - Qué: etapas CORS (orígenes, `*` sin credenciales, preflight 204, `CORS_ALLOW_HEADERS`) y SizeLimit (`Content-Length` y `MaxBytesReader`); `ModifyResponse` descarta `Access-Control-*`.
   - Cubre: HU-06 (CA-06.1 a CA-06.6), HU-07 (CA-07.1 a CA-07.3)
   - Archivos: `internal/gateway/{cors.go,sizelimit.go}`, tests
   - Hecho cuando: tests por CA, incluido el body chunked que supera el límite sin llegar completo al upstream.
   - Depende de: Fase 2
+  - Nota: `gateway.NewHandler(Tables, Options, log)`: `Options` junta `TrustedProxies`, `CORSOrigins`, `CORSAllowHeaders` y `MaxBodyBytes` (de `config`). Orden Logging → CORS → SizeLimit → RouteMatch → Proxy. `cors.go`: sin `Origin` no toca nada; origen ni listado ni `*` → 403 `origin not allowed` (también el preflight); permitido → los 4 headers de CA-06.3 (también en los errores del gateway) y `Allow-Credentials: true` solo si está listado (aunque también haya `*`); `OPTIONS` con origen permitido → 204 + `Max-Age: 3600` sin rutear ni autenticar. Supuesto: un `OPTIONS` sin `Origin` no es preflight y se rutea como cualquier request. `sizelimit.go`: `Content-Length` > límite → 413; si no, `MaxBytesReader`; el `ErrorHandler` del proxy convierte `*http.MaxBytesError` (chunked que supera) en el mismo 413 y el upstream no recibe el body completo. CA-06.6 ya lo hacía `ModifyResponse` (T-12), ahora con test propio. En la nube `docker build` no baja módulos por el proxy: se verificó la imagen con una copia vendorizada (4,9 MB). Sin atajos `ponytail:`.
 
 - [ ] **T-25** — Contrato de autenticación y scopes · S · [P]
   - Qué: `auth.Provider`, `Identity`, `Registry`, tipo `none`, tipo desconocido → 401, chequeo de scopes (todos), identidad en el contexto; etapa Auth en el pipeline.

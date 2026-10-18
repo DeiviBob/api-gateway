@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -52,6 +53,10 @@ func newProxy(trusted []netip.Prefix, log *slog.Logger) http.Handler {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok { // a chunked body went over the limit (CA-07.2)
+				httpx.Error(w, r, http.StatusRequestEntityTooLarge, bodyTooLarge)
+				return
+			}
 			log.Error("upstream error", "request_id", httpx.RequestID(r.Context()), "error", err)
 			httpx.Error(w, r, http.StatusBadGateway, "upstream unavailable")
 		},

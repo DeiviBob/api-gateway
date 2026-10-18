@@ -83,7 +83,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	// From here the table follows the writes of every instance (CA-25.4, CA-25.5).
 	defer propagate(ctx, pool, tables, log)()
 
-	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, cfg.TrustedProxies, log), errc)
+	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, gateway.Options{
+		TrustedProxies: cfg.TrustedProxies, CORSOrigins: cfg.CORSOrigins, CORSAllowHeaders: cfg.CORSAllowHeaders, MaxBodyBytes: cfg.MaxBodyBytes,
+	}, log), errc)
 	if err != nil {
 		return err
 	}
