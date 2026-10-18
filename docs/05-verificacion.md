@@ -179,6 +179,6 @@ Lo demás funciona como pide la spec. Lo nuevo (auth, rate limit, resiliencia, s
 | T-81 | H-41 | Alto |
 | T-77 | H-29, después de un `/cambio` | Alto |
 
-Los Medios entran en una tarea de tests (T-82, H-40) y en la Fase 8. H-38 y H-46 piden una decisión del usuario.
+Los Medios entran en una tarea de tests (T-82, H-40) y en la Fase 8. H-38 pide una decisión del usuario; H-46 queda en Medio con su OK.
 
 Las condiciones de entrega de la undécima (Auth y timeouts antes de exponer; no cambiar `public_prefix` antes de T-21) ya se cumplen. Se suma una nueva: no exponer a internet hasta B-23 y B-25.

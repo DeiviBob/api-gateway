@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 80 / 102 tareas (T y B)
+**Progreso:** 81 / 108 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -718,6 +718,10 @@ Bugs `B-xx` registrados por `/arreglar`.
 
 - [x] **B-21** — Una query en `upstream_url` (p. ej. `?api_key=`) llegaba a `services`, `routes`, `audit_log.after` y al `GET /gateway/routes` del token readonly, contra RNF-07 · causa: `RegisterInput.validate` rechazaba userinfo pero no query ni fragmento (H-12 de la undécima verificación, Alto); las rutas no aceptan `upstream_url` propio (lo copian del servicio), así que no hay otro punto de entrada · arreglo: `validate` también rechaza `upstream_url` con `?` o `#` (incluidos vacíos, que `url.Parse` descarta) → 400 `invalid upstream_url`; lo opaco ya se rechazaba por `Host` vacío · test: `internal/catalog/register_test.go` (`TestCA_16_4_InvalidFields`: `?api_key=x`, `?`, `#f`, `#`, `http:opaque`) y `internal/catalog/register_integration_test.go` (`TestRNF_07_UpstreamQueryChangesNothing`: sin fila en `services` ni `audit_log`)
 - [x] **B-22** — Tests de integración que a veces se conectaban a Postgres mientras arrancaba (`57P03 the database system is starting up`, `TestCA_26_3_ConfigStateHasSingleRow` en el CI del PR #1) · causa: `testcontainers.WithWaitStrategy(wait.ForListeningPort(…))` **reemplaza** la espera de `tcpostgres.BasicWaitStrategies()` (log "ready to accept connections" ×2, porque la imagen se reinicia tras el init), así que solo se esperaba el puerto, que Docker publica antes de que Postgres termine de arrancar · arreglo: se quita esa línea en `dbtest.Start` y en `startPostgres`; `BasicWaitStrategies` ya espera el log y después el puerto · test: la suite de integración completa con `-count=1`
+- [ ] **B-23** — Un body de cliente que supera `MAX_BODY_BYTES`, se corta o llega lento cuenta como fallo del upstream: 5 POST anónimos abren el circuito y el servicio queda en 503 durante el cooldown · causa: el error de `MaxBytesReader`/`io.ReadAll` sale del transport como cualquier error de red, así que `outcome` da `Failure`, `report` expulsa la instancia y `failReason` cuenta `connection` (H-31 de la duodécima verificación, CA-14.5) · arreglo: envolver `req.Body` para marcar los errores del cliente y tratarlos como `Abandoned`, sin ejector ni métrica de fallo · test: 5 POST chunked que pasan el límite → 413 y breaker `Closed`; lo mismo con un body cortado
+- [ ] **B-24** — Canary: con otro prefijo del mismo largo intercalado, el grupo se parte y una versión recibe 0 % · causa: `NewTable` ordena solo por largo del prefijo y `groupEnds` supone que las rutas con el mismo prefijo quedan contiguas; `LoadActive` hace `json_agg` sin `ORDER BY` (H-32 de la duodécima verificación, CA-02.1) · arreglo: desempatar el orden por prefijo · test: `internal/routing/weight_test.go` con `[v1 /api/v1/users, o /api/v1/items, v2 /api/v1/users]`, 50/50 → los dos reciben tráfico
+- [ ] **B-25** — `X_User_ID` y `X_User_Scopes` pasan el filtro de identidad y llegan al upstream, que en WSGI, PHP o Rack los lee como `HTTP_X_USER_ID` · causa: `filters.go` borra solo los nombres canónicos (H-33 de la duodécima verificación, RN-09, CA-11.1) · arreglo: borrar todo header que, en minúsculas y con `_` cambiado por `-`, sea `x-user-id` o `x-user-scopes` · test: `TestCA_11_1_*` con las variantes `X_User_ID`, `x_user_scopes` y `X-User_ID`, en rutas `none` y autenticadas
+- [ ] **B-26** — `health_path` no se valida: con `@host:puerto/ruta` el poller hace GET a cualquier host interno y manda la URL de la instancia como `Basic` · causa: `RegisterInput.validate` no mira `health_path` y el poller lo concatena a la URL (H-36 de la duodécima verificación) · arreglo: exigir `/` inicial y rechazar `@ ? # \` y caracteres de control → 400 `invalid health_path`, también en PATCH; armar la URL con `url.JoinPath` y comprobar que el host es el de la instancia · test: `TestCA_16_4_InvalidFields` con esos casos y un test del poller que confirme el host
 
 ## Fase 8 · Refinamiento
 Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan en la matriz de `docs/05-verificacion.md`.
@@ -725,6 +729,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 **Requisito de la fase (condiciones de entrega):** hasta que se cumplan, cualquier entrega se hace con estas restricciones, anotadas en `docs/06-entrega.md`:
 - El gateway no se expone a internet hasta que estén hechas T-25 (Auth) y T-38/T-47 (timeouts) (H-07, H-09).
 - No se cambia el `public_prefix` de un servicio ya registrado hasta T-21 (CA-17.10): las rutas viejas pierden el strip (H-27).
+- Duodécima verificación: las dos condiciones de arriba ya se cumplen (T-21, T-25, T-38, T-47). Se suma una: el gateway no se expone a internet hasta B-23 y B-25 (H-31, H-33).
 
 - [ ] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
@@ -745,7 +750,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Depende de: —
 
 - [!] **T-77** — Credencial de `register` atada al servicio · M
-  - Qué (H-29): hoy el único token `register` puede re-registrar cualquier nombre con otro `upstream_url` o reactivar un servicio desactivado a mano. Cambia RN-07 y la arquitectura §seguridad ("`register` es de confianza"), así que primero va por `/cambio`; opciones: token por servicio, o que `register` no cambie `upstream_url` de un servicio existente sin `admin`.
+  - Qué (H-29): hoy el único token `register` puede re-registrar cualquier nombre con otro `upstream_url` o reactivar un servicio desactivado a mano. La duodécima verificación lo subió a Alto: además puede registrar un servicio nuevo con el `public_prefix` de otro (RN-27 lo acepta como canary) y llevarse parte de su tráfico con `Authorization` y `X-API-Key`; un token por servicio no lo cierra, hace falta que un canary entre servicios distintos lo habilite un `admin`. Cambia RN-07 y la arquitectura §seguridad ("`register` es de confianza"), así que primero va por `/cambio`; opciones: token por servicio, o que `register` no cambie `upstream_url` de un servicio existente sin `admin`.
   - Cubre: lo que defina el `/cambio`
   - Archivos: lo que defina el `/cambio`
   - Hecho cuando: `/cambio` aprobado y sus CA con test.
@@ -771,6 +776,20 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Archivos: `docs/05-verificacion.md`
   - Hecho cuando: una `/verificar` sin ⚠️ propios en esos CA.
   - Depende de: T-75, T-79, B-21 y las tareas dueñas nombradas
+
+- [ ] **T-81** — Pool de Postgres y `last_used_at` en lote · M
+  - Qué (H-41): `MaxConns` explícito (constante en `config`, sumando las 2 conexiones de `LISTEN`); `Touch` deja de lanzar un `UPDATE` por request: los usos se juntan en memoria y se escriben cada 10 a 30 s con un solo `UPDATE … FROM unnest(…)` (como decía la arquitectura); `Lookup` rechaza sin ir a la base las claves que no cumplen `^gw_[0-9a-f]{64}$`.
+  - Cubre: CA-09.5, CA-32.3, RNF-04
+  - Archivos: `internal/app/app.go`, `internal/apikeys/lookup.go`, `internal/auth/apikey.go`, `internal/config/config.go`, tests
+  - Hecho cuando: test con reloj inyectable de que N usos dan un solo `UPDATE` por ventana; test de que una clave mal formada no llega al store; prueba de carga contra `--profile multi` (k6 o vegeta, rutas `apikey`) con `/readyz` en 200 y `pool.Stat()` sin esperas, anotada en la nota de la tarea.
+  - Depende de: —
+
+- [ ] **T-82** — Tests que dejan pasar mutaciones de las Fases 2 a 5 · M · [P]
+  - Qué (H-40): un test que mate cada mutación de §5 de la duodécima verificación: `lastFailure` del probe fallido (CA-14.3), `Ceil`→`Round` en `Retry-After` (CA-12.2), la IP como cliente con usuario autenticado (CA-12.4), pesos 0 y 100 (CA-19.1), 500 no sano en el poller (CA-15.1), `ShutdownGrace` 15 s y `HealthCheckTimeout` 5 s, status 400 en el nivel de log (CA-28.3), gauge semiabierto = 2 (CA-29.5), breaker abierto entre reintentos (CA-13.x). Además: CA-05.3 con auth, CORS y rate limit sobre un upgrade; CA-15.1 con el cliente de `defaults()`; `TestCA_14_2` y CA-03.7 de integración sin `Sleep`; CA-15.6, 19.3, 24.3 y 24.4 con su id en el nombre.
+  - Cubre: CA-03.7, CA-05.3, CA-12.2, CA-12.4, CA-13.x, CA-14.2, CA-14.3, CA-15.1, CA-15.6, CA-19.1, CA-19.3, CA-24.3, CA-24.4, CA-26.6, CA-28.3, CA-29.5
+  - Archivos: `*_test.go` de `resilience`, `gateway`, `health`, `catalog`, `admin`, `app`, `config`
+  - Hecho cuando: las 9 mutaciones dan rojo con `go test -overlay`; suite completa en verde.
+  - Depende de: —
 
 ## Cobertura de criterios de aceptación
 
@@ -878,3 +897,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.3 | 2026-10-18 | Detalle: B-19 (H-01 de la novena verificación): el `DELETE` de ruta corre el chequeo de RN-27; se corrige el supuesto de T-16. |
 | 1.3 | 2026-10-18 | Detalle: B-20 (H-01 de la décima verificación): el re-`register` sin `public_prefix` descubre bajo el prefijo guardado. |
 | 1.3 | 2026-10-18 | Detalle: undécima `/verificar` (H-12 subido a Alto por el usuario): se agregan B-21 (H-12, RNF-07) y la Fase 8 · Refinamiento con T-75 (H-04), T-76 (H-28), T-77 (H-29, bloqueada hasta `/cambio`), T-78 (H-30), T-79 (H-02, H-03, H-17) y T-80 (⚠️ de la matriz); las condiciones de entrega quedan como requisito de la fase. |
+| 1.3 | 2026-10-18 | Detalle: duodécima `/verificar` (NO APTO): se agregan B-23 (H-31), B-24 (H-32), B-25 (H-33), B-26 (H-36), T-81 (H-41) y T-82 (H-40); T-77 suma la toma de tráfico por canary (H-29 a Alto); nueva condición de entrega hasta B-23 y B-25. |
