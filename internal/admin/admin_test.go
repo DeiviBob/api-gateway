@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/deivi/api-gateway/internal/catalog"
+	"github.com/deivi/api-gateway/internal/obs"
 	"github.com/deivi/api-gateway/internal/routing"
 )
 
@@ -164,7 +165,8 @@ func newEnv(t *testing.T, tokens Tokens, loaded bool) env {
 	reg := &fakeRegistry{res: catalog.RegisterResult{Routes: 3, AuditID: "audit-1"}}
 	h := NewHandler(Deps{
 		Tokens: tokens, Registry: reg, Tables: tables, DB: fakeDB{}, MaxBodyBytes: 64,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Metrics: obs.NewMetrics(func() (int64, int) { return 41, 0 }).Handler(),
+		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	return env{h, reg, tables}
 }
@@ -334,6 +336,22 @@ func TestCA_25_1_OnlyProbesAndMetricsBeforeTable(t *testing.T) {
 	}
 	if w := call(e.h, "GET", "/metrics", "Bearer "+adminTok, ""); w.Code == http.StatusServiceUnavailable {
 		t.Error("/metrics blocked before table")
+	}
+}
+
+func TestCA_29_1_MetricsOnAdminPortByRole(t *testing.T) {
+	e := newEnv(t, allTokens, true)
+	for _, tok := range []string{adminTok, readonlyTok} {
+		w := call(e.h, "GET", "/metrics", "Bearer "+tok, "")
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "gateway_config_version 41") {
+			t.Errorf("/metrics: %d %.80q", w.Code, w.Body.String())
+		}
+	}
+	if w := call(e.h, "GET", "/metrics", "Bearer "+registerTok, ""); w.Code != http.StatusForbidden {
+		t.Errorf("register token: %d", w.Code)
+	}
+	if w := call(e.h, "GET", "/metrics", "", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("no token: %d", w.Code)
 	}
 }
 

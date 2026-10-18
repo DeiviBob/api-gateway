@@ -56,6 +56,7 @@ type Deps struct {
 	APIKeys      APIKeys
 	Tables       Tables
 	DB           Pinger
+	Metrics      http.Handler // GET /metrics, for every role but register (RN-13)
 	MaxBodyBytes int64
 	Log          *slog.Logger
 }
@@ -82,6 +83,9 @@ func NewHandler(d Deps) http.Handler {
 	api.HandleFunc("GET /gateway/apikeys", s.listAPIKeys)
 	api.HandleFunc("DELETE /gateway/apikeys/{id}", s.revokeAPIKey)
 	api.HandleFunc("POST /gateway/apikeys/{id}/rotate", s.rotateAPIKey)
+	if d.Metrics != nil {
+		api.Handle("GET /metrics", d.Metrics)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)

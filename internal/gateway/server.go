@@ -6,6 +6,7 @@ import (
 	"net/netip"
 
 	"github.com/deivi/api-gateway/internal/auth"
+	"github.com/deivi/api-gateway/internal/obs"
 	"github.com/deivi/api-gateway/internal/routing"
 )
 
@@ -21,6 +22,7 @@ type Options struct {
 	CORSAllowHeaders []string // added to the fixed list (S-05)
 	MaxBodyBytes     int64
 	Auth             *auth.Registry
+	Metrics          *obs.Metrics // nil = a private registry nobody scrapes
 }
 
 // NewHandler builds the public pipeline: Logging → CORS → SizeLimit → RouteMatch → Auth → Proxy. The stages
@@ -30,5 +32,8 @@ func NewHandler(tables Tables, opts Options, log *slog.Logger) http.Handler {
 	h = routeMatch(tables, h)
 	h = sizeLimit(opts.MaxBodyBytes, h)
 	h = cors(opts.CORSOrigins, opts.CORSAllowHeaders, h)
-	return logging(log, h)
+	if opts.Metrics == nil {
+		opts.Metrics = obs.NewMetrics(nil)
+	}
+	return logging(log, opts.Metrics, h)
 }

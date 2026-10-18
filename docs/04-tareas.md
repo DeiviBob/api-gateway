@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 64 / 102 tareas (T y B)
+**Progreso:** 65 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -378,12 +378,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
 
 ## Fase 4 · Resiliencia
 
-- [ ] **T-33** — Métricas base · M · [P]
+- [x] **T-33** — Métricas base · M · [P]
   - Qué: registro propio con las 9 métricas de fuente §11.2, colectores Go y de proceso, buckets de CA-29.3, `/metrics` en admin (sin `register`), `service = unknown`, `gateway_config_version` desde el Reloader.
   - Cubre: HU-29 (CA-29.1, CA-29.2, CA-29.3, CA-29.6)
   - Archivos: `internal/obs/metrics.go`, `internal/admin/metrics.go`, `internal/gateway/logging.go`, tests
   - Hecho cuando: test que raspa `/metrics` y verifica nombres, etiquetas y buckets; `/metrics` en 8080 da 404; integración con 2 instancias: versiones distintas antes de recargar e iguales después.
   - Depende de: Fase 3
+  - Nota: `obs/metrics.go`: `NewMetrics(config func() (version, routes))` con registro propio (`client_golang` v1.25.0, verificado en su código): `gateway_requests_total`, `gateway_request_duration_ms` (buckets de CA-29.3, en ms), `gateway_upstream_errors_total` (constantes `Reason*`), `gateway_retries_total`, `gateway_ratelimit_store_errors_total` y los gauges `gateway_active_routes`/`gateway_config_version` leídos al raspar; colectores Go y de proceso. Supuesto: un método fuera de los estándar se etiqueta `other` (si no, un cliente crea series a voluntad). `gateway/logging.go` cuenta cada request una vez con el servicio que deja RouteMatch en un `reqState` del contexto (`unknown` sin ruta). Admin: `Deps.Metrics` en `GET /metrics` detrás de los roles (no hizo falta `admin/metrics.go`: es una línea en `server.go`). `app.newMetrics` lee el `Reloader` (`Table.Len` nuevo). Los gauges del breaker y de salud llegan con T-40 y T-42. Integración CA-29.6 con dos `Reloader` sobre la misma base. Imagen 6,4 MB. Sin atajos `ponytail:`.
 
 - [ ] **T-34** — Rate limit: ventana deslizante en Redis · M · [P]
   - Qué: `ratelimit.Limiter` con script Lua (ZSET por clave, ambos límites en un `EVALSHA`, hora del gateway), cálculo de `Retry-After` y de cupo restante.

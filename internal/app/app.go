@@ -17,6 +17,7 @@ import (
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/config"
 	"github.com/deivi/api-gateway/internal/gateway"
+	"github.com/deivi/api-gateway/internal/obs"
 	"github.com/deivi/api-gateway/internal/platform/db"
 	"github.com/deivi/api-gateway/internal/platform/redisx"
 	"github.com/deivi/api-gateway/internal/routing"
@@ -60,6 +61,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	rdb := redisx.New(cfg.RedisAddr, cfg.RedisPass)
 	defer func() { _ = rdb.Close() }()
 	keys := apikeys.NewStore(pool, rdb, log)
+	metrics := newMetrics(tables)
 
 	errc := make(chan error, 2)
 	adminSrv, err := serve(ctx, adminAddr, admin.NewHandler(admin.Deps{
@@ -68,6 +70,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 		APIKeys:      keys,
 		Tables:       tables,
 		DB:           pool,
+		Metrics:      metrics.Handler(),
 		MaxBodyBytes: cfg.MaxBodyBytes,
 		Log:          log,
 	}), errc)
@@ -100,7 +103,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 
 	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, gateway.Options{
 		TrustedProxies: cfg.TrustedProxies, CORSOrigins: cfg.CORSOrigins, CORSAllowHeaders: cfg.CORSAllowHeaders, MaxBodyBytes: cfg.MaxBodyBytes,
-		Auth: authProviders(cfg, keys, log),
+		Auth: authProviders(cfg, keys, log), Metrics: metrics,
 	}, log), errc)
 	if err != nil {
 		return err
@@ -114,6 +117,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 	case err := <-errc:
 		return err
 	}
+}
+
+// newMetrics reports the loaded table at scrape time: gateway_config_version tells whether the
+// instances are in step (CA-29.6, D-06).
+func newMetrics(tables *routing.Reloader) *obs.Metrics {
+	return obs.NewMetrics(func() (int64, int) {
+		if t := tables.Current(); t != nil {
+			return t.Version, t.Len()
+		}
+		return 0, 0
+	})
 }
 
 // authProviders is the registry of the public pipeline. config guarantees either JWT_JWKS_URL (which

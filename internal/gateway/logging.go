@@ -2,21 +2,33 @@ package gateway
 
 import (
 	"bufio"
+	"context"
 	"log/slog"
 	"net"
 	"net/http"
 	"time"
 
+	"github.com/deivi/api-gateway/internal/obs"
 	"github.com/deivi/api-gateway/internal/platform/httpx"
 )
 
-// logging sets the request id and writes one line per request (CA-28.4).
-// The full line of CA-28.1 (service, upstream, user, trace, level by status) arrives in T-45.
-func logging(log *slog.Logger, next http.Handler) http.Handler {
+// stateKey holds the *reqState that later stages fill for the logging stage.
+type stateKey struct{}
+
+// reqState is what the inner stages report back to logging once the request is done.
+type reqState struct {
+	service string // set by RouteMatch; "" = no route
+}
+
+// logging sets the request id, writes one line per request (CA-28.4) and counts it once in
+// gateway_requests_total (RNF-12). The full line of CA-28.1 (upstream, user, trace, level by status) arrives in T-45.
+func logging(log *slog.Logger, metrics *obs.Metrics, next http.Handler) http.Handler {
 	return httpx.WithRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(sw, r)
+		st := &reqState{}
+		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), stateKey{}, st)))
+		metrics.ObserveRequest(st.service, r.Method, sw.status, time.Since(start))
 		log.Info("request",
 			"request_id", httpx.RequestID(r.Context()),
 			"method", r.Method,
