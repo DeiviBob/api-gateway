@@ -17,8 +17,11 @@ const (
 // applyFilters works on the outgoing headers: it first drops the identity headers the client sent
 // (CA-11.1), then runs the route's filters in order; unknown names and unusable args are ignored (CA-11.4).
 func applyFilters(h http.Header, filters []routing.Filter, in *http.Request) {
-	h.Del(userIDHeader)
-	h.Del(userScopesHeader)
+	for k := range h {
+		if isIdentityHeader(k) {
+			delete(h, k)
+		}
+	}
 	for _, f := range filters {
 		name := f.Args["name"]
 		switch f.Name {
@@ -35,6 +38,13 @@ func applyFilters(h http.Header, filters []routing.Filter, in *http.Request) {
 			}
 		}
 	}
+}
+
+// isIdentityHeader also matches the "_" spellings (X_User_ID), which WSGI, PHP and Rack read as the
+// same HTTP_X_USER_ID variable (B-25).
+func isIdentityHeader(k string) bool {
+	k = strings.ReplaceAll(k, "_", "-")
+	return strings.EqualFold(k, userIDHeader) || strings.EqualFold(k, userScopesHeader)
 }
 
 // validHeader keeps a filter from breaking the request: a token name and a value without control

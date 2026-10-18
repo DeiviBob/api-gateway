@@ -3,6 +3,7 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/deivi/api-gateway/internal/auth"
@@ -44,6 +45,27 @@ func TestCA_11_1_ClientIdentityHeadersRemoved(t *testing.T) {
 		do(h, "GET", path, spoof("ana"))
 		if got.Header.Get("X-User-ID") != "" || got.Header.Get("X-User-Scopes") != "" {
 			t.Errorf("%s: upstream got X-User-ID %q, X-User-Scopes %q", path, got.Header.Get("X-User-ID"), got.Header.Get("X-User-Scopes"))
+		}
+	}
+}
+
+func TestCA_11_1_UnderscoreIdentityVariantsRemoved(t *testing.T) {
+	// B-25: WSGI, PHP and Rack read X_User_ID as HTTP_X_USER_ID, the same as X-User-ID.
+	h, got := filtersHandler(t,
+		filterRoute("a", "/plain", "none", `[]`),
+		filterRoute("b", "/authed", "test", `[{"name":"InjectUserHeaders"}]`))
+	for _, path := range []string{"/plain", "/authed"} {
+		*got = seen{}
+		do(h, "GET", path, func(r *http.Request) {
+			r.Header["X_User_ID"] = []string{"admin"}
+			r.Header["x_user_scopes"] = []string{"everything"}
+			r.Header["X-User_ID"] = []string{"admin"}
+			r.Header.Set("X-Test-User", "ana")
+		})
+		for k, v := range got.Header {
+			if n := strings.ReplaceAll(strings.ToLower(k), "_", "-"); (n == "x-user-id" || n == "x-user-scopes") && k != "X-User-Id" && k != "X-User-Scopes" {
+				t.Errorf("%s: upstream got %s: %q", path, k, v)
+			}
 		}
 	}
 }
