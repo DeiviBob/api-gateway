@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 63 / 102 tareas (T y B)
+**Progreso:** 64 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -368,12 +368,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-25, T-30
   - Nota: `apikeys/lookup.go`: `Lookup(ctx, hash)` lee `apikey:<hash>` de Redis; si no está (o Redis falla) va a la base por `key_hash` y cachea el `Record` 60 s (`config.APIKeyCacheTTL`), también el "no existe" (`found:false`); un error de Redis se saltea (RN-03) y se loguea solo en la transición (ERROR al caer, INFO al volver: campo `cacheDown` del `Store`), un error de la base es error. `Touch` escribe `last_used_at` en una goroutine con contexto propio de 2 s (`WithoutCancel`), sin hacer esperar la respuesta (test con la fila bloqueada por otra transacción). `auth/apikey.go`: `NewAPIKey(KeyLookup, now)`; `X-API-Key` gana sobre `?api_key=`; orden: falta → no existe → revocada → vencida (`expires_at` ≤ ahora) → servicio de la clave ≠ servicio de la ruta (403, antes que scopes, S-12) → scopes; recién ahí `Touch` (supuesto: un 403 por scopes no es "uso exitoso", por eso el proveedor chequea los scopes también y el registro los vuelve a chequear sin costo). Identidad `apikey:<name>` con `APIKeyID` y `KeyRPM`. `gateway/proxy.go`: en rutas `apikey` el `Rewrite` saca todo `api_key` de la query (también `api%5Fkey`) dejando el resto byte a byte (`withoutParam`). `auth` exporta `JWT`/`APIKey`/`None` para que `gateway` no importe `catalog` (depguard). `app` registra `apikey` con el `Store`. Sugerencia fuera de alcance: el header `X-API-Key` sí llega al upstream (la spec solo pide quitar el parámetro de la query). Sin atajos `ponytail:`.
 
-- [ ] **T-32** — Rotación de API keys · S
+- [x] **T-32** — Rotación de API keys · S
   - Qué: `POST /gateway/apikeys/{id}/rotate` con `grace_seconds`, copia de atributos, `rotated_from`, vencimiento de la vieja e invalidación de su caché.
   - Cubre: HU-22 (CA-22.1 a CA-22.4)
   - Archivos: `internal/apikeys/rotate.go`, `internal/admin/apikeys.go`, tests
   - Hecho cuando: con `grace_seconds = 60` y reloj inyectable, ambas pasan a los 59 s y la vieja da 401 `API key is expired` a los 61 s.
   - Depende de: T-31
+  - Nota: `apikeys/rotate.go`: `Rotate(ctx, id, graceSeconds, …)` en una transacción: `FOR UPDATE` de la vieja solo si `is_active` (revocada o inexistente → 404 `api key not found`, CA-22.3), `INSERT … SELECT` que copia nombre, scopes, servicio, límite y vencimiento con `rotated_from`, y `expires_at = least(expires_at, ahora + grace)` en la vieja (`least` ignora NULL: CA-22.2); auditoría `apikey.rotate` con `before` y `after = {old, new}` sin hashes; después del commit borra la caché de la vieja. `ahora` es `Store.Now`, el mismo reloj del proveedor, así CA-22.4 se prueba con reloj inyectable + `FastForward` de miniredis (59 s pasan las dos; 61 s la vieja da `API key is expired`). Admin: `POST /gateway/apikeys/{id}/rotate` con body opcional (`decodeOptional`: vacío = default 86400 s; 413 y 400 como el resto). Supuesto: `grace_seconds` negativo → 400 `invalid grace_seconds`; 0 vale (vence ya). README: sección de autenticación (tipos de `auth_type`, API keys, CORS). Sin atajos `ponytail:`.
 
 ## Fase 4 · Resiliencia
 

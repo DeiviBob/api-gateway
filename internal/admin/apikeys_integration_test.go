@@ -211,3 +211,98 @@ func TestCA_21_4_RevokeWithRedisDown(t *testing.T) {
 		t.Errorf("%d %q", w.Code, w.Body.String())
 	}
 }
+
+type keyRow struct {
+	Name        string
+	ServiceID   *string
+	Scopes      []string
+	RPM         int
+	Active      bool
+	ExpiresAt   *time.Time
+	RotatedFrom *string
+	Hash        string
+}
+
+func (e *keysEnv) row(t *testing.T, id string) keyRow {
+	t.Helper()
+	var k keyRow
+	err := e.pool.QueryRow(context.Background(), `SELECT name, service_id, scopes, rate_limit_rpm, is_active, expires_at, rotated_from, key_hash
+		FROM api_keys WHERE id = $1`, id).Scan(&k.Name, &k.ServiceID, &k.Scopes, &k.RPM, &k.Active, &k.ExpiresAt, &k.RotatedFrom, &k.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func TestCA_22_1_2_RotateCopiesAndExpiresTheOldKey(t *testing.T) {
+	e := newKeysEnv(t)
+	oldID, oldKey := e.create(t, `{"name":"partner","service_id":"`+e.serviceID+`","scopes":["read"],"rate_limit_rpm":9,"expires_at":"2099-01-01T00:00:00Z"}`)
+	cacheKey := apikeys.CacheKey(apikeys.Hash(oldKey))
+	if err := e.cache.Set(cacheKey, `{"found":true}`); err != nil {
+		t.Fatal(err)
+	}
+	w := do(e.h, "POST", "/gateway/apikeys/"+oldID+"/rotate", "") // no body: the default grace
+	if w.Code != http.StatusCreated {
+		t.Fatalf("%d %q", w.Code, w.Body.String())
+	}
+	var out map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 3 || out["id"] == oldID || !keyFormat.MatchString(out["key"]) || out["key"] == oldKey || out["warning"] != apikeys.Warning {
+		t.Fatalf("body = %v", out)
+	}
+	old, rotated := e.row(t, oldID), e.row(t, out["id"])
+	if rotated.Name != "partner" || *rotated.ServiceID != e.serviceID || len(rotated.Scopes) != 1 || rotated.RPM != 9 || !rotated.Active ||
+		!rotated.ExpiresAt.Equal(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)) || *rotated.RotatedFrom != oldID || rotated.Hash != apikeys.Hash(out["key"]) {
+		t.Errorf("new key = %+v", rotated)
+	}
+	if want := e.now.Add(86400 * time.Second); !old.Active || !old.ExpiresAt.Equal(want) {
+		t.Errorf("old key = %+v, want expires_at %v", old, want)
+	}
+	if e.cache.Exists(cacheKey) {
+		t.Error("old key's cache entry survived the rotation")
+	}
+	var audits int
+	if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE action = 'apikey.rotate' AND target = $1 AND after::text NOT LIKE '%'||$2||'%'`, oldID, rotated.Hash).Scan(&audits); err != nil || audits != 1 {
+		t.Errorf("%d rotate audit rows without the hash (%v)", audits, err)
+	}
+}
+
+func TestCA_22_2_GraceNeverExtendsAnEarlierExpiry(t *testing.T) {
+	e := newKeysEnv(t)
+	soon := e.now.Add(30 * time.Second)
+	oldID, _ := e.create(t, `{"name":"partner","expires_at":"`+soon.Format(time.RFC3339)+`"}`)
+	if w := do(e.h, "POST", "/gateway/apikeys/"+oldID+"/rotate", `{"grace_seconds":3600}`); w.Code != http.StatusCreated {
+		t.Fatalf("%d %q", w.Code, w.Body.String())
+	}
+	if old := e.row(t, oldID); !old.ExpiresAt.Equal(soon) {
+		t.Errorf("expires_at = %v, want it kept at %v", old.ExpiresAt, soon)
+	}
+	laterID, _ := e.create(t, `{"name":"other","expires_at":"2099-01-01T00:00:00Z"}`)
+	if w := do(e.h, "POST", "/gateway/apikeys/"+laterID+"/rotate", `{"grace_seconds":60}`); w.Code != http.StatusCreated {
+		t.Fatalf("%d %q", w.Code, w.Body.String())
+	}
+	if later := e.row(t, laterID); !later.ExpiresAt.Equal(e.now.Add(time.Minute)) {
+		t.Errorf("expires_at = %v, want now + 60 s", later.ExpiresAt)
+	}
+}
+
+func TestCA_22_3_RotateRevokedOrMissing(t *testing.T) {
+	e := newKeysEnv(t)
+	id, _ := e.create(t, `{"name":"partner"}`)
+	if w := do(e.h, "DELETE", "/gateway/apikeys/"+id, ""); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	for _, target := range []string{id, "9b2f6c1e-0000-4000-8000-000000000000", "nope"} {
+		if w := do(e.h, "POST", "/gateway/apikeys/"+target+"/rotate", ""); w.Code != 404 || w.Body.String() != "api key not found\n" {
+			t.Errorf("%s: %d %q", target, w.Code, w.Body.String())
+		}
+	}
+	for _, body := range []string{`{"grace_seconds":-1}`, `{"grace_seconds":"x"}`, `[`} {
+		other, _ := e.create(t, `{"name":"x"}`)
+		if w := do(e.h, "POST", "/gateway/apikeys/"+other+"/rotate", body); w.Code != 400 {
+			t.Errorf("%s: %d %q", body, w.Code, w.Body.String())
+		}
+	}
+}

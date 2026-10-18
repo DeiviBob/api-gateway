@@ -51,3 +51,17 @@ func (s *server) revokeAPIKey(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 	}
 }
+
+// rotateAPIKey handles POST /gateway/apikeys/{id}/rotate; the body is optional (CA-22.1).
+func (s *server) rotateAPIKey(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		GraceSeconds *int `json:"grace_seconds"`
+	}
+	if !s.decodeOptional(w, r, &in) {
+		return
+	}
+	created, err := s.APIKeys.Rotate(r.Context(), r.PathValue("id"), in.GraceSeconds, string(roleFrom(r)), httpx.RequestID(r.Context()))
+	if s.keyResult(w, r, "rotate api key", err) {
+		httpx.WriteJSON(w, http.StatusCreated, created)
+	}
+}

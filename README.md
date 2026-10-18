@@ -43,6 +43,28 @@ curl -X POST localhost:9090/gateway/register \
 
 El gateway descarga `http://host.docker.internal:3000/openapi.json` y crea una ruta por operación.
 
+## Autenticación
+
+Cada ruta declara su `auth_type` (`x-gateway-auth` en el OpenAPI; si falta, `jwt`):
+
+| `auth_type` | Credencial |
+|---|---|
+| `jwt` | `Authorization: Bearer <token>` firmado con `JWT_SECRET` (HS256) o con las claves de `JWT_JWKS_URL` (RS256/ES256) |
+| `apikey` | `X-API-Key: <clave>` o `?api_key=<clave>` (el parámetro no llega al servicio) |
+| `none` | Ninguna |
+
+Las API keys se emiten por la administración; la clave en claro se muestra una sola vez:
+
+```sh
+curl -X POST localhost:9090/gateway/apikeys -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -d '{"name":"partner-acme","scopes":["read:orders"]}'          # 201 {id, key, warning}
+curl -X POST localhost:9090/gateway/apikeys/<id>/rotate -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -d '{"grace_seconds":3600}'                                    # clave nueva; la vieja vence en 1 h
+curl -X DELETE localhost:9090/gateway/apikeys/<id> -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+`CORS_ORIGINS` define los orígenes permitidos (`*` = cualquiera, sin credenciales) y `MAX_BODY_BYTES` el tamaño máximo del body.
+
 ## Desarrollo
 
 | Qué | Comando |

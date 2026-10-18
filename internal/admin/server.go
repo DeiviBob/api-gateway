@@ -1,9 +1,11 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
@@ -33,6 +35,7 @@ type APIKeys interface {
 	Create(ctx context.Context, in apikeys.CreateInput, actor, requestID string) (apikeys.Created, error)
 	List(ctx context.Context) ([]apikeys.Key, error)
 	Revoke(ctx context.Context, id, actor, requestID string) error
+	Rotate(ctx context.Context, id string, graceSeconds *int, actor, requestID string) (apikeys.Created, error)
 }
 
 // Tables is satisfied by *routing.Reloader.
@@ -78,6 +81,7 @@ func NewHandler(d Deps) http.Handler {
 	api.HandleFunc("POST /gateway/apikeys", s.createAPIKey)
 	api.HandleFunc("GET /gateway/apikeys", s.listAPIKeys)
 	api.HandleFunc("DELETE /gateway/apikeys/{id}", s.revokeAPIKey)
+	api.HandleFunc("POST /gateway/apikeys/{id}/rotate", s.rotateAPIKey)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
@@ -110,6 +114,23 @@ func (s *server) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 		return true
 	}
 	return false
+}
+
+// decodeOptional is decode for bodies that may be empty: no body leaves v as it is.
+func (s *server) decodeOptional(w http.ResponseWriter, r *http.Request, v any) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.MaxBodyBytes))
+	switch {
+	case errors.As(err, new(*http.MaxBytesError)):
+		httpx.Error(w, r, http.StatusRequestEntityTooLarge, "request body too large")
+		return false
+	case err != nil:
+		httpx.Error(w, r, http.StatusBadRequest, "invalid request body")
+		return false
+	case len(bytes.TrimSpace(body)) == 0:
+		return true
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return s.decode(w, r, v)
 }
 
 // decodeRequired is decode plus a check that the required field arrived: 400 `invalid request body` if not (CA-18.8).
