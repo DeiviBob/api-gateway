@@ -41,6 +41,7 @@ type Options struct {
 	Budgets          *resilience.Budgets  // nil = a fresh one
 	Breakers         *resilience.Breakers // nil = a fresh one
 	Health           HealthView           // nil = every instance healthy
+	Hijacked         *Hijacked            // connections taken over, for the shutdown; nil = not tracked
 	RequestDeadline  time.Duration        // REQUEST_DEADLINE_MS; 0 = 15 s
 }
 
@@ -61,7 +62,7 @@ func NewHandler(tables Tables, opts Options, log *slog.Logger) http.Handler {
 	h = routeMatch(tables, h)
 	h = sizeLimit(opts.MaxBodyBytes, h)
 	h = cors(opts.CORSOrigins, opts.CORSAllowHeaders, h)
-	return logging(log, opts.Metrics, h)
+	return logging(log, opts.Metrics, opts.Hijacked, h)
 }
 
 // newRoundTripper is the proxy's transport over opts.Upstream, or over the RNF-10 pool.

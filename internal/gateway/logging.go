@@ -22,10 +22,10 @@ type reqState struct {
 
 // logging sets the request id, writes one line per request (CA-28.4) and counts it once in
 // gateway_requests_total (RNF-12). The full line of CA-28.1 (upstream, user, trace, level by status) arrives in T-45.
-func logging(log *slog.Logger, metrics *obs.Metrics, next http.Handler) http.Handler {
+func logging(log *slog.Logger, metrics *obs.Metrics, hijacked *Hijacked, next http.Handler) http.Handler {
 	return httpx.WithRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK, hijacked: hijacked}
 		st := &reqState{}
 		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), stateKey{}, st)))
 		metrics.ObserveRequest(st.service, r.Method, sw.status, time.Since(start))
@@ -46,6 +46,7 @@ type statusWriter struct {
 	http.ResponseWriter
 	status      int
 	wroteHeader bool
+	hijacked    *Hijacked // nil = not tracked
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -69,5 +70,9 @@ func (w *statusWriter) Flush() {
 
 func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	w.status = http.StatusSwitchingProtocols
-	return http.NewResponseController(w.ResponseWriter).Hijack()
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil && w.hijacked != nil {
+		conn = w.hijacked.track(conn)
+	}
+	return conn, rw, err
 }

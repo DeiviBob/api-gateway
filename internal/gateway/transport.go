@@ -56,6 +56,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		t.metrics.UpstreamError(r.ServiceName, obs.ReasonCircuitOpen)
 		return nil, errCircuitOpen
 	}
+	if isWebSocket(req) {
+		return t.webSocket(req, r, done)
+	}
 	t.budgets.Request(r.ServiceID)
 	ctx, cancel := context.WithTimeout(req.Context(), t.deadline)
 	resp, err := t.attempts(req.WithContext(ctx), r)

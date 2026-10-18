@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.3 | Fecha: 2026-10-17
 > Basado en: 02-spec.md v1.4 · 03-arquitectura.md v1.4
 
-**Progreso:** 74 / 102 tareas (T y B)
+**Progreso:** 75 / 102 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -458,12 +458,13 @@ Al cerrar la fase: `docker compose up --build` levanta todo, `echo` se auto-regi
   - Depende de: T-38, T-41
   - Nota: `catalog/health.go`: `HealthDeactivate`/`HealthActivate` (actor `health-poller`, acciones `service.health_deactivate`/`service.health_activate`) con la escritura habitual (lock, cambio, versión + aviso, auditoría) y solo si el servicio sigue en el estado esperado: una escritura del admin en el medio gana (activar exige `deactivated_by = 'health'`, así uno manual no vuelve, RN-07). `health/apply.go`: `Apply` desactiva un servicio activo con todas sus instancias en el umbral y reactiva uno inactivo por salud cuando alguna instancia pasó el chequeo de esa ronda; logs WARN/INFO y un request id aleatorio para la fila de auditoría. `health/snapshot.go`: copia local de `health:instances` (`atomic.Pointer`), sin dato = sana; si Redis falla queda la última (S-09). `app.watchHealth`: copia en cada aviso `gateway_health`, al (re)conectar el listener y cada 30 s, log ERROR/INFO solo en la transición. `gateway.Options.Health` (`HealthView`): fuera del balanceo si está expulsada o pasó el umbral (S-20); el mismo criterio da `gateway_upstream_healthy`. Integración en `app` con Postgres + Redis reales: un fallo no la saca, tres sí (en la otra instancia), todas caídas → 404 y auditoría, una sana → vuelve, manual no se reactiva. Sin atajos `ponytail:`.
 
-- [ ] **T-43** — Proxy de WebSocket · M
+- [x] **T-43** — Proxy de WebSocket · M
   - Qué: upgrade por `ReverseProxy` (headers `Sec-WebSocket-*`, `wss` con upstream `https`), 502 `websocket proxy failed` + fallo al breaker, sin timeout de escritura, registro de conexiones tomadas para el apagado.
   - Cubre: HU-05 (CA-05.1 a CA-05.6), HU-28 (CA-28.5 parte WebSocket)
   - Archivos: `internal/gateway/{websocket.go,hijack.go}`, tests; ruta WS en `examples/echo`
   - Hecho cuando: tests con un upstream WS falso (eco bidireccional, handshake fallido, TLS, conexión que supera 1 s de timeout de escritura y sigue abierta); el log registra 101.
   - Depende de: T-40
+  - Nota: `gateway/websocket.go`: `isWebSocket` (fuente §6.5) y `transport.webSocket`: un solo intento por el mismo breaker y balanceo, sin reintentos ni `REQUEST_DEADLINE_MS`; `timeout_ms` solo hasta el 101 (RN-26); el body del 101 sigue siendo `io.ReadWriteCloser` para el `ReverseProxy`. Handshake fallido (error o respuesta a la que el proxy no puede cambiar) → 502 `websocket proxy failed` y fallo al breaker; circuito abierto → 503 como cualquier request (CA-05.3). No hizo falta tocar los deadlines del servidor: `net/http` los limpia al hacer hijack (`server.go`, `hijackLocked`), y el test con `WriteTimeout` de 1 s pasa abierto a los 1,5 s. `gateway/hijack.go`: `Hijacked` registra las conexiones tomadas (el `statusWriter` las envuelve al hacer hijack y salen al cerrarse) y `CloseAll` las cierra; `app` lo pasa y llama a `CloseAll` al salir (el plazo de 15 s es de T-47). `examples/echo`: `/ws` con un eco mínimo de RFC 6455 (sin dependencias, frames ≤ 1 MB) y su operación en el OpenAPI. README: sección de resiliencia y métricas. Sin atajos `ponytail:`.
 
 ## Fase 5 · Auditoría y operación
 

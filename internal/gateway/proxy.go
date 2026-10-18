@@ -60,11 +60,14 @@ func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) ht
 			}
 			log.Error("upstream error", "request_id", httpx.RequestID(r.Context()), "error", err)
 			switch {
+			case errors.Is(err, errCircuitOpen): // CA-14.1, also for a WebSocket (CA-05.3)
+				httpx.Error(w, r, http.StatusServiceUnavailable, "service unavailable")
+				return
+			case isWebSocket(r): // a failed handshake, or an answer ReverseProxy cannot switch to (CA-05.4)
+				httpx.Error(w, r, http.StatusBadGateway, errWebSocket.Error())
+				return
 			case errors.Is(err, errDeadline): // CA-13.6
 				httpx.Error(w, r, http.StatusGatewayTimeout, "gateway timeout")
-				return
-			case errors.Is(err, errCircuitOpen): // CA-14.1
-				httpx.Error(w, r, http.StatusServiceUnavailable, "service unavailable")
 				return
 			}
 			httpx.Error(w, r, http.StatusBadGateway, "upstream unavailable") // CA-13.5

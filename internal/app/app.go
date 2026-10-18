@@ -119,13 +119,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, adminAddr str
 		Budgets:         resilience.NewBudgets(time.Now),
 		Breakers:        resilience.NewBreakers(time.Now),
 		Health:          snapshot,
+		Hijacked:        gateway.NewHijacked(),
 	}
 	metrics.Watch(gateway.Sources(tables, pipeline))
 	publicSrv, err := serve(ctx, fmt.Sprintf(":%d", cfg.Port), gateway.NewHandler(tables, pipeline, log), errc)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = publicSrv.Close() }()
+	defer func() { _ = publicSrv.Close(); pipeline.Hijacked.CloseAll() }() // Close leaves hijacked connections open
 	log.Info("gateway started", "port", cfg.Port, "admin_addr", adminAddr, "config_version", tables.Current().Version)
 
 	select {
