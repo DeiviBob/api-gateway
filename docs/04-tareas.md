@@ -1,9 +1,9 @@
 # Plan de tareas — API Gateway
 
-> Estado: APROBADO | Versión: 1.8 | Fecha: 2026-10-19
-> Basado en: 02-spec.md v1.8 · 03-arquitectura.md v1.8
+> Estado: APROBADO | Versión: 1.9 | Fecha: 2026-10-19
+> Basado en: 02-spec.md v1.9 · 03-arquitectura.md v1.9
 
-**Progreso:** 105 / 123 tareas (T y B)
+**Progreso:** 105 / 124 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -741,7 +741,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 - Decimotercera verificación: B-25 confirmada; B-23 no cerraba el body que gotea ni el WebSocket (H-48, H-49), que cierra B-27 (2026-10-18). Falta que la próxima `/verificar` lo confirme. Se suma otra condición: no declarar rutas con distinto `auth_type`, `auth_scopes` o `rate_limit_rpm` bajo el mismo prefijo estático hasta T-83 (C-05, H-50); T-83 quedó hecha el 2026-10-19, falta que la próxima `/verificar` lo confirme.
 - Decimocuarta verificación: B-27 y T-83 (caso de H-50) confirmadas contra el compose; se levanta la condición de exponer a internet. La condición de C-05 queda así: no declarar bajo el mismo prefijo estático rutas con distinto `auth_type`, `auth_scopes` o `rate_limit_rpm` cuyos patrones solo difieran después de una `}` o en la `/` final, hasta T-84 (H-57, H-61). Se suma otra: no usar `{` a mitad de segmento (`/v{n}`) en rutas protegidas mientras haya clientes con `REGISTER_TOKEN` que no sean de total confianza, hasta T-85 (H-58).
 - Decimoquinta verificación: T-84 y T-85 confirmadas contra el compose; se levantan las dos condiciones de la decimocuarta. Se suman dos, hasta T-88 y T-89 (C-08): no declarar, bajo el mismo prefijo estático, una ruta con texto entre dos `{…}` (`{a}.{b}`) o con `//` en el `path_pattern` junto a otra con distinto `auth_type` o `auth_scopes` (H-68, H-72); y no exponer a internet servicios con muchas rutas bajo un mismo prefijo sin un tope de largo de request delante, como el proxy o el balanceador (H-71).
-- Decimosexta verificación: T-88 y T-89 confirmadas contra el compose; se levantan las dos condiciones de la decimoquinta. Se suma una, hasta el `/cambio` de H-81 (en la v1.0, decidido por el usuario): no declarar en un mismo patrón una ruta `HEAD` con distinta auth que la `GET`, ni rutas por método con distinta auth delante de upstreams que aceptan override de método. H-82, H-83 y H-84 a H-86 quedan para la v1.1.
+- Decimosexta verificación: T-88 y T-89 confirmadas contra el compose; se levantan las dos condiciones de la decimoquinta. Se suma una, hasta T-90 (C-09, H-81; en la v1.0, decidido por el usuario): no declarar en un mismo patrón una ruta `HEAD` con distinta auth que la `GET`, ni rutas por método con distinta auth delante de upstreams que aceptan override de método. H-82, H-83 y H-84 a H-86 quedan para la v1.1.
 
 - [x] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
@@ -900,6 +900,14 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Hecho cuando: test de 8 192 bytes → pasa y de 8 193 → 414 sin llamar al upstream; test de integración del servidor real con 65 KiB de headers → 431; `BenchmarkLookup1000SharedPrefix` con un path de 8 KiB < 1 ms; la mutación del `>` por `>=` da rojo.
   - Depende de: —
   - Nota: `config.MaxPathBytes` (8 192) y `config.PublicMaxHeaderBytes` (64 KiB). `routeMatch` mide el path tal como llegó (`RawPath` o `EscapedPath`, sin query) antes de `Normalize` y responde 414 `uri too long`; el log de acceso y `requests_total` lo cuentan como cualquier respuesta. `publicServer` fija `MaxHeaderBytes`. Medido: `net/http` lee hasta unos 8 KiB más antes del 431 (4 KiB de margen propio más el buffer de `bufio`; con 61 440 cortó en 69 408 bytes de valor), así que el corte no es exacto al byte: se aclaró en CA-07.5 y el test usa 60 KiB → 200 y 80 KiB → 431. `BenchmarkLookup1000SharedPrefixLongPath` (8 KiB que no coinciden con ninguna ruta): 361 µs/op y 0 allocs; `TestRNF_01` suma ese caso. Mutaciones (`>=` y sin `MaxHeaderBytes`) en rojo. Sin atajos `ponytail:`.
+- [ ] **T-90** — HEAD como GET en RN-29 y 400 ante override de método · S · C-09
+  - Qué (H-81):
+    - `catalog/conflict.go`: `shareMethod` trata `HEAD` como `GET` (RN-29).
+    - `gateway`: después del 414 y antes de `Normalize`, 400 `method override not allowed` si hay `X-HTTP-Method-Override`, `X-HTTP-Method` o `X-Method-Override` (nombre en minúsculas y con `_` → `-`, como `isIdentityHeader`) o si un `POST` trae `_method` en la query (CA-07.6). Sin lookup ni upstream; log y métrica como cualquier respuesta.
+  - Cubre: CA-07.6, RN-29, CA-16.14, CA-18.11
+  - Archivos: `internal/catalog/conflict.go`, `internal/gateway/routematch.go` (o donde está el 414), tests
+  - Hecho cuando: unitarios del 400 con las tres variantes, en mayúsculas, con `_`, con valor vacío, `POST /x?_method=DELETE` → 400 y `GET /x?_method=DELETE` → pasa, sin llamar al upstream y con `requests_total{status="400"}`; `shareMethod` con `HEAD` contra `GET`; integración: `/r/{id}` `jwt` `[GET]` + `/r/{id}` `none` `[HEAD]` → 409 por POST y por PATCH de `allowed_methods`, y `register` con un spec que trae `head` `none` junto a `get` `jwt` → 409 sin cambios; `[HEAD]` y `[GET]` con la misma auth → 201.
+  - Depende de: —
 
 ## Cobertura de criterios de aceptación
 
@@ -917,6 +925,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-06.1 – CA-06.6 | T-24 |
 | CA-07.1 – CA-07.3 | T-24 |
 | CA-07.4, CA-07.5 | T-89 |
+| CA-07.6 | T-90 |
 | CA-08.1, 08.4, 08.5, 08.6 | T-27 |
 | CA-08.2, 08.3, 08.7 | T-28 (CA-08.5 con JWKS también T-28) |
 | CA-09.1 – CA-09.9 | T-31 |
@@ -939,7 +948,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-16.9 | T-73 (también T-85) |
 | CA-16.10 – CA-16.12 | T-77 (CA-16.12 también T-86) |
 | CA-16.13 | T-86 |
-| CA-16.14 | T-88 |
+| CA-16.14 | T-88, T-90 |
 | CA-17.1, 17.4, 17.5 | T-10 |
 | CA-17.2, 17.3, 17.6 | T-20 |
 | CA-17.7 – CA-17.11 | T-21 (CA-17.7 y CA-17.9 también T-88) |
@@ -947,7 +956,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-18.3 | T-16, T-17 |
 | CA-18.4, 18.5 | T-17 |
 | CA-18.10 | T-16, T-17 |
-| CA-18.11 | T-88 |
+| CA-18.11 | T-88, T-90 |
 | CA-19.1 – CA-19.4 | T-18 |
 | CA-19.5 | T-22 |
 | CA-20.1 – CA-20.4 | T-19 |
@@ -1023,3 +1032,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.7 | 2026-10-19 | Detalle: se agrega B-31 (DSN con parámetros de pgxpool rompe las migraciones), encontrado en T-82. |
 | 1.8 | 2026-10-19 | C-08 (decimoquinta verificación, NO APTO): se agregan T-88 (rutas ambiguas, discovery por forma y patrones limpios: H-68, H-70, H-72, H-75 b) y T-89 (414 y 431: H-71); la B-33 propuesta queda dentro de T-88; condición de entrega de la decimoquinta; referencia a spec v1.8 y arquitectura v1.8. |
 | 1.8 | 2026-10-19 | Detalle: decimosexta `/verificar` (NO APTO): se agregan B-33 (H-79) y B-34 (H-80), que reusan los ids libres (la B-33 de la decimoquinta quedó dentro de T-88); H-81 sube a Alto y va a la v1.0 por `/cambio`; H-82, H-83 y H-84 a H-86 van a la v1.1; nueva condición de entrega; se corrige el progreso. |
+| 1.9 | 2026-10-19 | C-09: se agrega T-90 (Fase 8, H-81: HEAD como GET en RN-29 y 400 ante override de método); la condición de entrega de H-81 rige hasta T-90; referencia a spec v1.9 y arquitectura v1.9. |

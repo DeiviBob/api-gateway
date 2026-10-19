@@ -128,7 +128,7 @@ El semiabierto con un POST que gotea y un GET abandonado (H-79) no se probó en 
 | H-81 | Alto | La auth por método de RN-29 no ve que HEAD corre el handler de GET en `net/http`, Express o Spring, ni los overrides de método. `/r/{id}` `none` `[HEAD]` junto a `jwt` `[GET]` se acepta, y un HEAD anónimo ejecuta el GET. Igual con `none` `[POST]` frente a `jwt` `[DELETE]` y `X-HTTP-Method-Override` o `_method`. También puede venir del spec de un servicio | Manual §3 (201 y HEAD → 200 sin token); `conflict.go:183`, `weight.go:55`; auditor | `/cambio` en la v1.0 (decisión del usuario): en RN-29, HEAD comparte método con GET; borrar los headers de override en el proxy; documentar `_method` como riesgo |
 | H-82 | Medio | RN-29 acepta rutas ambiguas sin métodos en común, pero CA-01.11 elige el patrón antes del método, así que una de ellas queda inalcanzable. Por ejemplo, `/r/{a}-{b}` `none` `[POST]` junto a `/r/{id}` `jwt` `[GET]`: `POST /r/1-2` → 404. Falla cerrado (no es un bypass), pero el admin recibe 201 por una ruta que no anda | Manual §3; `scratchpad/v16/rev/h2_test.go` (POST → `false`); revisor de tests | `/cambio`: 409 también sin métodos en común si una de las dos queda tapada, o que el lookup siga al siguiente patrón con otro método solo entre rutas ambiguas |
 | H-83 | Medio | Costo de las escrituras con el lock global tomado. `checkAmbiguity` compara todas las rutas del servicio contra todas, y en POST/PATCH también; `syncDiscovered` es cuadrático y llama a `PatternShape` por par. Con la escala de RNF-01 (1 000 rutas) son de 14 a 23 ms, pero el catálogo total no tiene tope, y con 10 000 o 50 000 rutas cada escritura retiene `config_state` de 0,3 a 3 s (RNF-02). D-24 subestima el costo | Benchmarks del auditor (`scratchpad/v16/bench/`); `conflict.go:153-178`, `sync.go:84-86` | Agrupar por el primer segmento literal y precalcular las formas; corregir D-24. Medir con un benchmark de integración con 10 000 rutas |
-| H-84 | Medio | Huecos de test de C-08 (el código cumple, salvo H-79 y H-80): RN-29 con servicios inactivos, scopes como conjunto, concurrencia (S-35), rutas de antes de C-08, PATCH de `path_pattern`/`allowed_methods`/scopes, duplicados del discovery, `path_pattern` fijado en `updateDiscovered`, orden de CA-07.4 (`./` largo → 414, `%2F` largo → 414 y la métrica), CA-07.5 con la línea de request y `MaxHeaderBytes` leído directo, `}` en CA-16.4, relevo seguido de `Abandoned` en el breaker y el comentario de mayúsculas | Revisor de tests (mutaciones por lectura) y revisor general | Tarea de tests (T-90, junto con H-73 y H-74) |
+| H-84 | Medio | Huecos de test de C-08 (el código cumple, salvo H-79 y H-80): RN-29 con servicios inactivos, scopes como conjunto, concurrencia (S-35), rutas de antes de C-08, PATCH de `path_pattern`/`allowed_methods`/scopes, duplicados del discovery, `path_pattern` fijado en `updateDiscovered`, orden de CA-07.4 (`./` largo → 414, `%2F` largo → 414 y la métrica), CA-07.5 con la línea de request y `MaxHeaderBytes` leído directo, `}` en CA-16.4, relevo seguido de `Abandoned` en el breaker y el comentario de mayúsculas | Revisor de tests (mutaciones por lectura) y revisor general | Tarea de tests en la v1.1, junto con H-73 y H-74 |
 | H-85 | Bajo | Bordes del 414: (a) el largo se mide sobre `EscapedPath()` cuando `RawPath` está vacío, así que 3 001 `"` crudos (9 001 escapados) dan 414; (b) el preflight CORS responde antes del 414; (c) logs y spans guardan el path completo, hasta unos 64 KiB, también en los 414; (d) `Normalize` con 8 KiB de `%22` cuesta 411 µs y 2 750 allocs (`Fprintf` por byte, sin `Grow`) | Auditor de rendimiento y revisor; `routematch.go:28`, `server.go:69-71`, `logging.go:46,63`, `normalize.go:30-47` | Medir sobre `RequestURI` sin la query; el chequeo antes de `cors` y `logging`, o truncar el path a 1 KiB en logs y spans; hex a mano en `Normalize` |
 | H-86 | Bajo | Varios: (a) `auth_scopes` con repetidos (`["a","a"]` contra `["a"]`) dan un 409 falso; (b) `cleanSegments` sobra en `validHealthPath`; (c) un `pool_max_conns` en el DSN se acepta pero el pool queda en 12 sin aviso; (d) los 409 le muestran al token `register` nombres y patrones de otros servicios; (e) el rate limit usa la IPv6 completa, así que un /64 nunca llega al tope; (f) un cliente lento con el probe deja los POST en 503 hasta el `ReadTimeout` | Revisor, auditor de seguridad, manual §3 | (a) `slices.Compact`; (b) sacarlo; (c) WARN o anotarlo en `.env.example`; (d) 409 sin detalle para `register`; (e) `/cambio`: clave por /64; (f) se ve con H-79 |
 
@@ -140,9 +140,9 @@ El semiabierto con un POST que gotea y un GET abandonado (H-79) no se probó en 
 | H-70, H-75 b | — | Cerrados por T-88 (409 contra el compose y `TestCA_17_7_Renamed…`). Lo que queda con datos viejos pasa a H-80 |
 | H-71 | — | Cerrado por T-89 (414, 431 y benchmark de 8 KiB) |
 | B-31 | — | Cerrado (`gateway-2` arranca con `pool_max_conns`) |
-| H-73, H-74 | Medio | Siguen. T-90 no se creó |
+| H-73, H-74 | Medio | Siguen; van con H-84 a la v1.1 |
 | H-75 a | Medio | Sigue (necesita `/cambio` o riesgo aceptado) |
-| H-76, H-77, H-78 | Bajo | Siguen. T-91 no se creó |
+| H-76, H-77, H-78 | Bajo | Siguen; van a la v1.1 |
 | H-64 | Medio | Parcial; sigue el lookup de API key antes del rate limit |
 | H-34, H-35, H-37 a H-39, H-42, H-43, H-46 | Medio | Siguen. H-38 y H-46 esperan la decisión del usuario |
 | H-05, H-06, H-10, H-11, H-13, H-15, H-16, H-18 a H-21, H-23 a H-26, H-44, H-45, H-47 | Bajo/Medio | Siguen como estaban |
@@ -164,11 +164,11 @@ El semiabierto con un POST que gotea y un GET abandonado (H-79) no se probó en 
 |---|---|---|---|
 | B-33 | H-79 | Alto (❌ de CA-14.2) | v1.0 |
 | B-34 | H-80 | Medio | v1.0 |
-| `/cambio` de RN-29 (métodos) | H-81 | Alto | v1.0 |
+| T-90 (C-09) | H-81 | Alto | v1.0 |
 | — | H-82, H-83, H-84, H-85, H-86 | Medio/Bajo | v1.1 |
 
-B-33 y B-34 quedaron en `docs/04-tareas.md`. La tarea de H-81 la crea el `/cambio`. Para volver a APTO: B-33 hecha y el `/cambio` de H-81 implementado; B-34 entra en la v1.0 por decisión del usuario. H-73 a H-78 siguen como estaban.
+B-33 y B-34 quedaron en `docs/04-tareas.md`. La tarea de H-81 es T-90 (C-09). Para volver a APTO: B-33 y T-90 hechas; B-34 entra en la v1.0 por decisión del usuario. H-73 a H-78 siguen como estaban.
 
 **Condiciones de entrega:**
 - Se levantan las de la decimoquinta (H-68, H-72 y H-71): T-88 y T-89 quedaron confirmadas contra el compose.
-- Se suma: no declarar en un mismo patrón una ruta `HEAD` con distinta auth que la `GET`, ni rutas por método con distinta auth delante de upstreams que aceptan override de método. Rige hasta el `/cambio` de H-81.
+- Se suma: no declarar en un mismo patrón una ruta `HEAD` con distinta auth que la `GET`, ni rutas por método con distinta auth delante de upstreams que aceptan override de método. Rige hasta T-90 (C-09).
