@@ -47,7 +47,7 @@ func BenchmarkLookup1000SharedPrefix(b *testing.B) {
 	}
 }
 
-// RNF-01: p99 of the lookup stays under 1 ms with 1 000 routes, without allocating.
+// RNF-01: p99 of the lookup stays under 1 ms with 1 000 routes, without allocating (×raceSlowdown under -race).
 func TestRNF_01_LookupP99(t *testing.T) {
 	for name, c := range map[string]struct {
 		tbl  *Table
@@ -66,8 +66,8 @@ func TestRNF_01_LookupP99(t *testing.T) {
 			d[i] = time.Since(start)
 		}
 		slices.Sort(d)
-		if p99 := d[len(d)*99/100]; p99 >= time.Millisecond {
-			t.Errorf("%s: p99 = %v", name, p99)
+		if p99 := d[len(d)*99/100]; p99 >= raceSlowdown*time.Millisecond {
+			t.Errorf("%s: p99 = %v (budget %v)", name, p99, raceSlowdown*time.Millisecond)
 		}
 	}
 }
