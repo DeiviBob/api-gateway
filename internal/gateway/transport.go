@@ -60,14 +60,12 @@ type transport struct {
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Context().Value(matchKey{}).(match).route
-	var pending func() bool
 	if req.Body != nil && req.Body != http.NoBody {
-		cb := &clientBody{ReadCloser: req.Body}
-		req.Body, pending = cb, cb.waiting
+		req.Body = &clientBody{ReadCloser: req.Body}
 	}
-	done, err := t.breakers.AllowPending(r.ServiceID, resilience.BreakerParams{
+	done, err := t.breakers.Allow(r.ServiceID, resilience.BreakerParams{
 		MaxFailures: r.CBMaxFailures, Cooldown: time.Duration(r.CBCooldownSeconds) * time.Second,
-	}, pending)
+	})
 	if err != nil { // CA-14.1: the upstream is not called
 		t.metrics.UpstreamError(r.ServiceName, obs.ReasonCircuitOpen)
 		return nil, errCircuitOpen
@@ -331,7 +329,7 @@ func stall(req *http.Request) {
 
 // waiting reports whether the transport is waiting for the client's body: in a read, or between two reads
 // of a body that has not ended. An upstream that stops reading leaves the last read far behind, and one
-// not yet connected has not read at all; neither holds a half-open probe open for others (B-30, B-32).
+// not yet connected has not read at all.
 func (b *clientBody) waiting() bool {
 	return b.reading.Load() || !b.ended.Load() && time.Since(time.Unix(0, b.lastRead.Load())) < readGap
 }
