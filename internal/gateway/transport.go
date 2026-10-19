@@ -39,6 +39,13 @@ var (
 	errExhausted   = errors.New("upstream attempts exhausted")
 )
 
+// What ErrorHandler turns into 400 `invalid request body` and 408 `request timeout`: the client's body
+// failed or stalled, which says nothing about the upstream (B-27).
+var (
+	errClientBody     = errors.New("client body")
+	errClientBodySlow = errors.New("client body too slow")
+)
+
 // transport is the proxy's RoundTripper: each attempt picks an instance, has its own timeout and
 // reports to the passive ejection; failed attempts are retried within the request deadline (HU-13).
 type transport struct {
@@ -53,6 +60,9 @@ type transport struct {
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Context().Value(matchKey{}).(match).route
+	if req.Body != nil && req.Body != http.NoBody {
+		req.Body = &clientBody{ReadCloser: req.Body}
+	}
 	done, err := t.breakers.Allow(r.ServiceID, resilience.BreakerParams{
 		MaxFailures: r.CBMaxFailures, Cooldown: time.Duration(r.CBCooldownSeconds) * time.Second,
 	})
@@ -64,17 +74,17 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return t.webSocket(req, r, done)
 	}
 	t.budgets.Request(r.ServiceID)
-	if req.Body != nil && req.Body != http.NoBody {
-		req.Body = &clientBody{ReadCloser: req.Body}
-	}
-	ctx, cancel := context.WithTimeout(req.Context(), t.deadline)
+	// The deadline checks the client's body before it cancels, which a context's own timer cannot.
+	ctx, cancel := context.WithCancelCause(req.Context())
+	deadline := time.AfterFunc(t.deadline, func() { stall(req); cancel(context.DeadlineExceeded) })
+	stop := func() { deadline.Stop(); cancel(nil) }
 	resp, err := t.attempts(req.WithContext(ctx), r)
 	done(outcome(req, resp, err))
 	if err != nil {
-		cancel()
+		stop()
 		return nil, err
 	}
-	resp.Body = &cancelBody{resp.Body, cancel} // the deadline also covers reading the body
+	resp.Body = &cancelBody{resp.Body, stop} // the deadline also covers reading the body
 	return resp, nil
 }
 
@@ -90,7 +100,7 @@ func (t *transport) attempts(req *http.Request, r *routing.Route) (*http.Respons
 		body, err = io.ReadAll(req.Body)
 		_ = req.Body.Close()
 		if err != nil {
-			return nil, fmt.Errorf("read request body: %w", err)
+			return nil, fmt.Errorf("%w: %w", errClientBody, err)
 		}
 	default:
 		total = 1
@@ -180,7 +190,7 @@ func failReason(resp *http.Response, err error) string {
 
 // deadlineHit tells the request deadline apart from the client going away.
 func (t *transport) deadlineHit(req *http.Request) bool {
-	return errors.Is(req.Context().Err(), context.DeadlineExceeded)
+	return errors.Is(context.Cause(req.Context()), context.DeadlineExceeded)
 }
 
 // retryStatus are the answers worth another attempt (fuente §7.2).
@@ -234,7 +244,7 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 	spanCtx, span := startSpan(req.Context(), "upstream", trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("gateway.instance", inst)))
 	ctx, cancel := context.WithCancel(spanCtx)
-	timer := time.AfterFunc(attemptTimeout(r), cancel)
+	timer := time.AfterFunc(attemptTimeout(r), func() { stall(req); cancel() })
 	out := req.Clone(ctx)
 	(&httputil.ProxyRequest{Out: out}).SetURL(target)
 	obs.Propagator.Inject(ctx, propagation.HeaderCarrier(out.Header))
@@ -277,25 +287,37 @@ func attemptTimeout(r *routing.Route) time.Duration {
 }
 
 // clientBody remembers the first error reading the client's body (MaxBytesError, a cut connection,
-// the server's ReadTimeout), which the upstream transport would otherwise return as its own.
+// the server's ReadTimeout, a stall), which the upstream transport would otherwise return as its own.
 type clientBody struct {
 	io.ReadCloser
-	err atomic.Pointer[error]
+	err     atomic.Pointer[error]
+	reading atomic.Bool // the upstream transport waits for the client's next bytes
 }
 
 func (b *clientBody) Read(p []byte) (int, error) {
+	b.reading.Store(true)
 	n, err := b.ReadCloser.Read(p)
+	b.reading.Store(false)
 	if err != nil && err != io.EOF { //nolint:errorlint // Read returns io.EOF itself, never wrapped
 		b.err.CompareAndSwap(nil, &err)
 	}
 	return n, err
 }
 
-// clientBodyErr is the error reading req's client body, or nil.
+// stall blames the client when time runs out while the upstream transport waits for its body: a body
+// that trickles in stays under the server's ReadTimeout and never fails a read (B-27). An upstream that
+// stops reading blocks the transport on the write instead, so it still fails.
+func stall(req *http.Request) {
+	if b, ok := req.Body.(*clientBody); ok && b.reading.Load() {
+		b.err.CompareAndSwap(nil, &errClientBodySlow)
+	}
+}
+
+// clientBodyErr is the error reading req's client body, wrapping errClientBody, or nil.
 func clientBodyErr(req *http.Request) error {
 	if b, ok := req.Body.(*clientBody); ok {
 		if err := b.err.Load(); err != nil {
-			return *err
+			return fmt.Errorf("%w: %w", errClientBody, *err)
 		}
 	}
 	return nil

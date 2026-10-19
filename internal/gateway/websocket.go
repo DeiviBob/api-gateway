@@ -34,6 +34,10 @@ func isWebSocket(r *http.Request) bool {
 func (t *transport) webSocket(req *http.Request, r *routing.Route, done func(resilience.Outcome)) (*http.Response, error) {
 	resp, err := t.attempt(req, r, t.bal.pick(r, ""))
 	done(outcome(req, resp, err))
+	if err := clientBodyErr(req); err != nil { // B-27
+		closeBody(resp)
+		return nil, err
+	}
 	if reason := failReason(resp, err); reason != "" && req.Context().Err() == nil {
 		t.metrics.UpstreamError(r.ServiceName, reason)
 	}

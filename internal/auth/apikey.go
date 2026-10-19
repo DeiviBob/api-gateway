@@ -38,6 +38,9 @@ func (p *apiKeyProvider) Authenticate(r *http.Request, rt *routing.Route) (Ident
 	if key == "" {
 		return Identity{}, Unauthorized("missing API key")
 	}
+	if !apikeys.WellFormed(key) { // the same answer as an unknown key, without a lookup (H-41)
+		return Identity{}, Unauthorized("invalid API key")
+	}
 	rec, err := p.keys.Lookup(r.Context(), apikeys.Hash(key))
 	switch {
 	case err != nil:

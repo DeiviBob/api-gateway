@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,21 @@ type validationError string
 
 func (e validationError) Error() string        { return string(e) }
 func (e validationError) Is(target error) bool { return target == ErrInvalid }
+
+// ErrForbidden marks what the register token may not do to a service (RN-28); the admin layer maps it to 403.
+var ErrForbidden = errors.New("forbidden")
+
+type forbiddenError string
+
+const errUpstreamChange = forbiddenError("upstream_url change needs admin")
+
+func (e forbiddenError) Error() string        { return "forbidden: " + string(e) }
+func (e forbiddenError) Is(target error) bool { return target == ErrForbidden }
+
+const (
+	adminActor        = "admin"  // the audit actor of ADMIN_TOKEN (RN-06), the only one without the limits of RN-28
+	deactivatedManual = "manual" // deactivated_by of an admin's deactivation (RN-07)
+)
 
 // RegisterInput is the body of POST /gateway/register. Pointers distinguish "not sent" from zero:
 // a re-register only updates what was sent (CA-16.5).
@@ -134,10 +150,17 @@ func NewRegistry(b db.Beginner, maxBodyBytes int64) *Registry {
 
 // Register creates or updates a service in one transaction: the change, the new config version,
 // the pg_notify and the audit row (RN-16, CA-16.8). The caller reloads the route table afterwards.
-// The spec is downloaded before the transaction, so a failure changes nothing (CA-17.5).
+// The spec is downloaded before the transaction, so a failure changes nothing (CA-17.5). An actor other
+// than admin gets the limits of RN-28.
 func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, requestID string) (RegisterResult, error) {
 	if err := in.validate(); err != nil {
 		return RegisterResult{}, err
+	}
+	limited := actor != adminActor
+	if limited { // before the download, so a URL about to be refused is never fetched (H-13); the transaction checks again
+		if err := r.checkUpstreamURL(ctx, in); err != nil {
+			return RegisterResult{}, err
+		}
 	}
 	var found []DiscoveredRoute
 	discovered := in.AutoDiscover == nil || *in.AutoDiscover
@@ -154,9 +177,30 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 	var res RegisterResult
 	err := db.InTx(ctx, r.DB, func(tx pgx.Tx) error {
 		var before []byte // stays nil for a new service
-		err := tx.QueryRow(ctx, `SELECT to_jsonb(s.*) FROM services s WHERE name = $1 FOR UPDATE`, in.Name).Scan(&before)
+		var oldID, oldURL, deactivatedBy string
+		err := tx.QueryRow(ctx, `SELECT to_jsonb(s.*), s.id, s.upstream_url, COALESCE(s.deactivated_by, '')
+			FROM services s WHERE name = $1 FOR UPDATE`, in.Name).Scan(&before, &oldID, &oldURL, &deactivatedBy)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("catalog: lock service %q: %w", in.Name, err)
+		}
+		// The config_state lock comes before reading the other services, so the overlaps compared below
+		// cannot change under this register (S-35).
+		if res.Version, err = bumpVersion(ctx, tx); err != nil {
+			return err
+		}
+		var overlapped []string
+		if limited && before != nil {
+			switch {
+			case oldURL != in.UpstreamURL:
+				return errUpstreamChange
+			case deactivatedBy == deactivatedManual:
+				return forbiddenError("service deactivated by an admin")
+			}
+			own, others, err := loadPrefixes(ctx, tx, oldID)
+			if err != nil {
+				return err
+			}
+			overlapped = overlapping(own, others)
 		}
 		var id, prefix string // prefix is the effective one: sent or stored (CA-16.5)
 		var after []byte
@@ -173,10 +217,18 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM routes WHERE service_id = $1`, id).Scan(&res.Routes); err != nil {
 			return fmt.Errorf("catalog: count routes: %w", err)
 		}
-		if res.Version, err = bumpVersion(ctx, tx); err != nil {
+		own, others, err := loadPrefixes(ctx, tx, id)
+		if err != nil {
 			return err
 		}
-		if err := checkPrefixConflicts(ctx, tx, id); err != nil {
+		if limited {
+			for _, name := range overlapping(own, others) {
+				if !slices.Contains(overlapped, name) {
+					return forbiddenError(fmt.Sprintf("canary with service %q needs admin", name))
+				}
+			}
+		}
+		if err := conflictWith(own, others); err != nil {
 			return err
 		}
 		res.AuditID, err = audit.Write(ctx, tx, audit.Entry{
@@ -189,6 +241,23 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 		return RegisterResult{}, err
 	}
 	return res, nil
+}
+
+// checkUpstreamURL refuses, for the register token, a new upstream_url for an existing service (CA-16.10).
+func (r *Registry) checkUpstreamURL(ctx context.Context, in RegisterInput) error {
+	return db.InTx(ctx, r.DB, func(tx pgx.Tx) error {
+		var stored string
+		err := tx.QueryRow(ctx, `SELECT upstream_url FROM services WHERE name = $1`, in.Name).Scan(&stored)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("catalog: read service %q: %w", in.Name, err)
+		case stored != in.UpstreamURL:
+			return errUpstreamChange
+		}
+		return nil
+	})
 }
 
 // bumpVersion raises the global config version and notifies the other instances; the notification

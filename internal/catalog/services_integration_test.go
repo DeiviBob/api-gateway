@@ -100,7 +100,7 @@ func TestCA_20_3_ReRegisterReactivatesManualDeactivation(t *testing.T) {
 	if _, err := r.DeactivateService(ctx, "orders", "admin", "r"); err != nil {
 		t.Fatal(err)
 	}
-	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
+	registerBy(t, pool, "admin", catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"}) // only admin revives it (C-06)
 	var active bool
 	var by *string
 	if err := pool.QueryRow(ctx, `SELECT is_active, deactivated_by FROM services WHERE name = 'orders'`).Scan(&active, &by); err != nil ||

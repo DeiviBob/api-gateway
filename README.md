@@ -44,6 +44,10 @@ curl -X POST localhost:9090/gateway/register \
 
 El gateway descarga `http://host.docker.internal:3000/openapi.json` y crea una ruta por operación.
 
+`REGISTER_TOKEN` es uno solo para todos los servicios, así que con él un re-registro no puede cambiar el `upstream_url` de un servicio, no reactiva uno desactivado por un admin y no comparte un prefijo con otro servicio si antes no lo compartía: los tres casos dan 403. Con `ADMIN_TOKEN` no hay límites.
+
+Por eso, un canary entre dos servicios lo abre un admin: registrá la v2 la primera vez con `ADMIN_TOKEN` (con `"initial_weight":0` no recibe tráfico hasta que le subas el peso con `PATCH /gateway/routes/<id>/weight`). Desde ahí, la v2 se re-registra sola con `REGISTER_TOKEN` en cada arranque.
+
 ## Autenticación
 
 Cada ruta declara su `auth_type` (`x-gateway-auth` en el OpenAPI; si falta, `jwt`):

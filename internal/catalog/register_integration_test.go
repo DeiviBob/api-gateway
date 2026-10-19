@@ -24,10 +24,16 @@ func ptr[T any](v T) *T { return &v }
 
 func register(t *testing.T, pool *pgxpool.Pool, in catalog.RegisterInput) catalog.RegisterResult {
 	t.Helper()
+	return registerBy(t, pool, "register", in)
+}
+
+// registerBy registers as actor: admin for what the register token may not do (RN-28).
+func registerBy(t *testing.T, pool *pgxpool.Pool, actor string, in catalog.RegisterInput) catalog.RegisterResult {
+	t.Helper()
 	if in.AutoDiscover == nil { // these tests have no upstream serving an OpenAPI
 		in.AutoDiscover = ptr(false)
 	}
-	res, err := catalog.NewRegistry(pool, 1<<20).Register(context.Background(), in, "register", "req-1")
+	res, err := catalog.NewRegistry(pool, 1<<20).Register(context.Background(), in, actor, "req-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +102,7 @@ func TestCA_16_5_ReRegisterUpdatesSentFieldsAndReactivates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		register(t, pool, catalog.RegisterInput{Name: "echo", UpstreamURL: "http://new:1"})
+		registerBy(t, pool, "admin", catalog.RegisterInput{Name: "echo", UpstreamURL: "http://new:1"}) // C-06: a new URL and a manual reactivation
 		var url, health string
 		var active bool
 		var deact *string
@@ -125,7 +131,7 @@ func TestCA_16_8_And_23_1_VersionNotifyAndAuditInSameTx(t *testing.T) {
 	}
 
 	register(t, pool, catalog.RegisterInput{Name: "echo", UpstreamURL: "http://echo:1"})
-	register(t, pool, catalog.RegisterInput{Name: "echo", UpstreamURL: "http://echo:2"})
+	registerBy(t, pool, "admin", catalog.RegisterInput{Name: "echo", UpstreamURL: "http://echo:2"})
 
 	var version int64
 	if err := pool.QueryRow(ctx, "SELECT version FROM config_state").Scan(&version); err != nil || version != 2 {
@@ -160,7 +166,7 @@ func TestCA_16_8_And_23_1_VersionNotifyAndAuditInSameTx(t *testing.T) {
 	}
 	want := []row{
 		{"register", "service.register", "echo", "http://echo:1", "ok", "req-1", true},
-		{"register", "service.register", "echo", "http://echo:2", "ok", "req-1", false},
+		{"admin", "service.register", "echo", "http://echo:2", "ok", "req-1", false},
 	}
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("audit = %+v", got)
@@ -327,7 +333,8 @@ func TestCA_17_6_InvalidExtensionChangesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	url := openapiServer(t, `{"paths":{"/a":{"get":{}},"/b":{"post":{"x-gateway-timeout":-5}}}}`)
-	_, err := catalog.NewRegistry(pool, 1<<20).Register(ctx, catalog.RegisterInput{Name: "orders", UpstreamURL: url}, "register", "r")
+	// admin: with the register token the new upstream_url is refused before the download (RN-28).
+	_, err := catalog.NewRegistry(pool, 1<<20).Register(ctx, catalog.RegisterInput{Name: "orders", UpstreamURL: url}, "admin", "r")
 	if !errors.Is(err, catalog.ErrDiscovery) || err.Error() != "registration failed: invalid x-gateway-timeout in POST /b" {
 		t.Fatalf("err = %v", err)
 	}

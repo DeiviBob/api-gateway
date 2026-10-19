@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -40,6 +41,9 @@ type Store struct {
 	Log   *slog.Logger
 
 	cacheDown atomic.Bool // Redis failed: a dead Redis logs once instead of on every request
+
+	usedMu sync.Mutex
+	used   map[string]time.Time // last use of each key since the last write (RunTouches)
 }
 
 // NewStore builds a Store on the real clock.

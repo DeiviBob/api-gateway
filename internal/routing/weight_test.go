@@ -48,20 +48,49 @@ func TestCA_02_1_SplitByWeight(t *testing.T) {
 	if got["deep"] != 0 || got[""] != 0 {
 		t.Errorf("draws went elsewhere: %v", got)
 	}
-	// Placeholders do not split a group: the static prefix is what counts (RN-01).
+}
+
+func TestCA_02_1_OnlyTheSamePatternCompetes(t *testing.T) {
+	// C-05: the names of the placeholders do not count, the shape of the pattern does.
+	tbl := seeded(NewTable(1, []catalog.Route{weighted("a", "/u/{id}", 50), weighted("b", "/u/{userId}", 50)}))
+	if got := draws(tbl, "GET", "/u/1", 1000); got["a"] < 400 || got["b"] < 400 {
+		t.Errorf("same pattern must split: %v", got)
+	}
+	// Same static prefix, different pattern: the more specific one takes everything it matches (H-50).
 	tbl = seeded(NewTable(1, []catalog.Route{weighted("a", "/u/{id}", 50), weighted("b", "/u/{x}/y", 50)}))
-	if got := draws(tbl, "GET", "/u/1/y", 1000); got["a"] == 0 || got["b"] == 0 {
-		t.Errorf("same static prefix must compete: %v", got)
+	if got := draws(tbl, "GET", "/u/1/y", 1000); got["b"] != 1000 {
+		t.Errorf("most specific pattern must win: %v", got)
+	}
+	if got := draws(tbl, "GET", "/u/1", 1000); got["a"] != 1000 {
+		t.Errorf("/u/{id} must keep the rest: %v", got)
+	}
+	// A group split by weight keeps working when another pattern with the same prefix sits between its routes.
+	tbl = seeded(NewTable(1, []catalog.Route{
+		weighted("v1", "/u/{id}", 50), weighted("o", "/u/{id}/orders", 50), weighted("v2", "/u/{id}", 50),
+	}))
+	if got := draws(tbl, "GET", "/u/1", 1000); got["v1"] == 0 || got["v2"] == 0 || got["o"] != 0 {
+		t.Errorf("both versions of /u/{id} must get traffic and only them: %v", got)
+	}
+	if got := draws(tbl, "GET", "/u/1/orders", 1000); got["o"] != 1000 {
+		t.Errorf("/u/{id}/orders: %v", got)
 	}
 }
 
 func TestCA_02_1_GroupSurvivesInterleavedPrefix(t *testing.T) {
-	// B-24: another prefix of the same length between the two versions must not split the group.
-	tbl := seeded(NewTable(1, []catalog.Route{
-		weighted("v1", "/api/v1/users", 50), weighted("o", "/api/v1/items", 50), weighted("v2", "/api/v1/users", 50),
-	}))
-	if got := draws(tbl, "GET", "/api/v1/users", 1000); got["v1"] == 0 || got["v2"] == 0 {
-		t.Errorf("both versions must get traffic: %v", got)
+	// B-24: another prefix of the same length between the two versions must not split the group, whatever
+	// the order of the input or the ids (H-53: a sort by id, or a group by length, must fail this).
+	routes := []catalog.Route{
+		weighted("a", "/api/v1/users", 50), weighted("b", "/api/v1/items", 50), weighted("c", "/api/v1/users", 50),
+	}
+	for _, order := range [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		in := []catalog.Route{routes[order[0]], routes[order[1]], routes[order[2]]}
+		tbl := seeded(NewTable(1, in))
+		if got := draws(tbl, "GET", "/api/v1/users", 1000); got["a"] < 400 || got["c"] < 400 || got["b"] != 0 || got[""] != 0 {
+			t.Errorf("order %v, users: %v", order, got)
+		}
+		if got := draws(tbl, "GET", "/api/v1/items", 1000); got["b"] != 1000 {
+			t.Errorf("order %v, items: %v", order, got)
+		}
 	}
 }
 

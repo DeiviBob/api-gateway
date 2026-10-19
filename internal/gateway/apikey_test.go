@@ -13,8 +13,11 @@ import (
 
 type oneKey struct{}
 
+// k1 is the only key oneKey knows; gw_ + 64 hex, as RN-12 generates them.
+var k1 = "gw_" + apikeys.Hash("k1")
+
 func (oneKey) Lookup(_ context.Context, hash string) (apikeys.Record, error) {
-	if hash != apikeys.Hash("gw_k1") {
+	if hash != apikeys.Hash(k1) {
 		return apikeys.Record{}, nil
 	}
 	return apikeys.Record{Found: true, ID: "k1", Name: "partner", IsActive: true}, nil
@@ -30,23 +33,23 @@ func TestCA_09_6_APIKeyQueryParamNotForwarded(t *testing.T) {
 		catalog.Route{ID: "k", PathPattern: "/k", AuthType: catalog.AuthAPIKey, UpstreamURL: url},
 		catalog.Route{ID: "n", PathPattern: "/n", AuthType: catalog.AuthNone, UpstreamURL: url})
 	for in, want := range map[string]string{
-		"/k/x?api_key=gw_k1":                 "/k/x",
-		"/k/x?a=1&api_key=gw_k1&b=%2F2":      "/k/x?a=1&b=%2F2",
-		"/k/x?api%5Fkey=gw_k1&api_key=gw_k1": "/k/x",
-		"/n/x?api_key=other&a=1":             "/n/x?api_key=other&a=1", // only apikey routes consume it
+		"/k/x?api_key=" + k1:                      "/k/x",
+		"/k/x?a=1&api_key=" + k1 + "&b=%2F2":      "/k/x?a=1&b=%2F2",
+		"/k/x?api%5Fkey=" + k1 + "&api_key=" + k1: "/k/x",
+		"/n/x?api_key=other&a=1":                  "/n/x?api_key=other&a=1", // only apikey routes consume it
 	} {
 		w := do(h, "GET", in)
 		if w.Code != http.StatusTeapot || got.URI != want {
 			t.Errorf("%s: %d, upstream got %q, want %q", in, w.Code, got.URI, want)
 		}
 	}
-	if w := do(h, "GET", "/k/x", func(r *http.Request) { r.Header.Set("X-API-Key", "gw_k1") }); w.Code != http.StatusTeapot {
+	if w := do(h, "GET", "/k/x", func(r *http.Request) { r.Header.Set("X-API-Key", k1) }); w.Code != http.StatusTeapot {
 		t.Errorf("header key: %d", w.Code)
 	}
 	if w := do(h, "GET", "/k/x?api_key=gw_wrong"); w.Code != http.StatusUnauthorized || w.Body.String() != "unauthorized: invalid API key\n" {
 		t.Errorf("wrong key: %d %q", w.Code, w.Body.String())
 	}
-	if bytesContain(logs.Bytes(), "gw_k1") {
+	if bytesContain(logs.Bytes(), k1) {
 		t.Error("the key reached the logs")
 	}
 }

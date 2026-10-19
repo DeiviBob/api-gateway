@@ -45,6 +45,22 @@ func conflicting(own map[string]bool, others []servicePrefixes) string {
 	return ""
 }
 
+// overlapping returns, in order, the services that share a static prefix with own: the canaries between
+// services that RN-27 accepts and the register token may not open on its own (RN-28). An accepted nesting
+// needs no case of its own: its shorter side also has the deeper prefix, which both then share.
+func overlapping(own map[string]bool, others []servicePrefixes) []string {
+	var names []string
+	for _, o := range others {
+		for p := range own {
+			if o.prefixes[p] {
+				names = append(names, o.service)
+				break
+			}
+		}
+	}
+	return names
+}
+
 type servicePrefixes struct {
 	service  string
 	prefixes map[string]bool
@@ -54,10 +70,27 @@ type servicePrefixes struct {
 // not (RN-27, S-33, S-34). Callers run it after bumpVersion: the config_state row lock serializes
 // concurrent writers, so two nested writes cannot both pass (S-35).
 func checkPrefixConflicts(ctx context.Context, tx pgx.Tx, serviceID string) error {
+	own, others, err := loadPrefixes(ctx, tx, serviceID)
+	if err != nil {
+		return err
+	}
+	return conflictWith(own, others)
+}
+
+func conflictWith(own map[string]bool, others []servicePrefixes) error {
+	if name := conflicting(own, others); name != "" {
+		return conflictError(fmt.Sprintf("route conflicts with service %q", name))
+	}
+	return nil
+}
+
+// loadPrefixes returns the static prefixes of the service's routes and those of every other service,
+// by service name.
+func loadPrefixes(ctx context.Context, tx pgx.Tx, serviceID string) (map[string]bool, []servicePrefixes, error) {
 	rows, err := tx.Query(ctx, `SELECT DISTINCT s.name, r.service_id = $1, split_part(r.path_pattern, '{', 1)
 		FROM routes r JOIN services s ON s.id = r.service_id ORDER BY 1`, serviceID)
 	if err != nil {
-		return fmt.Errorf("catalog: load prefixes: %w", err)
+		return nil, nil, fmt.Errorf("catalog: load prefixes: %w", err)
 	}
 	defer rows.Close()
 	own := map[string]bool{}
@@ -66,7 +99,7 @@ func checkPrefixConflicts(ctx context.Context, tx pgx.Tx, serviceID string) erro
 		var name, prefix string
 		var mine bool
 		if err := rows.Scan(&name, &mine, &prefix); err != nil {
-			return fmt.Errorf("catalog: scan prefix: %w", err)
+			return nil, nil, fmt.Errorf("catalog: scan prefix: %w", err)
 		}
 		switch {
 		case mine:
@@ -78,10 +111,7 @@ func checkPrefixConflicts(ctx context.Context, tx pgx.Tx, serviceID string) erro
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("catalog: load prefixes: %w", err)
+		return nil, nil, fmt.Errorf("catalog: load prefixes: %w", err)
 	}
-	if name := conflicting(own, others); name != "" {
-		return conflictError(fmt.Sprintf("route conflicts with service %q", name))
-	}
-	return nil
+	return own, others, nil
 }

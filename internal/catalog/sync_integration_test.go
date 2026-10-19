@@ -155,7 +155,9 @@ func TestCA_17_7_NewUpstreamURLReachesUnpinnedRoutes(t *testing.T) {
 	syncRegister(t, r, catalog.RegisterInput{Name: "orders", UpstreamURL: spec.URL})
 	// Same spec, another address of the same service: localhost instead of 127.0.0.1.
 	moved := strings.Replace(spec.URL, "127.0.0.1", "localhost", 1)
-	syncRegister(t, r, catalog.RegisterInput{Name: "orders", UpstreamURL: moved})
+	if _, err := r.Register(context.Background(), catalog.RegisterInput{Name: "orders", UpstreamURL: moved}, "admin", "req-s"); err != nil { // C-06
+		t.Fatal(err)
+	}
 	for key, route := range routesByKey(t, pool) {
 		if !slices.Equal(route.Upstreams, []string{moved}) {
 			t.Errorf("%s upstreams = %v", key, route.Upstreams)

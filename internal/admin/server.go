@@ -164,6 +164,8 @@ func (s *server) written(w http.ResponseWriter, r *http.Request, op, auditID str
 		httpx.Error(w, r, http.StatusBadRequest, err.Error())
 	case errors.Is(err, catalog.ErrNotFound):
 		httpx.Error(w, r, http.StatusNotFound, err.Error())
+	case errors.Is(err, catalog.ErrForbidden): // RN-28: audited as denied by the wrapper (D-15)
+		httpx.Error(w, r, http.StatusForbidden, err.Error())
 	case errors.Is(err, catalog.ErrConflict):
 		httpx.Error(w, r, http.StatusConflict, err.Error())
 	case errors.Is(err, catalog.ErrDiscovery):

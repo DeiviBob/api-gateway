@@ -75,14 +75,53 @@ func (s *Store) cacheResult(err error) {
 	}
 }
 
-// Touch records a successful use without making the request wait (CA-09.5); the write has its own
-// 2 s deadline and survives the request ending.
-func (s *Store) Touch(ctx context.Context, id string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lastUsedTimeout)
-	go func() {
-		defer cancel()
-		if _, err := s.DB.Exec(ctx, `UPDATE api_keys SET last_used_at = $2 WHERE id = $1`, id, s.Now()); err != nil {
-			s.Log.Warn("apikeys: last_used_at not updated", "api_key_id", id, "error", err)
+// Touch records a successful use without making the request wait (CA-09.5): RunTouches writes it later,
+// with the other uses of its interval. Only valid keys get here, so the map holds at most one entry per key.
+func (s *Store) Touch(_ context.Context, id string) {
+	now := s.Now()
+	s.usedMu.Lock()
+	if s.used == nil {
+		s.used = map[string]time.Time{}
+	}
+	s.used[id] = now
+	s.usedMu.Unlock()
+}
+
+// RunTouches writes the recorded uses every config.LastUsedFlushInterval until ctx ends, and once more
+// then, so the last ones survive a shutdown (RN-19). It must stop before the pool closes.
+func (s *Store) RunTouches(ctx context.Context) {
+	tick := time.NewTicker(config.LastUsedFlushInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			s.writeUses(ctx)
+		case <-ctx.Done():
+			s.writeUses(context.WithoutCancel(ctx))
+			return
 		}
-	}()
+	}
+}
+
+// writeUses is one UPDATE for every key used since the last call, instead of one per request (H-41);
+// a failed write is logged and dropped, as last_used_at is informative. An older use never wins.
+func (s *Store) writeUses(ctx context.Context) {
+	s.usedMu.Lock()
+	used := s.used
+	s.used = nil
+	s.usedMu.Unlock()
+	if len(used) == 0 {
+		return
+	}
+	ids, ats := make([]string, 0, len(used)), make([]time.Time, 0, len(used))
+	for id, at := range used {
+		ids, ats = append(ids, id), append(ats, at)
+	}
+	ctx, cancel := context.WithTimeout(ctx, lastUsedTimeout)
+	defer cancel()
+	if _, err := s.DB.Exec(ctx, `UPDATE api_keys AS k SET last_used_at = u.at
+		FROM unnest($1::uuid[], $2::timestamptz[]) AS u(id, at)
+		WHERE k.id = u.id AND (k.last_used_at IS NULL OR k.last_used_at < u.at)`, ids, ats); err != nil {
+		s.Log.Warn("apikeys: last_used_at not updated", "api_keys", len(ids), "error", err)
+	}
 }

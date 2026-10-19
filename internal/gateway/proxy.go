@@ -38,6 +38,11 @@ func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) ht
 				pr.Out.URL.RawQuery = withoutParam(pr.Out.URL.RawQuery, auth.APIKeyParam)
 			}
 			applyFilters(pr.Out.Header, m.route.RequestFilters(), pr.In)
+			for k := range pr.Out.Trailer { // a chunked body can carry them as trailers too (B-28)
+				if isIdentityHeader(k) {
+					delete(pr.Out.Trailer, k)
+				}
+			}
 			setForwarded(pr, trusted)
 			// ReverseProxy re-adds any Upgrade; h2c would tunnel past routing, so only websocket (HU-05) passes (B-17).
 			if !strings.EqualFold(pr.Out.Header.Get("Upgrade"), "websocket") {
@@ -56,6 +61,15 @@ func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) ht
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if _, ok := errors.AsType[*http.MaxBytesError](err); ok { // a chunked body went over the limit (CA-07.2)
 				httpx.Error(w, r, http.StatusRequestEntityTooLarge, bodyTooLarge)
+				return
+			}
+			if errors.Is(err, errClientBody) { // a cut or stalled body is the client's, not a 5xx (B-27)
+				log.Warn("client body error", "request_id", httpx.RequestID(r.Context()), "error", err)
+				if ne, ok := errors.AsType[net.Error](err); errors.Is(err, errClientBodySlow) || (ok && ne.Timeout()) {
+					httpx.Error(w, r, http.StatusRequestTimeout, "request timeout")
+					return
+				}
+				httpx.Error(w, r, http.StatusBadRequest, "invalid request body")
 				return
 			}
 			log.Error("upstream error", "request_id", httpx.RequestID(r.Context()), "error", err)

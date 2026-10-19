@@ -1,6 +1,6 @@
 # Especificación — API Gateway
 
-> Estado: APROBADO | Versión: 1.4 | Fecha: 2026-10-17
+> Estado: APROBADO | Versión: 1.6 | Fecha: 2026-10-19
 > Basada en: 01-relevamiento.md v1.0 · Fuente: `docs/fuente/especificacion-api-gateway.md` (cita como "fuente §n")
 
 ## 1. Resumen
@@ -67,24 +67,27 @@ Origen: los bloques del relevamiento (§3) y su sección en la fuente. Prioridad
 
 ### Enrutamiento
 
-### HU-01 — Resolver la ruta por prefijo más largo
+### HU-01 — Resolver la ruta por prefijo más largo y patrón más específico
 Como **cliente final**, quiero que mi request llegue al servicio correcto según el path y el método, para no conocer la topología interna.
 Origen: Enrutamiento (fuente §6.1) · Prioridad: Debe
 
 - **CA-01.1** — Dado rutas `/api/v1/users` y `/api/v1/users/admin`, cuando pido `/api/v1/users/admin/settings`, entonces va a la segunda.
 - **CA-01.2** — Dado una ruta `/api/v1/users`, cuando pido `/api/v1/usersettings`, entonces 404 `route not found` (el prefijo termina en límite de segmento).
-- **CA-01.3** — Dado una ruta con `allowed_methods: [GET]`, cuando llega un POST al mismo path, entonces esa ruta se descarta (404 si no hay otra); la comparación de método no distingue mayúsculas.
+- **CA-01.3** — Dado una ruta con `allowed_methods: [GET]`, cuando llega un POST al mismo path, entonces esa ruta se descarta; si ninguna ruta con el mismo patrón acepta POST, 404 `route not found`, aunque una ruta menos específica lo acepte (C-05). La comparación de método no distingue mayúsculas.
 - **CA-01.4** — Dado `allowed_methods` vacía, cuando llega cualquier método, entonces la ruta es candidata.
-- **CA-01.5** — Dado `path_pattern` `/api/v1/users/{id}/orders`, cuando se calcula el prefijo estático, entonces es `/api/v1/users/`; los `{...}` no se validan ni se extraen.
+- **CA-01.5** — Dado `path_pattern` `/api/v1/users/{id}/orders`, cuando se calcula el prefijo estático, entonces es `/api/v1/users/`; cada `{...}` vale por un segmento no vacío (CA-01.10) y no se valida ni se extrae.
 - **CA-01.6** — Dado un servicio inactivo, cuando llega una request a sus paths, entonces 404 (sus rutas no están en la tabla).
 - **CA-01.7** — *Seguridad.* Dado un path con segmentos `.`, `..` o barras repetidas, cuando llega, entonces se normaliza antes de buscar la ruta y el upstream recibe el path normalizado: `/api/v1/public/../admin` → `/api/v1/admin`; `/api//v1/./users` → `/api/v1/users`; `/../x` → `/x` (nunca se sale de la raíz).
 - **CA-01.8** — *Seguridad.* Dado `%2F`, `%2f`, `%2E` o `%2e` en el path, o `;` o `\` sin codificar, `%5C`/`%5c` o `%00` (C-03: `/a/..;/b`, `/admin;x`, `/a%5c..`, `/a%00`), cuando llega, entonces 400 `invalid path` y no se busca ruta ni se llama al upstream. `%3B` codificado no se rechaza y llega igual al upstream (`/files/a%3Bb`).
+- **CA-01.9** — *Seguridad.* Dado `/x/{id}` con `auth_type: none` y `/x/{id}/orders` con `jwt`, las dos con peso 100, cuando llegan 1 000 `GET /x/1/orders` sin token, entonces las 1 000 dan 401; `GET /x/1` llega al upstream por `/x/{id}` y `GET /x/1/orders/9` usa `/x/{id}/orders` (H-50, C-05).
+- **CA-01.10** — Dado un `path_pattern`, entonces coincide con un path si el path empieza con su prefijo estático y, desde ahí, cada segmento del patrón coincide con el del path: un literal, idéntico; un segmento con `{…}`, cualquier segmento no vacío que empiece con el texto anterior a la `{`. El path puede tener más segmentos que el patrón. Entre las que coinciden gana el prefijo estático más largo, después el patrón con más segmentos y, si empatan, el que tiene un literal donde el otro tiene `{…}`, comparando de izquierda a derecha (C-05, S-36).
+- **CA-01.11** — *Seguridad.* Dado `/x/{id}` (GET y POST, `none`) y `/x/{id}/orders` (solo GET, `jwt`), cuando llega `POST /x/1/orders`, entonces 404 `route not found` y no se llama al upstream (C-05).
 
 ### HU-02 — Reparto canary por peso
-Como **operador admin**, quiero repartir el tráfico entre dos rutas con el mismo prefijo según su peso, para liberar versiones de forma gradual.
+Como **operador admin**, quiero repartir el tráfico entre dos rutas con el mismo patrón según su peso, para liberar versiones de forma gradual.
 Origen: Enrutamiento (fuente §6.2, §9.5) · Prioridad: Debe
 
-- **CA-02.1** — Dado dos rutas con el mismo prefijo (del mismo servicio o de dos servicios, como la v2 de fuente §9.5; RN-27) y pesos 95 y 5, cuando llegan 10 000 requests, entonces la proporción de cada una queda a ±2 puntos de 95 % y 5 % (S-14).
+- **CA-02.1** — Dado dos rutas con el mismo `path_pattern` (los nombres de los `{…}` no cuentan: `/x/{id}` = `/x/{userId}`; C-05) (del mismo servicio o de dos servicios, como la v2 de fuente §9.5; RN-27) y pesos 95 y 5, cuando llegan 10 000 requests, entonces la proporción de cada una queda a ±2 puntos de 95 % y 5 % (S-14).
 - **CA-02.2** — Dado una ruta con peso 0, cuando llegan requests, entonces no recibe ninguna.
 - **CA-02.3** — Dado que la suma de pesos es 0, cuando llega una request, entonces se usa la candidata con `created_at` más antiguo (desempate por `id`).
 - **CA-02.4** — Dado que v1 solo acepta GET y v2 acepta GET y POST, cuando llega un POST, entonces el reparto se hace solo entre las candidatas que pasan el filtro de método (v2).
@@ -264,11 +267,14 @@ Origen: Registro (fuente §8 register) · Prioridad: Debe
 - **CA-16.2** — Dado que falta `name` o `upstream_url`, entonces 400 `name and upstream_url are required`.
 - **CA-16.3** — Dado los opcionales `public_prefix`, `health_path` (default `/health`), `api_version` (default `v1`), `cb_max_failures` (5), `cb_cooldown_seconds` (30), `health_fail_threshold` (3), `initial_weight` (100) y los deseables `validate_requests` (false) y `tls_profile`, cuando se registra, entonces se guardan en el servicio (`initial_weight` solo se usa al crear rutas, CA-17.8).
 - **CA-16.4** — Dado `public_prefix` que no empieza con `/`, `initial_weight` fuera de 0–100 o enteros negativos, entonces 400 con el campo inválido. Un `/` final del prefijo se quita al guardar.
-- **CA-16.5** — Dado un `name` existente, cuando se registra de nuevo, entonces se actualizan todos los campos enviados, queda activo (sea `manual` o `health`) y se renueva `registered_at`.
+- **CA-16.5** — Dado un `name` existente, cuando se registra de nuevo, entonces se actualizan todos los campos enviados, queda activo y se renueva `registered_at`. Con el token `register` valen además los límites de RN-28 (CA-16.10 a CA-16.12); con `ADMIN_TOKEN` se reactiva aunque la desactivación sea `manual` (C-06).
 - **CA-16.6** — Dado `auto_discover: false`, entonces solo se actualiza el servicio; sus rutas se gestionan con HU-18.
 - **CA-16.7** — Dado `version` en el body e `info.version` en el OpenAPI, cuando difieren, entonces gana el del body; si falta, el del spec.
 - **CA-16.8** — Dado un registro exitoso, entonces la tabla se reconstruye antes de responder y queda en auditoría.
-- **CA-16.9** — Dado un `register` cuyo `public_prefix` o rutas descubiertas quedan anidados con rutas de otro servicio (RN-27: `/api/v1/orders/admin` bajo `/api/v1/orders`, o `/` con cualquiera), entonces 409 `route conflicts with service "<nombre>"` y no cambia nada (RN-16). Un prefijo idéntico se acepta (canary, fuente §9.5) (C-04).
+- **CA-16.9** — Dado un `register` cuyo `public_prefix` o rutas descubiertas quedan anidados con rutas de otro servicio (RN-27: `/api/v1/orders/admin` bajo `/api/v1/orders`, o `/` con cualquiera), entonces 409 `route conflicts with service "<nombre>"` y no cambia nada (RN-16). Un prefijo idéntico se acepta (canary, fuente §9.5) (C-04); con el token `register`, solo si esa superposición ya existía (CA-16.12).
+- **CA-16.10** — *Seguridad.* Dado el token `register` y un `name` existente, cuando el `upstream_url` enviado difiere del guardado, entonces 403 `forbidden: upstream_url change needs admin` y no cambia nada; con `ADMIN_TOKEN`, se acepta (H-29, C-06).
+- **CA-16.11** — *Seguridad.* Dado el token `register` y un servicio desactivado con `deactivated_by = manual`, cuando se re-registra, entonces 403 `forbidden: service deactivated by an admin` y no cambia nada; uno desactivado por `health` se reactiva (RN-07, C-06).
+- **CA-16.12** — *Seguridad.* Dado el token `register`, cuando el registro deja alguna ruta del servicio superpuesta con una de otro servicio (las que RN-27 acepta: prefijo estático idéntico, o el anidado exceptuado) y esa superposición con ese servicio no existía antes, entonces 403 `forbidden: canary with service "<nombre>" needs admin` y no cambia nada. Con `ADMIN_TOKEN` se acepta; desde ahí, los re-registros de la v2 con `register` pasan porque la superposición ya existía (fuente §9.5, H-29, C-06).
 
 ### HU-17 — Auto-descubrimiento desde OpenAPI
 Como **servicio**, quiero que mis rutas se creen desde mi OpenAPI con `x-gateway-*`, para declararlas junto al código.
@@ -467,7 +473,7 @@ Origen: Despliegue (fuente §12, §12.2) · Prioridad: Debe
 Como **operador admin**, quiero que testers internos fuercen la versión canary con un header o cookie, para probarla antes del reparto por porcentaje.
 Origen: Deseables (fuente §13) · Prioridad: Debería
 
-- **CA-34.1** — Dado una ruta con `canary_match {type: header|cookie, name, value}` y una request que lo cumple (valor exacto), cuando hay candidatas del mismo prefijo, entonces gana esa ruta ignorando los pesos.
+- **CA-34.1** — Dado una ruta con `canary_match {type: header|cookie, name, value}` y una request que lo cumple (valor exacto), cuando hay candidatas del mismo patrón (RN-01), entonces gana esa ruta ignorando los pesos.
 - **CA-34.2** — Dado una request que no lo cumple, entonces la ruta se trata como cualquier otra por peso.
 - **CA-34.3** — Dado varias rutas que cumplen la condición, entonces se reparte entre ellas por peso.
 - **CA-34.4** — Dado un `canary_match` con `type` inválido o `name` vacío, entonces 400 (API) o 502 (registro, CA-17.6).
@@ -550,13 +556,13 @@ Origen: Deseables (fuente §13) · Prioridad: Debería
 
 | ID | Regla |
 |---|---|
-| RN-01 | **Prefijo estático:** todo lo anterior al primer `{`; coincide solo en límite de segmento. Gana el más largo; el peso solo desempata (HU-01, HU-02). |
-| RN-02 | **Orden de selección:** normalizar path → filtrar por método y host → prefijo más largo → host específico sobre sin host → `canary_match` → peso → (suma 0) `created_at` más antiguo. |
+| RN-01 | **Prefijo estático y patrón:** el prefijo estático es todo lo anterior al primer `{`; una ruta coincide si el path empieza con él, en límite de segmento, y el resto del patrón coincide por segmentos (CA-01.10). Gana el prefijo más largo y después el patrón más específico; el peso solo reparte entre rutas con el mismo patrón (HU-01, HU-02, C-05). |
+| RN-02 | **Orden de selección:** normalizar path → filtrar por host → rutas cuyo patrón coincide (RN-01) → prefijo más largo → patrón más específico → host específico sobre sin host → método (si ninguna ruta de ese patrón lo acepta, 404; no se cae a una ruta menos específica) → `canary_match` → peso → (suma 0) `created_at` más antiguo (C-05). |
 | RN-03 | **Fallas cerradas:** auth desconocida → 401. **Fallas abiertas:** Redis caído → rate limit pasa, API keys van a la base, caché se omite. |
 | RN-04 | **Estado local:** circuit breaker, expulsión pasiva y presupuesto de reintentos son locales a cada instancia. |
 | RN-05 | **Estado compartido (Redis):** contadores de rate limit, caché de API keys, caché de respuestas, lock del poller y salud por instancia. |
 | RN-06 | **Actor de auditoría:** `admin`, `readonly`, `register`, `health-poller` o `anonymous` (401). Nunca el token. |
-| RN-07 | **Desactivación:** `deactivated_by` ∈ {`manual`, `health`}. El poller solo reactiva `health`; re-registrar reactiva cualquiera. |
+| RN-07 | **Desactivación:** `deactivated_by` ∈ {`manual`, `health`}. El poller solo reactiva `health`; re-registrar con `register` reactiva solo `health`, y con `ADMIN_TOKEN`, cualquiera (C-06). |
 | RN-08 | **Rutas descubiertas vs manuales:** `source` ∈ {`openapi`, `manual`}; el descubrimiento solo toca `openapi`, respeta `pinned_fields` y nunca pisa una manual. |
 | RN-09 | **Identidad:** el gateway elimina `X-User-ID` y `X-User-Scopes` del cliente antes de cualquier filtro. |
 | RN-10 | **Reintentos:** solo métodos idempotentes (o error antes de enviar); máximo 20 % de las requests de los últimos 10 s por servicio y por instancia; y solo si la request no tiene body o declara `Content-Length` ≤ 1 MB (1 048 576 bytes); si no, un solo intento (C-01). |
@@ -575,7 +581,8 @@ Origen: Deseables (fuente §13) · Prioridad: Debería
 | RN-23 | **Formato de 401 público:** `unauthorized: <motivo>` para todo fallo de autenticación; 403 de scopes: `unauthorized: insufficient scopes`. |
 | RN-24 | **Extensiones OpenAPI:** `x-gateway-auth` (`jwt`), `x-gateway-scopes` ([]), `x-gateway-rate-limit` (0), `x-gateway-timeout` (5000), `x-gateway-filters` ([]); deseables: `x-gateway-host` (ninguno), `x-gateway-canary-match` (ninguno), `x-gateway-ip-allow` ([]), `x-gateway-ip-deny` ([]), `x-gateway-cache` (false). Entre paréntesis, el valor si falta. |
 | RN-25 | **Path:** se normaliza (`.`, `..`, `//`) antes de enrutar; `%2F`/`%2E` codificados, `;` y `\` sin codificar, `%5C` y `%00` → 400 (C-03). El upstream recibe el path normalizado. |
-| RN-27 | **Prefijos entre servicios:** el prefijo estático (RN-01) de una ruta no puede quedar dentro del de una ruta de otro servicio, ni al revés, en límite de segmento; un prefijo idéntico sí (canary), y también el anidado cuando el servicio con el prefijo más corto tiene además el más profundo (canary con el mismo spec: compiten por peso). Se compara solo el prefijo, contra todos los servicios (S-33, S-34) (C-04). |
+| RN-27 | **Prefijos entre servicios:** el prefijo estático (RN-01) de una ruta no puede quedar dentro del de una ruta de otro servicio, ni al revés, en límite de segmento; un prefijo idéntico sí (canary), y también el anidado cuando el servicio con el prefijo más corto tiene además el más profundo (canary con el mismo spec: compiten por peso). Se compara solo el prefijo, contra todos los servicios (S-33, S-34) (C-04). Con el token `register`, una superposición nueva entre servicios necesita admin (RN-28). |
+| RN-28 | **Límites del rol `register`** (C-06, H-29): en `POST /gateway/register` con el token `register`, un re-registro no cambia el `upstream_url` guardado (CA-16.10), no reactiva una desactivación `manual` (CA-16.11) y no abre una superposición nueva con otro servicio (CA-16.12); cada caso da 403 y no cambia nada. Con `ADMIN_TOKEN`, `register` no tiene estos límites. Los 403 se auditan (RN-14). |
 | RN-26 | **Excepciones de streaming:** WebSocket y gRPC quedan exentos del timeout de escritura y de `REQUEST_DEADLINE_MS`; en gRPC, `timeout_ms` solo cuenta hasta recibir los headers de respuesta y no se reintenta después de enviar (S-21). |
 
 ## 7. Requisitos no funcionales
@@ -673,7 +680,7 @@ No hay interfaz gráfica. Puntos de entrada:
 | S-08 | Redis caído al arrancar: arranca degradado, reintenta en segundo plano, `/readyz` 200. Los avisos van por PostgreSQL (arquitectura D-05), así que la propagación no depende de Redis. | CA-26.2 |
 | S-09 | Sin Redis el poller no corre y el balanceo usa el último estado leído; sin dato, la instancia se considera sana. | CA-15.8 |
 | S-10 | Tokens de administración ≥ 32 caracteres y distintos entre sí; `JWT_SECRET` ≥ 32 bytes. | CA-27.3 |
-| S-11 | `register` acepta `health_path`, `api_version` e `initial_weight` (default 100) para que el canary de fuente §9.5 pueda registrar la v2 con peso 0. | CA-16.3, 17.8 |
+| S-11 | `register` acepta `health_path`, `api_version` e `initial_weight` (default 100) para que el canary de fuente §9.5 pueda registrar la v2 con peso 0. Desde C-06, el primer registro de la v2 lo hace un admin con `ADMIN_TOKEN` (CA-16.12); los siguientes, la v2 con su token `register`. | CA-16.3, 17.8 |
 | S-12 | **Decidido por el usuario:** una API key con `service_id` solo sirve para las rutas de ese servicio (otro → 403 `unauthorized: API key not allowed for this service`, se chequea antes que los scopes); sin `service_id`, vale para todos según sus scopes. | CA-09.8, 09.9, RN-12 |
 | S-13 | Extensiones `x-gateway-*` inválidas hacen fallar el registro con 502; una operación que choca con una ruta manual del mismo servicio no se crea (WARN). | CA-17.6, 17.9 |
 | S-14 | Tolerancia de ±2 puntos en el reparto por peso con 10 000 requests. | CA-02.1 |
@@ -697,6 +704,7 @@ No hay interfaz gráfica. Puntos de entrada:
 | S-33 | RN-27 compara solo el prefijo estático, sin métodos ni host: es más estricto y evita casos borde (host vacío vale para todos) (C-04). | RN-27 |
 | S-34 | RN-27 compara contra las rutas de todos los servicios, también los inactivos, para que reactivar uno no deje prefijos anidados (C-04). | RN-27 |
 | S-35 | El chequeo de RN-27 corre en la transacción después del `UPDATE config_state`, cuyo bloqueo de fila serializa a los escritores: dos registros simultáneos no pasan los dos (C-04). | CA-16.9, 18.10 |
+| S-36 | Coincidencia por patrón (C-05): con `{` en medio de un segmento (`/v{n}/items`) el segmento se compara por segmentos y no por límite del prefijo, así que `/v2/items` coincide (antes no). El patrón agrupa por su forma: los nombres de `{…}` no cuentan. Los literales distinguen mayúsculas, como el prefijo: un upstream que no las distingue puede servir `/x/1/ORDERS` con la ruta de `/x/{id}` (riesgo aceptado). Un path sin el segmento que pide el `{…}` (`/x/` para `/x/{id}`) no coincide. | CA-01.10, RN-01 |
 | S-30 | Generales: un binario con dos servidores, Go; los servicios exponen `/openapi.json` y `health_path`; un balanceador termina TLS; Prometheus es el único sistema de métricas; por ahora solo local; deseables después del núcleo. | — |
 
 ## 11. Preguntas abiertas
@@ -723,3 +731,5 @@ No hay interfaz gráfica. Puntos de entrada:
 | 1.4 | 2026-10-17 | C-04: 409 si una ruta queda anidada con una de otro servicio (H-01 de la sexta verificación). Se agregan RN-27, CA-16.9, CA-18.10, S-33 a S-35; se aclara CA-02.1. |
 | 1.4 | 2026-10-17 | Aclaración de RN-27 en T-73 (decidida con el usuario): un anidado no es conflicto si el servicio con el prefijo más corto también tiene el más profundo; sin esto, un canary con el mismo spec daba 409, contra CA-16.9. |
 | 1.4 | 2026-10-18 | Corrección de detalle desde `/arreglar` B-19 (H-01 de la novena verificación): CA-18.10 nombra también el `DELETE`, que RN-27 ya prohibía (un borrado no puede dejar un anidado). |
+| 1.5 | 2026-10-18 | C-05 (H-50 de la decimotercera verificación): el patrón se compara por segmentos y el peso solo reparte entre rutas del mismo patrón; la ruta más específica por path decide y, si no acepta el método, 404. Cambian HU-01, CA-01.3, CA-01.5, HU-02, CA-02.1, CA-34.1, RN-01 y RN-02; se agregan CA-01.9 a CA-01.11 y S-36. |
+| 1.6 | 2026-10-19 | C-06 (H-29): límites del rol `register`. Se agregan RN-28 y CA-16.10 a CA-16.12; cambian CA-16.5, CA-16.9, RN-07, RN-27 y S-11. |
