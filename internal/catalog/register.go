@@ -178,15 +178,29 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 	err := db.InTx(ctx, r.DB, func(tx pgx.Tx) error {
 		var before []byte // stays nil for a new service
 		var oldID, oldURL, deactivatedBy string
-		err := tx.QueryRow(ctx, `SELECT to_jsonb(s.*), s.id, s.upstream_url, COALESCE(s.deactivated_by, '')
-			FROM services s WHERE name = $1 FOR UPDATE`, in.Name).Scan(&before, &oldID, &oldURL, &deactivatedBy)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("catalog: lock service %q: %w", in.Name, err)
+		lockService := func() error {
+			err := tx.QueryRow(ctx, `SELECT to_jsonb(s.*), s.id, s.upstream_url, COALESCE(s.deactivated_by, '')
+				FROM services s WHERE name = $1 FOR UPDATE`, in.Name).Scan(&before, &oldID, &oldURL, &deactivatedBy)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("catalog: lock service %q: %w", in.Name, err)
+			}
+			return nil
+		}
+		if err := lockService(); err != nil {
+			return err
 		}
 		// The config_state lock comes before reading the other services, so the overlaps compared below
 		// cannot change under this register (S-35).
+		var err error
 		if res.Version, err = bumpVersion(ctx, tx); err != nil {
 			return err
+		}
+		// A missing row locks nothing: a concurrent first register of the same name may have committed
+		// while this one waited for config_state, so it is read again before the limits (B-29).
+		if before == nil {
+			if err := lockService(); err != nil {
+				return err
+			}
 		}
 		var overlapped []string
 		if limited && before != nil {

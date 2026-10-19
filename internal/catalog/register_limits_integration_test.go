@@ -5,8 +5,10 @@ package catalog_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -134,4 +136,39 @@ func TestCA_16_12_NewCanaryWithAnotherServiceNeedsAdmin(t *testing.T) {
 	}
 	// A third version is still a new overlap, with both of them: the first one is named.
 	wantForbidden(t, pool, `forbidden: canary with service "echo" needs admin`, discover("echo-v3", "/echo"))
+}
+
+func TestCA_16_10_ConcurrentFirstRegistersCannotMoveTheService(t *testing.T) {
+	// B-29 (H-59): two first registers of the same name used to both pass, the second overwriting the url.
+	pool := dbtest.Start(t)
+	urls := []string{"http://a:1", "http://b:1"}
+	for i := range 20 {
+		name := fmt.Sprintf("svc%d", i)
+		errs := make([]error, len(urls))
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for j, u := range urls {
+			wg.Go(func() {
+				<-start
+				errs[j] = registerAs(pool, "register", catalog.RegisterInput{Name: name, UpstreamURL: u})
+			})
+		}
+		close(start)
+		wg.Wait()
+		var winner string
+		for j, err := range errs {
+			switch {
+			case err == nil && winner == "":
+				winner = urls[j]
+			case err == nil:
+				t.Fatalf("%s: both registers passed", name)
+			case !errors.Is(err, catalog.ErrForbidden):
+				t.Fatalf("%s: err = %v", name, err)
+			}
+		}
+		var stored string
+		if err := pool.QueryRow(context.Background(), `SELECT upstream_url FROM services WHERE name = $1`, name).Scan(&stored); err != nil || stored != winner {
+			t.Fatalf("%s: stored %q, %v; want the accepted %q", name, stored, err, winner)
+		}
+	}
 }
