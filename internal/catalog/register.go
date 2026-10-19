@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -76,6 +77,13 @@ func (in *RegisterInput) validate() error {
 	if !validUpstreamURL(in.UpstreamURL) {
 		return validationError("invalid upstream_url")
 	}
+	for field, v := range map[string]*string{
+		"name": &in.Name, "version": in.Version, "api_version": in.APIVersion, "public_prefix": in.PublicPrefix,
+	} {
+		if v != nil && hasNUL(*v) { // T-79: text columns refuse NUL
+			return validationError("invalid " + field)
+		}
+	}
 	if p := in.PublicPrefix; p != nil {
 		if !strings.HasPrefix(*p, "/") {
 			return validationError("invalid public_prefix")
@@ -89,7 +97,7 @@ func (in *RegisterInput) validate() error {
 		"cb_max_failures": in.CBMaxFailures, "cb_cooldown_seconds": in.CBCooldownSeconds,
 		"health_fail_threshold": in.HealthFailThreshold,
 	} {
-		if v != nil && *v < 0 {
+		if v != nil && (*v < 0 || *v > math.MaxInt32) { // int4 columns (T-79)
 			return validationError("invalid " + field)
 		}
 	}

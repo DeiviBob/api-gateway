@@ -280,7 +280,7 @@ func TestCA_18_2_PatchValidatesTheResult(t *testing.T) {
 	before := counts(t, pool)
 	for body, msg := range map[string]string{
 		`{"weight":101}`: "invalid weight", `{"auth_type":"basic"}`: "invalid auth_type", `{"timeout_ms":-1}`: "invalid timeout_ms",
-		`{"path_pattern":"x"}`: "invalid path_pattern", `{"weight":"x"}`: "invalid request body",
+		`{"path_pattern":"x"}`: "invalid path_pattern", `{"weight":"x"}`: "invalid weight", // T-79: the type error names its field
 	} {
 		if _, err := patch(t, r, created.ID, body); !errors.Is(err, catalog.ErrInvalid) || err.Error() != msg {
 			t.Errorf("%s: err = %v", body, err)

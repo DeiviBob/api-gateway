@@ -111,9 +111,12 @@ func (s *server) untilLoaded(next http.Handler) http.Handler {
 func (s *server) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	err := httpx.DecodeJSON(http.MaxBytesReader(w, r.Body, s.MaxBodyBytes), v)
 	var tooBig *http.MaxBytesError
+	var wrongType *json.UnmarshalTypeError
 	switch {
 	case errors.As(err, &tooBig):
 		httpx.Error(w, r, http.StatusRequestEntityTooLarge, "request body too large")
+	case errors.As(err, &wrongType) && wrongType.Field != "": // CA-16.4, CA-18.2: name the field
+		httpx.Error(w, r, http.StatusBadRequest, "invalid "+wrongType.Field)
 	case err != nil:
 		httpx.Error(w, r, http.StatusBadRequest, "invalid request body")
 	default:

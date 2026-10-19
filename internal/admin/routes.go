@@ -16,11 +16,17 @@ func (s *server) listRoutes(w http.ResponseWriter, _ *http.Request) {
 
 // createRoute handles POST /gateway/routes (CA-18.1).
 func (s *server) createRoute(w http.ResponseWriter, r *http.Request) {
-	in := catalog.NewRouteInput()
-	if !s.decode(w, r, &in) {
+	var raw map[string]json.RawMessage
+	if !s.decode(w, r, &raw) {
 		return
 	}
-	route, auditID, err := s.Registry.CreateRoute(r.Context(), in, string(roleFrom(r)), httpx.RequestID(r.Context()))
+	in := catalog.NewRouteInput()
+	err := catalog.DecodeRoute(raw, &in)
+	var route catalog.Route
+	var auditID string
+	if err == nil {
+		route, auditID, err = s.Registry.CreateRoute(r.Context(), in, string(roleFrom(r)), httpx.RequestID(r.Context()))
+	}
 	if s.written(w, r, "create route", auditID, err) {
 		setTarget(r, route.ID)
 		httpx.WriteJSON(w, http.StatusCreated, route)

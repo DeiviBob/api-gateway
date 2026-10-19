@@ -28,6 +28,13 @@ func TestCA_16_4_InvalidFields(t *testing.T) {
 		{"cb_max_failures", func(in *RegisterInput) { in.CBMaxFailures = ptr(-1) }},
 		{"cb_cooldown_seconds", func(in *RegisterInput) { in.CBCooldownSeconds = ptr(-1) }},
 		{"cb_cooldown_seconds", func(in *RegisterInput) { in.CBCooldownSeconds = ptr(3601) }}, // C-07: at most an hour
+		// T-79: past the int4 columns or with a NUL, Postgres answered 500.
+		{"cb_max_failures", func(in *RegisterInput) { in.CBMaxFailures = ptr(1 << 31) }},
+		{"health_fail_threshold", func(in *RegisterInput) { in.HealthFailThreshold = ptr(1 << 31) }},
+		{"name", func(in *RegisterInput) { in.Name = "a\x00" }},
+		{"version", func(in *RegisterInput) { in.Version = ptr("1\x00") }},
+		{"api_version", func(in *RegisterInput) { in.APIVersion = ptr("v\x00") }},
+		{"public_prefix", func(in *RegisterInput) { in.PublicPrefix = ptr("/a\x00") }},
 		{"health_fail_threshold", func(in *RegisterInput) { in.HealthFailThreshold = ptr(-1) }},
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "ftp://a" }},
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "not a url" }},

@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.7 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v1.7 · 03-arquitectura.md v1.7
 
-**Progreso:** 97 / 117 tareas (T y B)
+**Progreso:** 98 / 117 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -772,12 +772,13 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Depende de: —
   - Nota: `maxOperations` = 1000 en `discover`; corta apenas se pasa. En vez de un `INSERT … unnest(…)` se usa un `pgx.Batch` con los updates, los inserts y un solo `DELETE … = ANY($1)`: es un solo viaje a la base y cada insert conserva su `RETURNING` para detectar el choque con una ruta manual (CA-17.9). `unnest` pedía arrays 2D rectangulares para `auth_scopes` y `allowed_methods`. Tests: `TestCA_17_5_TooManyOperations` (1 000 pasa, 1 001 da 502), `TestCA_17_5_TooManyOperationsChangesNothing` y `TestCA_17_1_ManyOperationsInOneRegister` (600 rutas con sus campos). Sin atajos `ponytail:`.
 
-- [ ] **T-79** — Partes propias de CA-18.1 y CA-18.2 · S · [P]
+- [x] **T-79** — Partes propias de CA-18.1 y CA-18.2 · S · [P]
   - Qué (H-02, H-03, H-17): enteros fuera de `int4` y `\x00` → 400 en vez de 500, con tope de `retry_count` y `timeout_ms`; `host`, `canary_match`, `ip_*` y `cache_enabled` → 400 `field "<campo>" is not supported yet` hasta T-49; el 400 por tipo nombra el campo (`*json.UnmarshalTypeError`).
   - Cubre: CA-18.1, CA-18.2
   - Archivos: `internal/catalog/routes.go`, `register.go`, `internal/admin/routes.go`, tests
   - Hecho cuando: un test por cada caso; CA-18.1 y CA-18.2 quedan ✅ salvo lo de T-49+.
   - Depende de: —
+  - Nota: `catalog.DecodeRoute` aplica el body campo por campo (el error de tipo nombra el campo) y rechaza `host`, `canary_match`, `ip_allow`, `ip_deny` y `cache_enabled` con 400 `field "<campo>" is not supported yet`, en `POST` (admin decodifica a un mapa) y en `PATCH` (antes de "not editable"). Topes: `rate_limit_rpm` ≤ `MaxInt32`, `timeout_ms` ≤ 300 000 y `retry_count` ≤ 10 (supuestos, constantes `maxTimeoutMS` y `maxRetryCount`); en `register`, `cb_max_failures` y `health_fail_threshold` ≤ `MaxInt32`. NUL → 400 en `service_name`, `path_pattern`, `auth_scopes` y `filters` (nombre y `\u0000` en los args), y en `name`, `version`, `api_version` y `public_prefix` de `register`. `admin.decode` responde `invalid <campo>` ante un `*json.UnmarshalTypeError` con campo, para todos los bodies. `TestCA_18_2_PatchValidatesTheResult` ahora espera `invalid weight`. Sin atajos `ponytail:`.
 
 - [ ] **T-80** — Cerrar los ⚠️ de la matriz de verificación · S
   - Qué: confirmar, al terminar cada tarea dueña, que su parte del CA tiene test y que la matriz queda en ✅: CA-18.6 (T-75, T-21), CA-18.9 (T-22), CA-25.6 (T-33), CA-26.1 (T-29, T-41), CA-32.3 (T-47), CA-33.2 (T-48), RNF-07 (B-21), CA-18.1/18.2 (T-79, T-49+).

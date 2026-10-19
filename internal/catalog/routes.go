@@ -1,10 +1,13 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -48,6 +51,38 @@ type RouteInput struct {
 	Weight         int      `json:"weight"`
 }
 
+// Limits of the route fields stored in int4 columns (T-79); past them Postgres answered 500.
+const (
+	maxTimeoutMS  = 300_000 // 5 min, far over REQUEST_DEADLINE_MS
+	maxRetryCount = 10
+)
+
+// unsupportedRouteFields are fields of CA-18.1 whose features come with T-49 and later (HU-34 to HU-39):
+// refused instead of silently dropped.
+var unsupportedRouteFields = []string{"host", "canary_match", "ip_allow", "ip_deny", "cache_enabled"}
+
+// DecodeRoute applies the fields of a JSON body over in, one at a time, so a wrong type names its field
+// (CA-18.2); the fields of later features are refused and unknown ones ignored.
+func DecodeRoute(raw map[string]json.RawMessage, in *RouteInput) error {
+	for _, f := range slices.Sorted(maps.Keys(raw)) {
+		if slices.Contains(unsupportedRouteFields, f) {
+			return validationError(fmt.Sprintf("field %q is not supported yet", f))
+		}
+	}
+	for _, f := range slices.Sorted(maps.Keys(raw)) {
+		field, _ := json.Marshal(map[string]json.RawMessage{f: raw[f]})
+		if err := json.Unmarshal(field, in); err != nil {
+			return validationError("invalid " + f)
+		}
+	}
+	return nil
+}
+
+// hasNUL reports whether any of ss holds a NUL byte, which text and jsonb columns refuse.
+func hasNUL(ss ...string) bool {
+	return slices.ContainsFunc(ss, func(s string) bool { return strings.ContainsRune(s, 0) })
+}
+
 // NewRouteInput returns the defaults of fuente §3, which mirror the column defaults of 00001_init.
 func NewRouteInput() RouteInput {
 	return RouteInput{StripPrefix: true, AuthType: AuthJWT, TimeoutMS: 5000, RetryCount: 2, Weight: 100}
@@ -60,7 +95,10 @@ func (in *RouteInput) validate() error {
 	if in.ServiceName == "" || in.PathPattern == "" {
 		return validationError("invalid request body") // CA-18.8
 	}
-	if !strings.HasPrefix(in.PathPattern, "/") || !validBraces(in.PathPattern) {
+	if hasNUL(in.ServiceName) {
+		return validationError("invalid service_name")
+	}
+	if !strings.HasPrefix(in.PathPattern, "/") || !validBraces(in.PathPattern) || hasNUL(in.PathPattern) {
 		return validationError("invalid path_pattern")
 	}
 	// ponytail: the core set mirrors what app registers in auth.Registry (catalog cannot import auth, which
@@ -72,12 +110,15 @@ func (in *RouteInput) validate() error {
 		return validationError("invalid weight")
 	}
 	for _, f := range []struct {
-		name  string
-		value int
-	}{{"rate_limit_rpm", in.RateLimitRPM}, {"timeout_ms", in.TimeoutMS}, {"retry_count", in.RetryCount}} {
-		if f.value < 0 {
+		name       string
+		value, max int
+	}{{"rate_limit_rpm", in.RateLimitRPM, math.MaxInt32}, {"timeout_ms", in.TimeoutMS, maxTimeoutMS}, {"retry_count", in.RetryCount, maxRetryCount}} {
+		if f.value < 0 || f.value > f.max {
 			return validationError("invalid " + f.name)
 		}
+	}
+	if hasNUL(in.AuthScopes...) {
+		return validationError("invalid auth_scopes")
 	}
 	methods := make([]string, 0, len(in.AllowedMethods))
 	for _, m := range in.AllowedMethods {
@@ -89,7 +130,9 @@ func (in *RouteInput) validate() error {
 	}
 	slices.Sort(methods)
 	in.AllowedMethods = slices.Compact(methods)
-	if slices.ContainsFunc(in.Filters, func(f Filter) bool { return strings.TrimSpace(f.Name) == "" }) {
+	if slices.ContainsFunc(in.Filters, func(f Filter) bool {
+		return strings.TrimSpace(f.Name) == "" || hasNUL(f.Name) || bytes.Contains(f.Args, []byte(`\u0000`))
+	}) {
 		return validationError("invalid filters")
 	}
 	// A JSON null must not reach the NOT NULL columns.
@@ -201,6 +244,11 @@ RETURNING to_jsonb(routes.*)`
 // route and the id of its audit row.
 func (r *Registry) UpdateRoute(ctx context.Context, id string, patch map[string]json.RawMessage, actor, requestID string) (Route, string, error) {
 	for field := range patch {
+		if slices.Contains(unsupportedRouteFields, field) {
+			return Route{}, "", validationError(fmt.Sprintf("field %q is not supported yet", field))
+		}
+	}
+	for field := range patch {
 		if !slices.Contains(editableRouteFields, field) {
 			return Route{}, "", validationError(fmt.Sprintf("field %q is not editable", field)) // CA-18.5
 		}
@@ -224,12 +272,8 @@ func (r *Registry) UpdateRoute(ctx context.Context, id string, patch map[string]
 		if err := json.Unmarshal(cur.Filters, &in.Filters); err != nil {
 			return fmt.Errorf("catalog: decode filters of route %s: %w", id, err)
 		}
-		body, err := json.Marshal(patch)
-		if err == nil {
-			err = json.Unmarshal(body, &in)
-		}
-		if err != nil {
-			return validationError("invalid request body")
+		if err := DecodeRoute(patch, &in); err != nil {
+			return err
 		}
 		if err := in.validate(); err != nil {
 			return err
