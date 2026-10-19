@@ -203,3 +203,31 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 }
 
 func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+func TestCA_05_3_CORSAuthAndRateLimitApplyToUpgrades(t *testing.T) {
+	// T-82 (H-40): an upgrade is refused by each stage like any request, before reaching the upstream.
+	upgrade := func(r *http.Request) {
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Upgrade", "websocket")
+		r.Header.Set("Sec-WebSocket-Version", "13")
+		r.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	}
+	e := rlHandler(t, nil, catalog.Route{ID: "ws", PathPattern: "/ws", AuthType: "key", RateLimitRPM: 1})
+	if w := do(e.h, "GET", "/ws", upgrade); w.Code != http.StatusUnauthorized {
+		t.Errorf("anonymous upgrade: %d", w.Code)
+	}
+	do(e.h, "GET", "/ws", upgrade, withKey("k1"))
+	if w := do(e.h, "GET", "/ws", upgrade, withKey("k1")); w.Code != http.StatusTooManyRequests {
+		t.Errorf("second upgrade over a 1 rpm route: %d", w.Code)
+	}
+	up, got := wsUpstream(t, false)
+	h, _ := newHandlerOpts(t, Options{CORSOrigins: []string{"https://app.example.com"}}, wsRoute(up.URL))
+	if w := do(h, "GET", "/ws", upgrade, func(r *http.Request) { r.Header.Set("Origin", "https://evil.example.com") }); w.Code != http.StatusForbidden {
+		t.Errorf("upgrade from a foreign origin: %d", w.Code)
+	}
+	select {
+	case <-got:
+		t.Error("a refused upgrade reached the upstream")
+	default:
+	}
+}

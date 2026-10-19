@@ -164,6 +164,10 @@ func TestCA_32_3_PoolSizedForQueriesAndListeners(t *testing.T) {
 	if want := int32(config.PostgresQueryConns + config.PostgresListenConns); pc.MaxConns != want {
 		t.Errorf("MaxConns = %d, want %d", pc.MaxConns, want)
 	}
+	// T-87 (H-66): a pool_min_conns over the limit is lowered to it instead of failing the start.
+	if pc, err := poolConfig("postgres://u:p@db:5432/gw?pool_min_conns=50"); err != nil || pc.MinConns != pc.MaxConns {
+		t.Errorf("MinConns = %d (MaxConns %d), %v", pc.MinConns, pc.MaxConns, err)
+	}
 	if _, err := poolConfig("postgres://%zz"); err == nil {
 		t.Error("an unparsable DSN must fail")
 	}

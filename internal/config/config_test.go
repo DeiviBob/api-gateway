@@ -731,3 +731,10 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+func TestCA_26_5_And_15_1_FixedTimes(t *testing.T) {
+	// T-82 (H-40, m6): the grace of RNF-06 and the health check timeout of CA-15.1.
+	if ShutdownGrace != 15*time.Second || HealthCheckTimeout != 5*time.Second {
+		t.Errorf("ShutdownGrace %v (want 15s), HealthCheckTimeout %v (want 5s)", ShutdownGrace, HealthCheckTimeout)
+	}
+}

@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -21,9 +20,19 @@ func TestRN_27_Nested(t *testing.T) {
 		{"/users/{id}", "/users/{x}", false}, // same static prefix
 		{"/users/{id}", "/userservice", false},
 		{"/a", "/b", false},
+		// C-07: a prefix that ends inside a placeholder segment covers every path that starts with it.
+		{"/api/v{n}/orders", "/api/v1/orders", true},
+		{"/api/v1/orders/x", "/api/v{n}/orders", true},
+		{"/api/v{n}", "/api/va{m}", true},
+		{"/api/v{n}", "/api/users", false},
+		{"/api/v{n}", "/api/v", false}, // the literal v is not v plus at least one character
+		{"/api/v{n}", "/api/v/{id}", false},
+		{"/api/v{n}", "/api/v{m}/x", false}, // same static prefix
+		{"/x/", "/x", false},                // the trailing slash does not count: identical
+		{"/x/", "/x/y", true},
 	}
 	for _, c := range cases {
-		if got := nested(cutBrace(c.a), cutBrace(c.b)); got != c.want {
+		if got := nested(prefixKey(c.a), prefixKey(c.b)); got != c.want {
 			t.Errorf("nested(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
 		}
 	}
@@ -60,4 +69,22 @@ func TestRN_27_Conflicting(t *testing.T) {
 }
 
 // cutBrace mirrors the split_part(path_pattern, '{', 1) of checkPrefixConflicts (RN-01).
-func cutBrace(p string) string { s, _, _ := strings.Cut(p, "{"); return s }
+
+func TestRN_27_ConflictingUnderAMidSegmentPlaceholder(t *testing.T) {
+	// C-07 (H-58): /api/v{n}/orders takes /api/v1/orders/..., so it nests like a shorter prefix.
+	versions := []servicePrefixes{{"versions", set(prefixKey("/api/v{n}/orders"))}}
+	for _, c := range []struct {
+		name string
+		own  map[string]bool
+		want string
+	}{
+		{"under it", set(prefixKey("/api/v1/orders/x")), "versions"},
+		{"canary with the same pattern", set(prefixKey("/api/v{n}/orders")), ""},
+		{"deeper route the other lacks", set(prefixKey("/api/v{n}/orders"), prefixKey("/api/v1/orders")), "versions"},
+		{"beside it", set(prefixKey("/api/users")), ""},
+	} {
+		if got := conflicting(c.own, versions); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}

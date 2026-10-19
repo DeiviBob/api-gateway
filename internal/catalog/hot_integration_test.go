@@ -13,7 +13,7 @@ import (
 	"github.com/deivi/api-gateway/internal/platform/db/dbtest"
 )
 
-func TestCA_19_1_To_19_3_HotChanges(t *testing.T) {
+func TestCA_19_1_19_2_19_3_HotChanges(t *testing.T) {
 	pool := dbtest.Start(t)
 	ctx := context.Background()
 	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
@@ -123,5 +123,27 @@ func TestCA_19_4_UnknownRouteIsNotFound(t *testing.T) {
 	}
 	if after := counts(t, pool); after != before {
 		t.Errorf("changed: %v → %v", before, after)
+	}
+}
+
+func TestCA_19_1_WeightLimitsAreInclusive(t *testing.T) {
+	// T-82 (H-40, m4): 0 (drain a version) and 100 are valid weights.
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
+	r := catalog.NewRegistry(pool, 1<<20)
+	route, _, err := r.CreateRoute(ctx, newRoute("orders", "/orders"), "admin", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []int{0, 100} {
+		if _, err := r.SetWeight(ctx, route.ID, w, "admin", "r"); err != nil {
+			t.Errorf("weight %d: %v", w, err)
+		}
+	}
+	for _, w := range []int{-1, 101} {
+		if _, err := r.SetWeight(ctx, route.ID, w, "admin", "r"); !errors.Is(err, catalog.ErrInvalid) {
+			t.Errorf("weight %d: %v", w, err)
+		}
 	}
 }

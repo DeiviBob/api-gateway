@@ -17,24 +17,57 @@ func bigTable() *Table {
 	return NewTable(1, routes)
 }
 
+// sharedPrefixTable is the worst case since C-05 (H-65): every route shares the static prefix /api/, so
+// the lookup walks the segments of each one.
+func sharedPrefixTable() *Table {
+	routes := make([]catalog.Route, 1000)
+	for i := range routes {
+		routes[i] = route(fmt.Sprintf("/api/{tenant}/r%d/{id}/sub", i))
+	}
+	return NewTable(1, routes)
+}
+
+// The paths that match the last route of each table: the scan goes through all the others first.
+const (
+	bigTableLast    = "/svc0/v1/items/7" // the shortest prefixes go last
+	sharedTableLast = "/api/t/r999/7/sub"
+)
+
 func BenchmarkLookup1000(b *testing.B) {
 	tbl := bigTable()
 	for b.Loop() {
-		tbl.Lookup("GET", "", "/svc999/v1/items/7") // worst case: shortest prefixes last
+		tbl.Lookup("GET", "", bigTableLast)
 	}
 }
 
-// RNF-01: p99 of the lookup stays under 1 ms with 1 000 routes.
-func TestRNF_01_LookupP99(t *testing.T) {
-	tbl := bigTable()
-	d := make([]time.Duration, 5000)
-	for i := range d {
-		start := time.Now()
-		tbl.Lookup("GET", "", "/svc0/v1/items/7")
-		d[i] = time.Since(start)
+func BenchmarkLookup1000SharedPrefix(b *testing.B) {
+	tbl := sharedPrefixTable()
+	for b.Loop() {
+		tbl.Lookup("GET", "", sharedTableLast)
 	}
-	slices.Sort(d)
-	if p99 := d[len(d)*99/100]; p99 >= time.Millisecond {
-		t.Fatalf("p99 = %v", p99)
+}
+
+// RNF-01: p99 of the lookup stays under 1 ms with 1 000 routes, without allocating (×raceSlowdown under -race).
+func TestRNF_01_LookupP99(t *testing.T) {
+	for name, c := range map[string]struct {
+		tbl  *Table
+		path string
+	}{"distinct prefixes": {bigTable(), bigTableLast}, "shared prefix": {sharedPrefixTable(), sharedTableLast}} {
+		if _, ok := c.tbl.Lookup("GET", "", c.path); !ok {
+			t.Fatalf("%s: %s not found", name, c.path)
+		}
+		if a := testing.AllocsPerRun(100, func() { c.tbl.Lookup("GET", "", c.path) }); a != 0 {
+			t.Errorf("%s: %v allocs per lookup", name, a)
+		}
+		d := make([]time.Duration, 5000)
+		for i := range d {
+			start := time.Now()
+			c.tbl.Lookup("GET", "", c.path)
+			d[i] = time.Since(start)
+		}
+		slices.Sort(d)
+		if p99 := d[len(d)*99/100]; p99 >= raceSlowdown*time.Millisecond {
+			t.Errorf("%s: p99 = %v (budget %v)", name, p99, raceSlowdown*time.Millisecond)
+		}
 	}
 }

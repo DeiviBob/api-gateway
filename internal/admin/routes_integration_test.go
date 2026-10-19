@@ -220,7 +220,7 @@ func TestCA_20_1_To_20_4_ServiceEndpoints(t *testing.T) {
 	}
 }
 
-func TestCA_19_1_To_19_4_HotEndpoints(t *testing.T) {
+func TestCA_19_1_19_2_19_3_19_4_HotEndpoints(t *testing.T) {
 	h, _, rl := routesEnv(t, false)
 	w := do(h, "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/orders"}`)
 	var created map[string]any
@@ -261,5 +261,33 @@ func TestCA_19_1_To_19_4_HotEndpoints(t *testing.T) {
 	route, ok := rl.Current().Lookup("GET", "", "/orders")
 	if !ok || route.Weight != 5 || route.RateLimitRPM != 60 || route.UpstreamURL != "http://o1:8000" || len(route.UpstreamURLs) != 2 {
 		t.Errorf("table: %+v %v", route, ok)
+	}
+}
+
+func TestCA_18_2_UnsupportedAndOutOfRangeFields(t *testing.T) {
+	// T-79: each case used to answer 500 (Postgres) or silently drop the field.
+	h, _, _ := routesEnv(t, false)
+	w := do(h, "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/orders"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", w.Code, w.Body)
+	}
+	var created struct{ ID string }
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ method, path, body, want string }{
+		{"POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/x","host":"a.example.com"}`, `field "host" is not supported yet`},
+		{"PATCH", "/gateway/routes/" + created.ID, `{"canary_match":{"type":"header"}}`, `field "canary_match" is not supported yet`},
+		{"POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/x","weight":"high"}`, "invalid weight"},
+		{"PATCH", "/gateway/routes/" + created.ID, `{"timeout_ms":99999999999}`, "invalid timeout_ms"},
+		{"POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/x\u0000"}`, "invalid path_pattern"},
+		{"POST", "/gateway/register", `{"name":"orders","upstream_url":"http://orders:8000","cb_max_failures":3000000000}`, "invalid cb_max_failures"},
+		{"POST", "/gateway/register", `{"name":"a\u0000","upstream_url":"http://a:1"}`, "invalid name"},
+		{"POST", "/gateway/register", `{"name":"a","upstream_url":"http://a:1","health_fail_threshold":"3"}`, "invalid health_fail_threshold"},
+	} {
+		w := do(h, c.method, c.path, c.body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%s %s %s: %d %q, want 400 %q", c.method, c.path, c.body, w.Code, w.Body.String(), c.want)
+		}
 	}
 }

@@ -86,6 +86,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o options) (e
 	defer func() { _ = rdb.Close() }()
 	keys := apikeys.NewStore(pool, rdb, log)
 	metrics := newMetrics(tables)
+	metrics.WatchPool(func() obs.PoolStat {
+		s := pool.Stat()
+		return obs.PoolStat{Acquired: s.AcquiredConns(), Idle: s.IdleConns(), Max: s.MaxConns(), EmptyAcquires: s.EmptyAcquireCount()}
+	})
 
 	registry := catalog.NewRegistry(pool, cfg.MaxBodyBytes)
 	errc := make(chan error, 2)
@@ -182,6 +186,7 @@ func poolConfig(dsn string) (*pgxpool.Config, error) {
 		return nil, err
 	}
 	pc.MaxConns = config.PostgresQueryConns + config.PostgresListenConns
+	pc.MinConns = min(pc.MinConns, pc.MaxConns) // a larger pool_min_conns would fail the start without a clear error (H-66)
 	return pc, nil
 }
 

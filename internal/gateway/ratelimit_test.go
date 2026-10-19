@@ -168,3 +168,25 @@ func TestCA_12_8_StoreDownFailsOpen(t *testing.T) {
 		t.Fatal("store error not logged")
 	}
 }
+
+func TestCA_12_2_RetryAfterRoundsUp(t *testing.T) {
+	// T-82 (H-40, m2): 49.2 s to wait is Retry-After 50, never 49 (the client would retry too soon).
+	e := rlHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/a", RateLimitRPM: 2})
+	do(e.h, "GET", "/a")
+	e.clock.advance(10 * time.Second)
+	do(e.h, "GET", "/a")
+	e.clock.advance(800 * time.Millisecond)
+	if w := do(e.h, "GET", "/a"); w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "50" {
+		t.Fatalf("%d, Retry-After %q, want 429 and 50", w.Code, w.Header().Get("Retry-After"))
+	}
+}
+
+func TestCA_12_4_AuthenticatedUserIsTheClient(t *testing.T) {
+	// T-82 (H-40, m3): two users behind one IP have their own route limit.
+	e := rlHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/a", AuthType: "key", RateLimitRPM: 1})
+	for _, k := range []string{"k1", "k2"} {
+		if w := do(e.h, "GET", "/a", withKey(k), fromIP("10.0.0.1")); w.Code != http.StatusTeapot {
+			t.Fatalf("first request of %s from the shared IP: %d", k, w.Code)
+		}
+	}
+}

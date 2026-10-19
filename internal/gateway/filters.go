@@ -43,8 +43,31 @@ func applyFilters(h http.Header, filters []routing.Filter, in *http.Request) {
 // isIdentityHeader also matches the "_" spellings (X_User_ID), which WSGI, PHP and Rack read as the
 // same HTTP_X_USER_ID variable (B-25).
 func isIdentityHeader(k string) bool {
-	k = strings.ReplaceAll(k, "_", "-")
-	return strings.EqualFold(k, userIDHeader) || strings.EqualFold(k, userScopesHeader)
+	return equalFoldDash(k, userIDHeader) || equalFoldDash(k, userScopesHeader)
+}
+
+// equalFoldDash is strings.EqualFold with "_" in k standing for "-", without building a new string (H-55).
+func equalFoldDash(k, name string) bool {
+	if len(k) != len(name) {
+		return false
+	}
+	for i := range len(k) {
+		c := k[i]
+		if c == '_' {
+			c = '-'
+		}
+		if lowerASCII(c) != lowerASCII(name[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCII(c byte) byte {
+	if 'A' <= c && c <= 'Z' {
+		return c + 'a' - 'A'
+	}
+	return c
 }
 
 // validHeader keeps a filter from breaking the request: a token name and a value without control

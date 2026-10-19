@@ -76,9 +76,11 @@ func TestCA_01_5_StaticPrefix(t *testing.T) {
 		"/api/v1/users":             "/api/v1/users",
 		"/{x}":                      "/",
 		"/a/b{id}":                  "/a/b",
+		"/api/v1/users/":            "/api/v1/users", // CA-01.13
+		"/":                         "/",
 	} {
-		if got := staticPrefix(pattern); got != want {
-			t.Errorf("staticPrefix(%q) = %q, want %q", pattern, got, want)
+		if got, _ := parsePattern(pattern); got != want {
+			t.Errorf("static prefix of %q = %q, want %q", pattern, got, want)
 		}
 	}
 	tbl := NewTable(1, []catalog.Route{route("/api/v1/users/{id}/orders")})
@@ -126,12 +128,23 @@ func TestCA_01_10_PatternMatchesBySegments(t *testing.T) {
 		{"/x/{id}/orders", "/x/1/ORDERS", false}, // literals are case sensitive
 		{"/x/{id}/orders", "/x/1", false},
 		{"/v{n}/items", "/v2/items", true}, // S-36: a mid-segment placeholder
-		{"/v{n}/items", "/v/items", true},
+		{"/v{n}/items", "/v/items", false}, // C-07: the placeholder needs a character after "v"
 		{"/v{n}/items", "/w2/items", false},
 		{"/a/b{id}", "/a/b123", true},
 		{"/x/", "/x/", true},
 		{"/x/", "/x/1", true},
-		{"/x/", "/x", false},
+		{"/x/", "/x", true}, // C-07: the trailing slash of a pattern does not count
+		{"/x/{id}/orders/", "/x/1/orders", true},
+		{"/r/{id}.pdf", "/r/42.pdf", true}, // C-07: the text after "}" is a literal too
+		{"/r/{id}.pdf", "/r/42", false},
+		{"/r/{id}.pdf", "/r/12345", false}, // long enough, but without the suffix
+		{"/x/{id}/v{n}", "/x/1/w2", false}, // a placeholder segment checks its literal after the static prefix too
+		{"/r/{id}.pdf", "/r/.pdf", false},  // a placeholder needs at least one character
+		{"/r/a{id}b", "/r/ab", false},
+		{"/r/a{id}b", "/r/a1b", true},
+		{"/r/{a}-{b}", "/r/1-2", true}, // between the first "{" and the last "}" anything goes
+		{"/r/{a}-{b}", "/r/12", true},
+		{"/r/{a}-{b}.json", "/r/1-2.xml", false},
 		{"/", "/anything/at/all", true},
 		{"/api/v1/users", "/api/v1/usersettings", false},
 		{"/api/v1/users", "/api/v1/users/7", true},
@@ -151,7 +164,9 @@ func TestCA_01_10_TiesGoToTheMoreSpecificPattern(t *testing.T) {
 		{"more segments", "/x/1/orders", "/x/{id}/orders", []string{"/x/{id}", "/x/{id}/orders"}},
 		{"literal over placeholder", "/x/1/orders/9", "/x/{id}/orders/{o}", []string{"/x/{id}/{y}/{o}", "/x/{id}/orders/{o}"}},
 		{"longer literal in a placeholder segment", "/x/1/v2", "/x/{id}/v{n}", []string{"/x/{id}/{y}", "/x/{id}/v{n}"}},
-		{"trailing slash", "/x/1/", "/x/{id}/", []string{"/x/{id}", "/x/{id}/"}},
+		{"more literal characters", "/r/42.pdf", "/r/{id}.pdf", []string{"/r/{id}", "/r/{id}.pdf"}},
+		{"more literal characters in the middle", "/r/1-x", "/r/{a}-{b}x", []string{"/r/{a}-{b}", "/r/{a}-{b}x"}},
+		{"S-37: fixed order between shapes", "/p/1-x", "/p/{a}-{b}", []string{"/p/{a}x", "/p/{a}-{b}"}},
 		{"longer prefix first", "/x/me", "/x/me", []string{"/x/{id}", "/x/me"}},
 	} {
 		for _, order := range [][]string{c.patterns, {c.patterns[1], c.patterns[0]}} {
@@ -161,6 +176,38 @@ func TestCA_01_10_TiesGoToTheMoreSpecificPattern(t *testing.T) {
 			}
 			if got, ok := lookup(NewTable(1, routes), "GET", c.path); !ok || got.ID != c.want {
 				t.Errorf("%s (%v): got %v, %v; want %s", c.name, order, got, ok, c.want)
+			}
+		}
+	}
+}
+
+func TestCA_01_12_TextAfterPlaceholderSplitsThePattern(t *testing.T) {
+	// H-57: /r/{id} and /r/{id}.pdf share the static prefix /r/ but not their auth.
+	priv, pub := patternRoute("priv", "/r/{id}", "jwt"), patternRoute("pub", "/r/{id}.pdf", "none")
+	for name, routes := range map[string][]catalog.Route{"private first": {priv, pub}, "public first": {pub, priv}} {
+		tbl := seeded(NewTable(1, routes))
+		for range 1000 {
+			if got, ok := lookup(tbl, "GET", "/r/42"); !ok || got.ID != "priv" {
+				t.Fatalf("%s: GET /r/42 went to %v, %v", name, got, ok)
+			}
+		}
+		if got, ok := lookup(tbl, "GET", "/r/42.pdf"); !ok || got.ID != "pub" {
+			t.Errorf("%s: GET /r/42.pdf got %v, %v", name, got, ok)
+		}
+	}
+}
+
+func TestCA_01_13_TrailingSlashOfThePatternDoesNotCount(t *testing.T) {
+	// H-61: without the slash, the path used to fall to the less specific public route.
+	for _, c := range []struct{ pub, priv, path string }{
+		{"/x/{id}", "/x/{id}/orders/", "/x/1/orders"},
+		{"/x/{id}", "/x/{id}/orders/", "/x/1/orders/"},
+		{"/api/v1", "/api/v1/admin/", "/api/v1/admin"},
+	} {
+		routes := []catalog.Route{patternRoute("pub", c.pub, "none"), patternRoute("priv", c.priv, "jwt")}
+		for _, order := range [][]catalog.Route{routes, {routes[1], routes[0]}} {
+			if got, ok := lookup(NewTable(1, order), "GET", c.path); !ok || got.ID != "priv" {
+				t.Errorf("%s with %s and %s: got %v, %v", c.path, c.pub, c.priv, got, ok)
 			}
 		}
 	}

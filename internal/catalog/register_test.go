@@ -27,6 +27,14 @@ func TestCA_16_4_InvalidFields(t *testing.T) {
 		{"initial_weight", func(in *RegisterInput) { in.InitialWeight = ptr(-1) }},
 		{"cb_max_failures", func(in *RegisterInput) { in.CBMaxFailures = ptr(-1) }},
 		{"cb_cooldown_seconds", func(in *RegisterInput) { in.CBCooldownSeconds = ptr(-1) }},
+		{"cb_cooldown_seconds", func(in *RegisterInput) { in.CBCooldownSeconds = ptr(3601) }}, // C-07: at most an hour
+		// T-79: past the int4 columns or with a NUL, Postgres answered 500.
+		{"cb_max_failures", func(in *RegisterInput) { in.CBMaxFailures = ptr(1 << 31) }},
+		{"health_fail_threshold", func(in *RegisterInput) { in.HealthFailThreshold = ptr(1 << 31) }},
+		{"name", func(in *RegisterInput) { in.Name = "a\x00" }},
+		{"version", func(in *RegisterInput) { in.Version = ptr("1\x00") }},
+		{"api_version", func(in *RegisterInput) { in.APIVersion = ptr("v\x00") }},
+		{"public_prefix", func(in *RegisterInput) { in.PublicPrefix = ptr("/a\x00") }},
 		{"health_fail_threshold", func(in *RegisterInput) { in.HealthFailThreshold = ptr(-1) }},
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "ftp://a" }},
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "not a url" }},
@@ -49,6 +57,11 @@ func TestCA_16_4_InvalidFields(t *testing.T) {
 		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr(`/h\x`) }},
 		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/h\r\nX: 1") }},
 		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/h\x7f") }},
+		// T-87 (H-54): the poller GETs the URL url.JoinPath cleans, so the stored path must already be it.
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/../../admin") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/a/./health") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("//health") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/h%zz") }},
 	}
 	for _, c := range cases {
 		in := RegisterInput{Name: "a", UpstreamURL: "http://a:1"}
@@ -81,5 +94,35 @@ func TestCA_16_4_TrailingSlashStripped(t *testing.T) {
 		if got := *r.PublicPrefix; got != want {
 			t.Errorf("%q -> %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestCA_16_4_CleanHealthPaths(t *testing.T) {
+	for _, p := range []string{"/health", "/health/", "/", "/api/v1/status", "/h%20x"} {
+		in := RegisterInput{Name: "a", UpstreamURL: "http://a:1", HealthPath: ptr(p)}
+		if err := in.validate(); err != nil {
+			t.Errorf("%q: %v", p, err)
+		}
+	}
+}
+
+func TestCA_16_4_CooldownUpToAnHour(t *testing.T) {
+	in := RegisterInput{Name: "a", UpstreamURL: "http://a:1", CBCooldownSeconds: ptr(3600)}
+	if err := in.validate(); err != nil {
+		t.Errorf("3600 s: %v", err)
+	}
+}
+
+func TestCA_16_10_UpstreamURLWithoutTrailingSlash(t *testing.T) {
+	// T-87 (H-66): http://svc:8080/ and http://svc:8080 are one upstream; the register token must not get a 403 for it.
+	for _, u := range []string{"http://svc:8080/", "http://svc:8080//", "http://svc:8080"} {
+		in := RegisterInput{Name: "a", UpstreamURL: u}
+		if err := in.validate(); err != nil || in.UpstreamURL != "http://svc:8080" {
+			t.Errorf("%q → %q, %v", u, in.UpstreamURL, err)
+		}
+	}
+	in := RegisterInput{Name: "a", UpstreamURL: "http://svc:8080/base/"}
+	if err := in.validate(); err != nil || in.UpstreamURL != "http://svc:8080/base" {
+		t.Errorf("with a base path: %q, %v", in.UpstreamURL, err)
 	}
 }

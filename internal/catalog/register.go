@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -34,8 +36,13 @@ const errUpstreamChange = forbiddenError("upstream_url change needs admin")
 func (e forbiddenError) Error() string        { return "forbidden: " + string(e) }
 func (e forbiddenError) Is(target error) bool { return target == ErrForbidden }
 
+// maxCooldownSeconds caps cb_cooldown_seconds, so a mistake cannot keep a breaker open for years (CA-16.4).
+const maxCooldownSeconds = 3600
+
 const (
-	adminActor        = "admin"  // the audit actor of ADMIN_TOKEN (RN-06), the only one without the limits of RN-28
+	// AdminActor is the audit actor of ADMIN_TOKEN (RN-06), the only one without the limits of RN-28; the admin
+	// package names its role with it, so renaming one cannot silently lift or impose the limits (H-66).
+	AdminActor        = "admin"
 	deactivatedManual = "manual" // deactivated_by of an admin's deactivation (RN-07)
 )
 
@@ -66,12 +73,19 @@ type RegisterResult struct {
 
 func (in *RegisterInput) validate() error {
 	in.Name = strings.TrimSpace(in.Name)
-	in.UpstreamURL = strings.TrimSpace(in.UpstreamURL)
+	in.UpstreamURL = strings.TrimRight(strings.TrimSpace(in.UpstreamURL), "/") // one spelling per upstream (H-66)
 	if in.Name == "" || in.UpstreamURL == "" {
 		return validationError("name and upstream_url are required")
 	}
 	if !validUpstreamURL(in.UpstreamURL) {
 		return validationError("invalid upstream_url")
+	}
+	for field, v := range map[string]*string{
+		"name": &in.Name, "version": in.Version, "api_version": in.APIVersion, "public_prefix": in.PublicPrefix,
+	} {
+		if v != nil && hasNUL(*v) { // T-79: text columns refuse NUL
+			return validationError("invalid " + field)
+		}
 	}
 	if p := in.PublicPrefix; p != nil {
 		if !strings.HasPrefix(*p, "/") {
@@ -86,9 +100,12 @@ func (in *RegisterInput) validate() error {
 		"cb_max_failures": in.CBMaxFailures, "cb_cooldown_seconds": in.CBCooldownSeconds,
 		"health_fail_threshold": in.HealthFailThreshold,
 	} {
-		if v != nil && *v < 0 {
+		if v != nil && (*v < 0 || *v > math.MaxInt32) { // int4 columns (T-79)
 			return validationError("invalid " + field)
 		}
+	}
+	if c := in.CBCooldownSeconds; c != nil && *c > maxCooldownSeconds {
+		return validationError("invalid cb_cooldown_seconds")
 	}
 	if w := in.InitialWeight; w != nil && (*w < 0 || *w > 100) {
 		return validationError("invalid initial_weight")
@@ -107,23 +124,27 @@ func validUpstreamURL(s string) bool {
 
 // validHealthPath keeps the poller's GET <instance><health_path> on the instance (B-26): a leading "/"
 // and none of the characters that would start userinfo, a query or a fragment, or break the request.
+// It must also be clean and validly escaped, so the URL url.JoinPath builds is exactly this path (H-54).
 func validHealthPath(s string) bool {
-	return strings.HasPrefix(s, "/") && !strings.ContainsFunc(s, func(c rune) bool {
+	_, err := url.PathUnescape(s)
+	clean := path.Clean(s) // a trailing "/" stays: JoinPath keeps it too
+	return strings.HasPrefix(s, "/") && err == nil && (clean == s || clean+"/" == s) && !strings.ContainsFunc(s, func(c rune) bool {
 		return c < ' ' || c == 0x7f || strings.ContainsRune(`@?#\`, c)
 	})
 }
 
 // The defaults below mirror the column defaults of 00001_init and CA-16.3: they apply only on insert.
+// public_prefix "/" arrives as "" and is stored as NULL, the one way to say "no prefix" (T-76).
 // ON CONFLICT DO UPDATE locks the existing row, so two registers of one service run one after the other.
 const upsertService = `
 INSERT INTO services (name, upstream_url, version, public_prefix, health_path, api_version,
                       cb_max_failures, cb_cooldown_seconds, health_fail_threshold, initial_weight)
-VALUES ($1, $2, COALESCE($3::text, ''), $4::text, COALESCE($5::text, '/health'), COALESCE($6::text, 'v1'),
+VALUES ($1, $2, COALESCE($3::text, ''), NULLIF($4::text, ''), COALESCE($5::text, '/health'), COALESCE($6::text, 'v1'),
         COALESCE($7::int, 5), COALESCE($8::int, 30), COALESCE($9::int, 3), COALESCE($10::int, 100))
 ON CONFLICT (name) DO UPDATE SET
     upstream_url          = excluded.upstream_url,
     version               = COALESCE($3::text, services.version),
-    public_prefix         = COALESCE($4::text, services.public_prefix),
+    public_prefix         = CASE WHEN $4::text IS NULL THEN services.public_prefix ELSE NULLIF($4::text, '') END,
     health_path           = COALESCE($5::text, services.health_path),
     api_version           = COALESCE($6::text, services.api_version),
     cb_max_failures       = COALESCE($7::int, services.cb_max_failures),
@@ -156,9 +177,9 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 	if err := in.validate(); err != nil {
 		return RegisterResult{}, err
 	}
-	limited := actor != adminActor
+	limited := actor != AdminActor
 	if limited { // before the download, so a URL about to be refused is never fetched (H-13); the transaction checks again
-		if err := r.checkUpstreamURL(ctx, in); err != nil {
+		if err := r.checkLimits(ctx, in); err != nil {
 			return RegisterResult{}, err
 		}
 	}
@@ -177,23 +198,38 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 	var res RegisterResult
 	err := db.InTx(ctx, r.DB, func(tx pgx.Tx) error {
 		var before []byte // stays nil for a new service
-		var oldID, oldURL, deactivatedBy string
-		err := tx.QueryRow(ctx, `SELECT to_jsonb(s.*), s.id, s.upstream_url, COALESCE(s.deactivated_by, '')
-			FROM services s WHERE name = $1 FOR UPDATE`, in.Name).Scan(&before, &oldID, &oldURL, &deactivatedBy)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("catalog: lock service %q: %w", in.Name, err)
+		var oldID, deactivatedBy string
+		var stored storedService
+		lockService := func() error {
+			err := tx.QueryRow(ctx, `SELECT to_jsonb(s.*), s.id, COALESCE(s.deactivated_by, ''), `+storedColumns+`
+				FROM services s WHERE name = $1 FOR UPDATE`, in.Name).Scan(append([]any{&before, &oldID, &deactivatedBy}, stored.dest()...)...)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("catalog: lock service %q: %w", in.Name, err)
+			}
+			return nil
+		}
+		if err := lockService(); err != nil {
+			return err
 		}
 		// The config_state lock comes before reading the other services, so the overlaps compared below
 		// cannot change under this register (S-35).
+		var err error
 		if res.Version, err = bumpVersion(ctx, tx); err != nil {
 			return err
 		}
-		var overlapped []string
+		// A missing row locks nothing: a concurrent first register of the same name may have committed
+		// while this one waited for config_state, so it is read again before the limits (B-29).
+		if before == nil {
+			if err := lockService(); err != nil {
+				return err
+			}
+		}
+		var overlapped []overlap
 		if limited && before != nil {
-			switch {
-			case oldURL != in.UpstreamURL:
-				return errUpstreamChange
-			case deactivatedBy == deactivatedManual:
+			if err := stored.limitedChange(in); err != nil {
+				return err
+			}
+			if deactivatedBy == deactivatedManual {
 				return forbiddenError("service deactivated by an admin")
 			}
 			own, others, err := loadPrefixes(ctx, tx, oldID)
@@ -222,9 +258,9 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 			return err
 		}
 		if limited {
-			for _, name := range overlapping(own, others) {
-				if !slices.Contains(overlapped, name) {
-					return forbiddenError(fmt.Sprintf("canary with service %q needs admin", name))
+			for _, o := range overlapping(own, others) {
+				if !slices.Contains(overlapped, o) {
+					return forbiddenError(fmt.Sprintf("canary with service %q needs admin", o.service))
 				}
 			}
 		}
@@ -243,21 +279,56 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 	return res, nil
 }
 
-// checkUpstreamURL refuses, for the register token, a new upstream_url for an existing service (CA-16.10).
-func (r *Registry) checkUpstreamURL(ctx context.Context, in RegisterInput) error {
+// checkLimits refuses, for the register token, what it may not change of an existing service (CA-16.10,
+// CA-16.13) before the spec download, so a refused upstream_url is never fetched.
+func (r *Registry) checkLimits(ctx context.Context, in RegisterInput) error {
 	return db.InTx(ctx, r.DB, func(tx pgx.Tx) error {
-		var stored string
-		err := tx.QueryRow(ctx, `SELECT upstream_url FROM services WHERE name = $1`, in.Name).Scan(&stored)
+		var stored storedService
+		err := tx.QueryRow(ctx, `SELECT `+storedColumns+` FROM services s WHERE name = $1`, in.Name).Scan(stored.dest()...)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return nil
 		case err != nil:
 			return fmt.Errorf("catalog: read service %q: %w", in.Name, err)
-		case stored != in.UpstreamURL:
-			return errUpstreamChange
 		}
-		return nil
+		return stored.limitedChange(in)
 	})
+}
+
+// storedService holds the fields of a service the register token may not change (RN-28).
+type storedService struct {
+	upstreamURL, publicPrefix, healthPath                 string
+	healthFailThreshold, cbMaxFailures, cbCooldownSeconds int
+}
+
+const storedColumns = `s.upstream_url, COALESCE(s.public_prefix, ''), s.health_path, s.health_fail_threshold,
+	s.cb_max_failures, s.cb_cooldown_seconds`
+
+func (st *storedService) dest() []any {
+	return []any{&st.upstreamURL, &st.publicPrefix, &st.healthPath, &st.healthFailThreshold, &st.cbMaxFailures, &st.cbCooldownSeconds}
+}
+
+// limitedChange returns the 403 of the first field sent with a value other than the stored one; an
+// omitted field keeps the stored value, so it changes nothing (CA-16.5, CA-16.10, CA-16.13).
+func (st *storedService) limitedChange(in RegisterInput) error {
+	if in.UpstreamURL != st.upstreamURL {
+		return errUpstreamChange
+	}
+	for _, f := range []struct {
+		name    string
+		changed bool
+	}{
+		{"public_prefix", in.PublicPrefix != nil && *in.PublicPrefix != st.publicPrefix},
+		{"health_path", in.HealthPath != nil && *in.HealthPath != st.healthPath},
+		{"health_fail_threshold", in.HealthFailThreshold != nil && *in.HealthFailThreshold != st.healthFailThreshold},
+		{"cb_max_failures", in.CBMaxFailures != nil && *in.CBMaxFailures != st.cbMaxFailures},
+		{"cb_cooldown_seconds", in.CBCooldownSeconds != nil && *in.CBCooldownSeconds != st.cbCooldownSeconds},
+	} {
+		if f.changed {
+			return forbiddenError(f.name + " change needs admin")
+		}
+	}
+	return nil
 }
 
 // bumpVersion raises the global config version and notifies the other instances; the notification

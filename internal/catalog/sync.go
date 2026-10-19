@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -57,33 +59,34 @@ func syncDiscovered(ctx context.Context, tx pgx.Tx, serviceID, prefix string, fo
 		existing[r.key] = r.id
 	}
 
+	// One batch, one round trip, for up to maxOperations writes (T-78); each result is read in order.
+	var batch pgx.Batch
 	var warnings []string
 	for _, d := range found {
 		pattern := withPrefix(prefix, d.PathPattern)
 		key := strings.Join(d.AllowedMethods, ",") + " " + pattern
 		if id, ok := existing[key]; ok {
 			delete(existing, key)
-			if _, err := tx.Exec(ctx, updateDiscovered, id, d.AuthType, d.AuthScopes, d.RateLimitRPM, d.TimeoutMS,
-				d.RetryCount, d.Filters); err != nil {
-				return nil, fmt.Errorf("catalog: update route %s: %w", key, err)
-			}
+			batch.Queue(updateDiscovered, id, d.AuthType, d.AuthScopes, d.RateLimitRPM, d.TimeoutMS, d.RetryCount, d.Filters)
 			continue
 		}
-		var id string
-		err := tx.QueryRow(ctx, insertDiscovered, serviceID, pattern, d.AllowedMethods, d.AuthType, d.AuthScopes,
-			d.RateLimitRPM, d.TimeoutMS, d.RetryCount, d.Filters).Scan(&id)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			warnings = append(warnings, fmt.Sprintf("operation %s %s clashes with manual route %s; not created",
-				d.Method, d.PathPattern, key))
-		case err != nil:
-			return nil, fmt.Errorf("catalog: insert route %s: %w", key, err)
-		}
+		batch.Queue(insertDiscovered, serviceID, pattern, d.AllowedMethods, d.AuthType, d.AuthScopes,
+			d.RateLimitRPM, d.TimeoutMS, d.RetryCount, d.Filters).QueryRow(func(row pgx.Row) error {
+			var id string
+			if err := row.Scan(&id); errors.Is(err, pgx.ErrNoRows) {
+				warnings = append(warnings, fmt.Sprintf("operation %s %s clashes with manual route %s; not created",
+					d.Method, d.PathPattern, key))
+			} else if err != nil {
+				return fmt.Errorf("insert route %s: %w", key, err)
+			}
+			return nil
+		})
 	}
-	for key, id := range existing { // no longer in the spec
-		if _, err := tx.Exec(ctx, `DELETE FROM routes WHERE id = $1`, id); err != nil {
-			return nil, fmt.Errorf("catalog: delete route %s: %w", key, err)
-		}
+	if len(existing) > 0 { // no longer in the spec
+		batch.Queue(`DELETE FROM routes WHERE id = ANY($1::uuid[])`, slices.Collect(maps.Values(existing)))
+	}
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+		return nil, fmt.Errorf("catalog: sync discovered routes: %w", err)
 	}
 	return warnings, nil
 }

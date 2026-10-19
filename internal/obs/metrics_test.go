@@ -77,3 +77,18 @@ func TestCA_29_3_HistogramBuckets(t *testing.T) {
 		t.Fatalf("buckets %v, want %s", got, want)
 	}
 }
+
+func TestDBPoolMetrics(t *testing.T) {
+	// T-87 (H-64): the pool's state at scrape time.
+	m := NewMetrics(nil)
+	m.WatchPool(func() PoolStat { return PoolStat{Acquired: 3, Idle: 7, Max: 12, EmptyAcquires: 5} })
+	out := scrape(t, m)
+	for _, want := range []string{
+		"gateway_db_pool_acquired_conns 3", "gateway_db_pool_idle_conns 7", "gateway_db_pool_max_conns 12",
+		"gateway_db_pool_empty_acquires_total 5",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}

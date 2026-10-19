@@ -100,7 +100,7 @@ func TestCA_28_2_NoQueryNorKeyInLogs(t *testing.T) {
 }
 
 func TestCA_28_3_LevelByStatus(t *testing.T) {
-	for status, level := range map[int]string{200: "INFO", 302: "INFO", 404: "WARN", 429: "WARN", 500: "ERROR", 501: "ERROR"} {
+	for status, level := range map[int]string{200: "INFO", 302: "INFO", 399: "INFO", 400: "WARN", 404: "WARN", 429: "WARN", 500: "ERROR", 501: "ERROR"} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
 		r := catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: srv.URL, RetryCount: 0}
 		h, logs := newHandlerOpts(t, Options{}, r)

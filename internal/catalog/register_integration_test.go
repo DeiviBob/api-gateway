@@ -5,6 +5,7 @@ package catalog_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -344,4 +345,132 @@ func TestCA_17_6_InvalidExtensionChangesNothing(t *testing.T) {
 		(SELECT upstream_url FROM services)`).Scan(&after, &routes, &upstream); err != nil || after != before || routes != 0 || upstream != "http://orders:8000" {
 		t.Errorf("changed: %d → %d, routes %d, upstream %s, %v", before, after, routes, upstream, err)
 	}
+}
+
+func TestCA_16_4_RootPrefixMeansNoPrefix(t *testing.T) {
+	// T-76 (H-28): "/" loses its trailing slash and used to be stored as "", a second way to say "no prefix".
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	r := catalog.NewRegistry(pool, 1<<20)
+	prefix := func(name string) *string {
+		t.Helper()
+		var p *string
+		if err := pool.QueryRow(ctx, `SELECT public_prefix FROM services WHERE name = $1`, name).Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	reg := func(name, p string) {
+		t.Helper()
+		in := catalog.RegisterInput{Name: name, UpstreamURL: "http://" + name + ":1", PublicPrefix: ptr(p), AutoDiscover: ptr(false)}
+		if _, err := r.Register(ctx, in, "admin", "r"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg("root", "/")
+	if p := prefix("root"); p != nil {
+		t.Errorf("new service with \"/\": public_prefix = %q, want NULL", *p)
+	}
+	reg("moved", "/x")
+	reg("moved", "/")
+	if p := prefix("moved"); p != nil {
+		t.Errorf("re-register with \"/\": public_prefix = %q, want NULL", *p)
+	}
+	var empty int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM services WHERE public_prefix = ''`).Scan(&empty); err != nil || empty != 0 {
+		t.Errorf("rows with an empty public_prefix: %d, %v", empty, err)
+	}
+}
+
+func TestCA_17_5_TooManyOperationsChangesNothing(t *testing.T) {
+	pool := dbtest.Start(t)
+	paths := make([]string, 1001)
+	for i := range paths {
+		paths[i] = fmt.Sprintf(`"/p%d":{"get":{}}`, i)
+	}
+	url := openapiServer(t, `{"paths":{`+strings.Join(paths, ",")+`}}`)
+	r := catalog.NewRegistry(pool, 1<<30)
+	before := counts(t, pool)
+	_, err := r.Register(context.Background(), catalog.RegisterInput{Name: "big", UpstreamURL: url}, "admin", "r")
+	if !errors.Is(err, catalog.ErrDiscovery) || err.Error() != "registration failed: too many operations" {
+		t.Fatalf("err = %v", err)
+	}
+	if after := counts(t, pool); after != before {
+		t.Errorf("changed: %v → %v", before, after)
+	}
+}
+
+func TestCA_17_1_ManyOperationsInOneRegister(t *testing.T) {
+	// T-78: the discovered routes go in one batch; all of them, with their fields, must land.
+	pool := dbtest.Start(t)
+	paths := make([]string, 300)
+	for i := range paths {
+		paths[i] = fmt.Sprintf(`"/p%d/{id}":{"get":{"x-gateway-auth":"none","x-gateway-scopes":["s%d"]},"post":{}}`, i, i)
+	}
+	url := openapiServer(t, `{"paths":{`+strings.Join(paths, ",")+`}}`)
+	res, err := catalog.NewRegistry(pool, 1<<30).Register(context.Background(), catalog.RegisterInput{Name: "big", UpstreamURL: url}, "admin", "r")
+	if err != nil || res.Routes != 600 {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	var n int
+	err = pool.QueryRow(context.Background(), `SELECT count(*) FROM routes
+		WHERE path_pattern = '/p7/{id}' AND allowed_methods = '{GET}' AND auth_type = 'none' AND auth_scopes = '{s7}'`).Scan(&n)
+	if err != nil || n != 1 {
+		t.Errorf("route /p7/{id} GET: %d, %v", n, err)
+	}
+}
+
+func TestCA_18_6_ReRegisterRecreatesDeletedRouteUnderStoredPrefix(t *testing.T) {
+	// T-75 (B-20): without public_prefix, a re-register recreates a deleted discovered route and adds a new
+	// operation, both under the stored prefix; another service in the catalog changes nothing (no 409).
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	spec := newSpecServer(t, `{"paths":{"/a":{"get":{}},"/b":{"get":{}}}}`)
+	r := catalog.NewRegistry(pool, 1<<20)
+	if _, err := r.Register(ctx, catalog.RegisterInput{Name: "orders", UpstreamURL: spec.URL, PublicPrefix: ptr("/api")}, "register", "r"); err != nil {
+		t.Fatal(err)
+	}
+	register(t, pool, catalog.RegisterInput{Name: "users", UpstreamURL: "http://users:1", PublicPrefix: ptr("/users")})
+	if _, _, err := r.CreateRoute(ctx, newRoute("users", "/users"), "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	var deleted string
+	if err := pool.QueryRow(ctx, `SELECT id FROM routes WHERE path_pattern = '/api/b'`).Scan(&deleted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.DeleteRoute(ctx, deleted, "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	spec.set(`{"paths":{"/a":{"get":{}},"/b":{"get":{}},"/c":{"post":{}}}}`)
+	if _, err := r.Register(ctx, catalog.RegisterInput{Name: "orders", UpstreamURL: spec.URL}, "register", "r"); err != nil {
+		t.Fatalf("re-register with another service present: %v", err)
+	}
+	if got, want := routeKeys(t, pool, "orders"), []string{"GET /api/a", "GET /api/b", "POST /api/c"}; !slices.Equal(got, want) {
+		t.Errorf("routes = %v, want %v", got, want)
+	}
+}
+
+func TestCA_17_1_DiscoveryWithoutPrefix(t *testing.T) {
+	pool := dbtest.Start(t)
+	spec := newSpecServer(t, `{"paths":{"/":{"get":{}},"/items/{id}":{"get":{},"delete":{}}}}`)
+	if _, err := catalog.NewRegistry(pool, 1<<20).Register(context.Background(), catalog.RegisterInput{Name: "root", UpstreamURL: spec.URL}, "register", "r"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := routeKeys(t, pool, "root"), []string{"GET /", "DELETE /items/{id}", "GET /items/{id}"}; !slices.Equal(got, want) {
+		t.Errorf("routes = %v, want %v", got, want)
+	}
+}
+
+func routeKeys(t *testing.T, pool *pgxpool.Pool, service string) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `SELECT array_to_string(r.allowed_methods, ',') || ' ' || r.path_pattern
+		FROM routes r JOIN services s ON s.id = r.service_id WHERE s.name = $1 ORDER BY r.path_pattern, 1`, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keys
 }

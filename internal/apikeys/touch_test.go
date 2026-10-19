@@ -53,6 +53,13 @@ func (c execCall) used() map[string]time.Time {
 	return m
 }
 
+func TestCA_09_5_FlushIntervalWithinTheArchitecture(t *testing.T) {
+	// T-82 (H-63): the test below waits whatever the interval is; the architecture fixes it between 10 and 30 s.
+	if i := config.LastUsedFlushInterval; i < 10*time.Second || i > 30*time.Second {
+		t.Errorf("LastUsedFlushInterval = %v, want 10 to 30 s", i)
+	}
+}
+
 func TestCA_09_5_UsesWrittenOncePerWindow(t *testing.T) {
 	// H-41: N uses of a window are one UPDATE, with the last use of each key, and the request never waits.
 	synctest.Test(t, func(t *testing.T) {
@@ -81,8 +88,8 @@ func TestCA_09_5_UsesWrittenOncePerWindow(t *testing.T) {
 		if got := calls[0].used(); len(got) != 2 || !got["a"].Equal(lastUse) || !got["b"].Equal(lastUse) {
 			t.Errorf("wrote %v, want a and b at %v", got, lastUse)
 		}
-		if calls[0].deadline <= 0 || calls[0].deadline > 2*time.Second {
-			t.Errorf("statement deadline %v, want ≤ 2 s (CA-09.5)", calls[0].deadline)
+		if calls[0].deadline != 2*time.Second { // fake time: exactly what lastUsedTimeout leaves
+			t.Errorf("statement deadline %v, want 2 s (CA-09.5)", calls[0].deadline)
 		}
 
 		time.Sleep(config.LastUsedFlushInterval) // a window without uses writes nothing
@@ -99,4 +106,48 @@ func TestCA_09_5_UsesWrittenOncePerWindow(t *testing.T) {
 			t.Errorf("final write: %+v", calls)
 		}
 	})
+}
+
+// rowDB records the deadline of the lookup query and answers no rows.
+type rowDB struct {
+	execDB
+	deadline time.Duration
+}
+
+func (d *rowDB) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
+	dl, _ := ctx.Deadline()
+	d.deadline = time.Until(dl)
+	return noRow{}
+}
+
+type noRow struct{}
+
+func (noRow) Scan(...any) error { return pgx.ErrNoRows }
+
+func TestCA_09_4_DatabaseLookupHasItsOwnTimeout(t *testing.T) {
+	// T-87 (H-64): with Redis down every key goes to the database; a slow one must not hold the request,
+	// nor the pool, for longer than lookupTimeout.
+	synctest.Test(t, func(t *testing.T) {
+		d := &rowDB{}
+		s := &Store{DB: d, Now: time.Now, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		if _, err := s.load(t.Context(), "hash"); err != nil {
+			t.Fatal(err)
+		}
+		if d.deadline != lookupTimeout || lookupTimeout > 2*time.Second {
+			t.Errorf("lookup deadline %v (lookupTimeout %v)", d.deadline, lookupTimeout)
+		}
+	})
+}
+
+func TestCA_09_5_BatchTakesTheRowsInOrder(t *testing.T) {
+	// T-87 (H-64): the ids go sorted, so two instances lock the rows in the same order and cannot deadlock.
+	d := &execDB{}
+	s := &Store{DB: d, Now: time.Now, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for _, id := range []string{"c", "a", "d", "b"} {
+		s.Touch(t.Context(), id)
+	}
+	s.writeUses(t.Context())
+	if calls := d.snapshot(); len(calls) != 1 || !slices.Equal(calls[0].ids, []string{"a", "b", "c", "d"}) {
+		t.Errorf("calls = %+v", calls)
+	}
 }

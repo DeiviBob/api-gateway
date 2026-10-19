@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/platform/httpx"
 )
 
@@ -14,7 +15,7 @@ type role string
 
 // The role name is also the audit actor (RN-06).
 const (
-	roleAdmin    role = "admin"
+	roleAdmin    role = catalog.AdminActor // the actor catalog exempts from the limits of RN-28 (H-66)
 	roleReadonly role = "readonly"
 	roleRegister role = "register"
 )

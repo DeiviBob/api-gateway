@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -64,8 +65,6 @@ func TestCA_17_1_And_17_4_PathPatternAndIgnoredKeys(t *testing.T) {
 }
 
 func TestCA_17_5_DownloadFailures(t *testing.T) {
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
 	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
@@ -79,10 +78,11 @@ func TestCA_17_5_DownloadFailures(t *testing.T) {
 		client *http.Client
 		maxLen int64
 	}{
-		"status":   {serve(t, 404, "nope"), http.DefaultClient, 1 << 20},
-		"500":      {serve(t, 500, "{}"), http.DefaultClient, 1 << 20},
-		"json":     {serve(t, 200, "{not json"), http.DefaultClient, 1 << 20},
-		"network":  {closed.URL, http.DefaultClient, 1 << 20},
+		"status": {serve(t, 404, "nope"), http.DefaultClient, 1 << 20},
+		"500":    {serve(t, 500, "{}"), http.DefaultClient, 1 << 20},
+		"json":   {serve(t, 200, "{not json"), http.DefaultClient, 1 << 20},
+		// Port 1 is never listened on; a closed httptest server's port could be reused by the servers below.
+		"network":  {"http://127.0.0.1:1", http.DefaultClient, 1 << 20},
 		"timeout":  {slow.URL, &http.Client{Timeout: 50 * time.Millisecond}, 1 << 20},
 		"too big":  {serve(t, 200, specBody), http.DefaultClient, 10},
 		"no paths": {serve(t, 200, `{"info":{}}`), http.DefaultClient, 1 << 20},
@@ -112,6 +112,16 @@ func TestCA_17_5_PathWithoutSlash(t *testing.T) {
 	_, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20)
 	if err == nil || err.Error() != `registration failed: invalid path "x"` {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestCA_17_5_PathWithUnbalancedBraces(t *testing.T) {
+	for _, path := range []string{"/x/{id", "/x/id}"} {
+		url := serve(t, 200, `{"paths":{"`+path+`":{"get":{}}}}`)
+		_, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20)
+		if want := fmt.Sprintf("registration failed: invalid path %q", path); err == nil || err.Error() != want {
+			t.Errorf("%s: err = %v, want %s", path, err, want)
+		}
 	}
 }
 
@@ -189,5 +199,23 @@ func TestCA_17_6_InvalidExtension(t *testing.T) {
 	url = serve(t, 200, `{"paths":{"/a":{"get":"x"}}}`)
 	if _, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20); err == nil || err.Error() != "registration failed: invalid operation GET /a" {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestCA_17_5_TooManyOperations(t *testing.T) {
+	// T-78 (H-30): a huge spec would hold the register transaction and the config_state lock.
+	spec := func(n int) string {
+		paths := make([]string, n)
+		for i := range paths {
+			paths[i] = fmt.Sprintf(`"/p%d":{"get":{}}`, i)
+		}
+		return `{"paths":{` + strings.Join(paths, ",") + `}}`
+	}
+	if _, _, err := discover(context.Background(), http.DefaultClient, serve(t, 200, spec(maxOperations)), 1<<30); err != nil {
+		t.Fatalf("%d operations: %v", maxOperations, err)
+	}
+	_, _, err := discover(context.Background(), http.DefaultClient, serve(t, 200, spec(maxOperations+1)), 1<<30)
+	if err == nil || err.Error() != "registration failed: too many operations" {
+		t.Errorf("%d operations: err = %v", maxOperations+1, err)
 	}
 }

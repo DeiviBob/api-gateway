@@ -73,6 +73,10 @@ func invalidExtension(ext, method, path string) error {
 	return discoveryError(fmt.Sprintf("invalid %s in %s %s", ext, method, path))
 }
 
+// maxOperations caps the operations of one spec: a huge one would hold the register transaction, and with it
+// the config_state lock, for every other writer (T-78, H-30).
+const maxOperations = 1000
+
 // Keys of a path item that are operations; the rest (parameters, summary, servers…) is ignored (CA-17.4).
 var httpMethods = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 
@@ -119,7 +123,7 @@ func discover(ctx context.Context, client *http.Client, upstreamURL string, maxB
 	for _, path := range slices.Sorted(maps.Keys(spec.Paths)) {
 		item := spec.Paths[path]
 		// OpenAPI paths start with "/"; without it the key would extend the prefix (/api + x = /apix).
-		if !strings.HasPrefix(path, "/") {
+		if !strings.HasPrefix(path, "/") || !validBraces(path) { // C-07
 			return nil, "", discoveryError(fmt.Sprintf("invalid path %q", path))
 		}
 		for _, key := range slices.Sorted(maps.Keys(item)) {
@@ -129,7 +133,9 @@ func discover(ctx context.Context, client *http.Client, upstreamURL string, maxB
 				if err != nil {
 					return nil, "", err
 				}
-				routes = append(routes, d)
+				if routes = append(routes, d); len(routes) > maxOperations {
+					return nil, "", discoveryError("too many operations")
+				}
 			}
 		}
 	}

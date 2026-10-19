@@ -212,11 +212,13 @@ func TestCA_24_1_MissingMalformedOrUnknownToken(t *testing.T) {
 }
 
 // TestCA_24_2_To_24_4_RoleMatrix checks every role against reads, writes and register.
-func TestCA_24_2_To_24_4_RoleMatrix(t *testing.T) {
+func TestCA_24_2_24_3_24_4_RoleMatrix(t *testing.T) {
 	type req struct{ method, path string }
 	register := req{"POST", "/gateway/register"}
 	read := req{"GET", "/gateway/routes"}
 	write := req{"DELETE", "/gateway/routes/x"}
+	create := req{"POST", "/gateway/routes"}
+	edit := req{"PATCH", "/gateway/routes/x"}
 	metrics := req{"GET", "/metrics"}
 	cases := []struct {
 		token string
@@ -235,6 +237,9 @@ func TestCA_24_2_To_24_4_RoleMatrix(t *testing.T) {
 		{registerTok, read, 403, "forbidden: register-only token\n"},
 		{registerTok, metrics, 403, "forbidden: register-only token\n"},
 		{registerTok, write, 403, "forbidden: register-only token\n"},
+		{registerTok, create, 403, "forbidden: register-only token\n"}, // T-75
+		{registerTok, edit, 403, "forbidden: register-only token\n"},
+		{readonlyTok, create, 403, "forbidden: read-only token\n"},
 	}
 	for _, c := range cases {
 		e := newEnv(t, allTokens, true)
@@ -458,6 +463,7 @@ func TestCA_18_RouteWriteErrors(t *testing.T) {
 		{"patch not found", "PATCH", "/gateway/routes/" + routeID, sentinelErr{"route not found", catalog.ErrNotFound}, 404, "route not found\n"},
 		{"route not found", "DELETE", "/gateway/routes/" + routeID, sentinelErr{"route not found", catalog.ErrNotFound}, 404, "route not found\n"},
 		{"db on delete", "DELETE", "/gateway/routes/" + routeID, errors.New("connection refused"), 500, "internal error\n"},
+		{"delete conflict", "DELETE", "/gateway/routes/" + routeID, sentinelErr{`route conflicts with service "y"`, catalog.ErrConflict}, 409, "route conflicts with service \"y\"\n"}, // B-19, T-75
 	}
 	for _, c := range cases {
 		e := newEnv(t, allTokens, true)

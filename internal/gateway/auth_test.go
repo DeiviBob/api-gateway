@@ -111,3 +111,38 @@ func TestCA_01_9_AnonymousNeverReachesTheProtectedPattern(t *testing.T) {
 		}
 	}
 }
+
+func TestCA_01_12_AnonymousNeverReachesThePatternWithoutSuffix(t *testing.T) {
+	// H-57: /r/{id} is protected and /r/{id}.pdf is not; same static prefix /r/ and weight 100.
+	priv := catalog.Route{ID: "priv", PathPattern: "/r/{id}", AuthType: "test", Weight: 100}
+	pub := catalog.Route{ID: "pub", PathPattern: "/r/{id}.pdf", AuthType: "none", Weight: 100}
+	for name, routes := range map[string][]catalog.Route{"private first": {priv, pub}, "public first": {pub, priv}} {
+		h, got := authHandler(t, routes...)
+		for range 1000 {
+			*got = seen{}
+			if w := do(h, "GET", "/r/42"); w.Code != http.StatusUnauthorized || got.URI != "" {
+				t.Fatalf("%s: anonymous GET /r/42 answered %d and reached the upstream with %q", name, w.Code, got.URI)
+			}
+		}
+		if w := do(h, "GET", "/r/42.pdf"); w.Code != http.StatusTeapot {
+			t.Errorf("%s: anonymous GET /r/42.pdf answered %d", name, w.Code)
+		}
+	}
+}
+
+func TestCA_01_13_TrailingSlashOfTheProtectedPatternDoesNotCount(t *testing.T) {
+	// H-61: without the slash the path used to fall to the public /x/{id}.
+	pub := catalog.Route{ID: "pub", PathPattern: "/x/{id}", AuthType: "none", Weight: 100}
+	priv := catalog.Route{ID: "priv", PathPattern: "/x/{id}/orders/", AuthType: "test", Weight: 100}
+	h, got := authHandler(t, pub, priv)
+	for _, path := range []string{"/x/1/orders", "/x/1/orders/"} {
+		*got = seen{}
+		if w := do(h, "GET", path); w.Code != http.StatusUnauthorized || got.URI != "" {
+			t.Errorf("anonymous GET %s answered %d and reached the upstream with %q", path, w.Code, got.URI)
+		}
+	}
+	*got = seen{}
+	if w := do(h, "GET", "/x/1/orders", func(r *http.Request) { r.Header.Set("X-Test-User", "ana") }); w.Code != http.StatusTeapot || got.URI != "/x/1/orders" {
+		t.Errorf("authenticated GET /x/1/orders answered %d, upstream got %q (the path must not change)", w.Code, got.URI)
+	}
+}

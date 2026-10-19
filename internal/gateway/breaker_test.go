@@ -159,6 +159,33 @@ func TestCA_29_5_BreakerGauge(t *testing.T) {
 			t.Errorf("missing %s in\n%s", want, grep(out, "gateway_"))
 		}
 	}
+	// T-82 (H-40, m8): half-open reads 2.
+	instant := resilience.BreakerParams{MaxFailures: 1}
+	done, _ = b.Allow("s2", instant)
+	done(resilience.Failure)
+	if _, err := b.Allow("s2", instant); err != nil { // no cooldown: this one probes
+		t.Fatal(err)
+	}
+	if out := scrape(t, m); !strings.Contains(out, `gateway_circuit_breaker_state{service="other"} 2`) {
+		t.Errorf("half-open gauge:\n%s", grep(out, "gateway_circuit_breaker_state"))
+	}
+}
+
+func TestCA_13_1_NoRetryOnceTheCircuitOpens(t *testing.T) {
+	// T-82 (H-40, m9): another request opens the circuit during the first attempt; the retry is not sent.
+	synctest.Test(t, func(t *testing.T) {
+		var e breakerEnv
+		e = breakerHandler(t, &fakeUpstream{answer: func(n int) int {
+			if n == 0 {
+				done, _ := e.breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+				done(resilience.Failure)
+			}
+			return 503
+		}}, Options{}, cbRoute("a", 2))
+		if w := do(e.h, "GET", "/a"); w.Code != http.StatusServiceUnavailable || strings.TrimSpace(w.Body.String()) != "service unavailable" || e.f.attempts() != 1 {
+			t.Fatalf("%d %q after %d attempts", w.Code, w.Body.String(), e.f.attempts())
+		}
+	})
 }
 
 // cutReader sends n bytes and then fails like a client connection that drops.
@@ -194,14 +221,14 @@ func TestCA_14_5_ClientBodyErrorIsNotAFailure(t *testing.T) {
 			route.UpstreamURL = up.URL
 			opts := Options{MaxBodyBytes: 10, Metrics: obs.NewMetrics(nil), Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now)}
 			h, _ := newHandlerOpts(t, opts, route)
-			for range 5 {
+			for range 2 * route.CBMaxFailures { // T-82 (H-53): well past the threshold, not just at it
 				w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(c.body()), c.contentLength })
 				if w.Code != c.code {
 					t.Fatalf("status %d, want %d", w.Code, c.code)
 				}
 			}
 			if s := opts.Breakers.State("s1"); s != resilience.Closed {
-				t.Errorf("breaker %v after 5 client body errors", s)
+				t.Errorf("breaker %v after %d client body errors", s, 2*route.CBMaxFailures)
 			}
 			if opts.Ejector.Ejected(up.URL) {
 				t.Error("instance ejected")
@@ -233,7 +260,10 @@ type bodyUpstream struct{ read, answer bool }
 
 func (u bodyUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
 	done := make(chan error, 1)
-	if u.read {
+	switch {
+	case u.read && req.Body == nil: // ReverseProxy drops an empty body
+		done <- io.EOF
+	case u.read:
 		go func() {
 			buf := make([]byte, 512)
 			for req.Context().Err() == nil {
@@ -324,4 +354,150 @@ func TestCA_14_5_SlowClientBodyIsNotAFailure(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCA_14_3_TricklingBodyDoesNotHoldTheProbe(t *testing.T) {
+	// B-30 (H-62): a half-open probe whose client body trickles in held the only slot; meanwhile every
+	// other request got 503 and, ending Abandoned, it never closed the circuit.
+	synctest.Test(t, func(t *testing.T) {
+		route := cbRoute("a", 0)
+		route.TimeoutMS = 10_000
+		opts := Options{
+			Upstream: bodyUpstream{true, true}, RequestDeadline: time.Minute, Metrics: obs.NewMetrics(nil),
+			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+		}
+		h, _ := newHandlerOpts(t, opts, route)
+		done, _ := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+		done(resilience.Failure)
+		time.Sleep(31 * time.Second) // past cb_cooldown_seconds: the next request probes
+		slow := make(chan int)
+		go func() {
+			slow <- do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(&trickleReader{n: 100}), -1 }).Code
+		}()
+		synctest.Wait() // the POST holds the probe, waiting for its body
+		if w := do(h, "GET", "/a"); w.Code != http.StatusOK {
+			t.Fatalf("GET during the trickling probe: %d %q", w.Code, w.Body.String())
+		}
+		if s := opts.Breakers.State("s1"); s != resilience.Closed {
+			t.Errorf("breaker %v after the GET probe succeeded", s)
+		}
+		if code := <-slow; code != http.StatusOK {
+			t.Errorf("trickling POST: %d", code)
+		}
+	})
+}
+
+func TestCA_14_5_UpstreamFailingWithoutReadingTheBodyStillCounts(t *testing.T) {
+	// T-82 (H-53): B-23 must not blame the client for a body the upstream never read: a 503 is a failure.
+	synctest.Test(t, func(t *testing.T) {
+		e := breakerHandler(t, &fakeUpstream{answer: always(503)}, Options{}, cbRoute("a", 0))
+		for range 5 {
+			do(e.h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(strings.NewReader("unread")), 6 })
+		}
+		if s := e.breakers.State("s1"); s != resilience.Open {
+			t.Fatalf("breaker %v after 5 answers 503", s)
+		}
+	})
+}
+
+// timeoutReader fails like the server's ReadTimeout on the client's connection: a net.Error with Timeout().
+type timeoutReader struct{}
+
+func (timeoutReader) Read([]byte) (int, error) { return 0, timeoutErr{} }
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "i/o timeout" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+func TestCA_14_5_ClientReadTimeoutIs408(t *testing.T) {
+	// T-82 (H-63): the ReadTimeout of the public server on the client's body is a 408, not a failure.
+	synctest.Test(t, func(t *testing.T) {
+		route := cbRoute("a", 0)
+		opts := Options{
+			Upstream: bodyUpstream{true, true}, RequestDeadline: time.Minute, Metrics: obs.NewMetrics(nil),
+			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+		}
+		h, _ := newHandlerOpts(t, opts, route)
+		for range 2 * route.CBMaxFailures {
+			w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(timeoutReader{}), -1 })
+			if w.Code != http.StatusRequestTimeout {
+				t.Fatalf("status %d %q, want 408", w.Code, w.Body.String())
+			}
+		}
+		if s := opts.Breakers.State("s1"); s != resilience.Closed {
+			t.Errorf("breaker %v", s)
+		}
+	})
+}
+
+func TestCA_14_5_TrickleWhileBufferingForARetryIs408(t *testing.T) {
+	// T-87 (H-66): a known body ≤ 1 MB is read whole before the first attempt; if it trickles past the
+	// request deadline the client is blamed too: 408, not 504, and nothing counts against the upstream.
+	synctest.Test(t, func(t *testing.T) {
+		route := cbRoute("a", 2)
+		opts := Options{
+			Upstream: bodyUpstream{true, true}, RequestDeadline: 100 * time.Millisecond, Metrics: obs.NewMetrics(nil),
+			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+		}
+		h, _ := newHandlerOpts(t, opts, route)
+		for range 2 * route.CBMaxFailures {
+			w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(&trickleReader{n: 100}), 100 })
+			if w.Code != http.StatusRequestTimeout {
+				t.Fatalf("status %d %q, want 408", w.Code, w.Body.String())
+			}
+		}
+		if s := opts.Breakers.State("s1"); s != resilience.Closed {
+			t.Errorf("breaker %v", s)
+		}
+		if out := scrape(t, opts.Metrics); strings.Contains(out, "gateway_upstream_errors_total{") {
+			t.Errorf("counted as upstream error:\n%s", grep(out, "gateway_upstream_errors_total{"))
+		}
+	})
+}
+
+func TestCA_14_5_UpstreamHungDuringATrickleIsBlamedOnTheClient(t *testing.T) {
+	// T-87 (H-66): control of the assumption of B-27. While the upstream still reads a trickling upload,
+	// time running out blames the client (408, Abandoned) even if the upstream would never have answered.
+	synctest.Test(t, func(t *testing.T) {
+		route := cbRoute("a", 0)
+		route.TimeoutMS = 100
+		opts := Options{
+			Upstream: bodyUpstream{true, false}, RequestDeadline: time.Minute, Metrics: obs.NewMetrics(nil),
+			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+		}
+		h, _ := newHandlerOpts(t, opts, route)
+		w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(&trickleReader{n: 100}), -1 })
+		if w.Code != http.StatusRequestTimeout || opts.Breakers.State("s1") != resilience.Closed {
+			t.Errorf("status %d, breaker %v: the assumption changed, update B-27's note", w.Code, opts.Breakers.State("s1"))
+		}
+	})
+}
+
+func TestCA_14_5_StallBetweenTwoReadsBlamesTheClient(t *testing.T) {
+	// The deadline can fire right between two reads of a trickling body, when no read is in progress:
+	// it ran 504 or 502 in CI about once in 30 runs. Only a read long past, or an ended body, is not waiting.
+	synctest.Test(t, func(t *testing.T) {
+		b := &clientBody{ReadCloser: io.NopCloser(&trickleReader{n: 2})}
+		buf := make([]byte, 1)
+		if _, err := b.Read(buf); err != nil {
+			t.Fatal(err)
+		}
+		if !b.waiting() {
+			t.Fatal("right after a read the body is still being read")
+		}
+		time.Sleep(readGap)
+		if b.waiting() {
+			t.Fatal("a read long past says nothing: the upstream may have stopped reading")
+		}
+		for {
+			if _, err := b.Read(buf); err != nil {
+				break
+			}
+		}
+		if b.waiting() {
+			t.Fatal("an ended body is not waited for")
+		}
+	})
 }

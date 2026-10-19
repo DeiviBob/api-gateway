@@ -107,3 +107,25 @@ func methodLabel(method string) string {
 	}
 	return "other"
 }
+
+// PoolStat is what WatchPool exports of the Postgres pool.
+type PoolStat struct {
+	Acquired, Idle, Max int32
+	EmptyAcquires       int64 // acquires that had to wait for a connection
+}
+
+// WatchPool exports the Postgres pool at scrape time, so a pool that runs dry shows before the requests
+// that wait for it (H-64).
+func (m *Metrics) WatchPool(stat func() PoolStat) {
+	gauge := func(name, help string, v func(PoolStat) int32) prometheus.Collector {
+		return prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: name, Help: help}, func() float64 { return float64(v(stat())) })
+	}
+	m.reg.MustRegister(
+		gauge("gateway_db_pool_acquired_conns", "Postgres connections in use.", func(s PoolStat) int32 { return s.Acquired }),
+		gauge("gateway_db_pool_idle_conns", "Idle Postgres connections.", func(s PoolStat) int32 { return s.Idle }),
+		gauge("gateway_db_pool_max_conns", "Size limit of the Postgres pool.", func(s PoolStat) int32 { return s.Max }),
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name: "gateway_db_pool_empty_acquires_total", Help: "Postgres acquires that waited for a free connection.",
+		}, func() float64 { return float64(stat().EmptyAcquires) }),
+	)
+}

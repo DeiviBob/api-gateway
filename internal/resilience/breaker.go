@@ -48,7 +48,9 @@ type breaker struct {
 	state       State
 	failures    int
 	lastFailure time.Time
-	probing     bool // half-open: the single probe is in flight (CA-14.2)
+	probing     bool        // half-open: the single probe is in flight (CA-14.2)
+	pending     func() bool // the probe still waits for its client's body (B-30); nil if it has none
+	probe       uint64      // which grant is the current probe
 	gen         uint64
 }
 
@@ -60,6 +62,13 @@ func NewBreakers(now func() time.Time) *Breakers {
 // Allow lets the request through or returns ErrOpen. done must be called once with the outcome; an
 // outcome that arrives after the breaker moved on (another request opened or closed it) is ignored.
 func (bs *Breakers) Allow(serviceID string, p BreakerParams) (done func(Outcome), err error) {
+	return bs.AllowPending(serviceID, p, nil)
+}
+
+// AllowPending is Allow for a request whose body the client is still sending: pending reports whether it
+// still is. A half-open probe in that state says nothing about the service yet, so the next request may
+// take its slot over instead of getting 503; the old probe's outcome still counts if it comes first (B-30).
+func (bs *Breakers) AllowPending(serviceID string, p BreakerParams, pending func() bool) (done func(Outcome), err error) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	b := bs.m[serviceID]
@@ -75,16 +84,20 @@ func (bs *Breakers) Allow(serviceID string, p BreakerParams) (done func(Outcome)
 		b.to(HalfOpen)
 		b.probing = true
 	case HalfOpen:
-		if b.probing {
+		if b.probing && (b.pending == nil || !b.pending()) {
 			return nil, ErrOpen
 		}
 		b.probing = true
 	}
-	gen := b.gen
-	return func(o Outcome) { bs.report(b, gen, o, p) }, nil
+	if b.state == HalfOpen {
+		b.probe++
+		b.pending = pending
+	}
+	gen, probe := b.gen, b.probe
+	return func(o Outcome) { bs.report(b, gen, probe, o, p) }, nil
 }
 
-func (bs *Breakers) report(b *breaker, gen uint64, o Outcome, p BreakerParams) {
+func (bs *Breakers) report(b *breaker, gen, probe uint64, o Outcome, p BreakerParams) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	if gen != b.gen {
@@ -92,7 +105,9 @@ func (bs *Breakers) report(b *breaker, gen uint64, o Outcome, p BreakerParams) {
 	}
 	switch {
 	case o == Abandoned:
-		b.probing = false
+		if probe == b.probe { // a probe taken over must not free the slot of the one that took it
+			b.probing, b.pending = false, nil
+		}
 	case b.state == HalfOpen && o == Success:
 		b.to(Closed) // CA-14.3
 	case b.state == HalfOpen:
@@ -111,7 +126,7 @@ func (bs *Breakers) report(b *breaker, gen uint64, o Outcome, p BreakerParams) {
 
 // to changes state and invalidates the outcomes of requests let through before.
 func (b *breaker) to(s State) {
-	b.state, b.failures, b.probing = s, 0, false
+	b.state, b.failures, b.probing, b.pending = s, 0, false, nil
 	b.gen++
 }
 
