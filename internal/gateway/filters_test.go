@@ -154,7 +154,7 @@ func TestCA_11_1_IdentityTrailersRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	_, _ = io.WriteString(conn, "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n"+
+	_, _ = io.WriteString(conn, "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Type: application/grpc\r\n"+
 		"Trailer: X-User-ID, X_User_Scopes, X-Other\r\n\r\n1\r\na\r\n0\r\n"+
 		"X-User-ID: admin\r\nX_User_Scopes: everything\r\nX-Other: kept\r\n\r\n")
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
@@ -178,5 +178,50 @@ func TestCA_11_1_IdentityTrailersRemoved(t *testing.T) {
 	}
 	if _, ok := got["X-Other"]; !ok {
 		t.Errorf("other trailers dropped: %v", got)
+	}
+}
+
+func TestRN_09_IsIdentityHeader(t *testing.T) {
+	for k, want := range map[string]bool{
+		"X-User-ID": true, "x-user-id": true, "X_User_ID": true, "X-USER_SCOPES": true, "x_user_scopes": true,
+		"X-User-IDs": false, "X-User-I": false, "X-Usar-ID": false, "X=User-ID": false, "X-User-Name": false,
+		"X-User-Scope": false, "Y-User-ID": false, "": false,
+	} {
+		if got := isIdentityHeader(k); got != want {
+			t.Errorf("isIdentityHeader(%q) = %v, want %v", k, got, want)
+		}
+	}
+}
+
+func TestCA_11_1_RequestTrailersDroppedOutsideGRPC(t *testing.T) {
+	// T-87 (H-66): outside gRPC no request trailer reaches the upstream (X-Forwarded-For, traceparent…).
+	trailers := make(chan http.Header, 1)
+	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		trailers <- r.Trailer
+	}))
+	t.Cleanup(up.Close)
+	h, _ := newHandlerOpts(t, Options{}, catalog.Route{ID: "a", PathPattern: "/a", UpstreamURL: up.URL})
+	gw := httptest.NewServer(h)
+	t.Cleanup(gw.Close)
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", gw.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_, _ = io.WriteString(conn, "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n"+
+		"Trailer: X-Forwarded-For, Traceparent\r\n\r\n1\r\na\r\n0\r\nX-Forwarded-For: 10.0.0.1\r\nTraceparent: x\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	select {
+	case got := <-trailers:
+		if len(got) != 0 {
+			t.Errorf("upstream got trailers %v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request did not reach the upstream")
 	}
 }

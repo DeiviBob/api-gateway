@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/config"
@@ -26,9 +27,25 @@ func newTransport() *http.Transport {
 
 // newProxy forwards through rt, which picks the instance of each attempt. ReverseProxy drops hop-by-hop
 // headers both ways and, with Rewrite, the incoming X-Forwarded-* and Forwarded (CA-04.5).
+// copyBufferSize is what ReverseProxy allocates per response when it has no BufferPool (32 KB).
+const copyBufferSize = 32 << 10
+
+// bufferPool reuses the response copy buffers: without it each request allocated 32 KB (H-65).
+type bufferPool struct{ p sync.Pool }
+
+func (b *bufferPool) Get() []byte {
+	if buf, ok := b.p.Get().(*[]byte); ok {
+		return *buf
+	}
+	return make([]byte, copyBufferSize)
+}
+
+func (b *bufferPool) Put(buf []byte) { b.p.Put(&buf) }
+
 func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) http.Handler {
 	return &httputil.ReverseProxy{
-		Transport: rt,
+		Transport:  rt,
+		BufferPool: &bufferPool{},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			m := pr.In.Context().Value(matchKey{}).(match)
 			// RawPath keeps reserved escapes like %3B, which net/url would send decoded (H-26).
@@ -38,10 +55,16 @@ func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) ht
 				pr.Out.URL.RawQuery = withoutParam(pr.Out.URL.RawQuery, auth.APIKeyParam)
 			}
 			applyFilters(pr.Out.Header, m.route.RequestFilters(), pr.In)
-			for k := range pr.Out.Trailer { // a chunked body can carry them as trailers too (B-28)
-				if isIdentityHeader(k) {
-					delete(pr.Out.Trailer, k)
+			// Some servers merge request trailers into the headers, past every filter above (B-28): only
+			// gRPC has a use for them, and even there the identity ones go (H-66).
+			if strings.HasPrefix(pr.In.Header.Get("Content-Type"), "application/grpc") {
+				for k := range pr.Out.Trailer {
+					if isIdentityHeader(k) {
+						delete(pr.Out.Trailer, k)
+					}
 				}
+			} else {
+				pr.Out.Trailer = nil
 			}
 			setForwarded(pr, trusted)
 			// ReverseProxy re-adds any Upgrade; h2c would tunnel past routing, so only websocket (HU-05) passes (B-17).

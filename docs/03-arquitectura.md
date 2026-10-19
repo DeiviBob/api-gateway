@@ -378,12 +378,14 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 - **Panics:** un middleware de recuperación responde 500 y loguea ERROR, pero vuelve a lanzar `http.ErrAbortHandler` (el `ReverseProxy` lo usa a propósito).
 - **Dependencias:**
   - Redis: timeout de 50 ms por operación en el camino caliente; si falla, se sigue sin él (RN-03) y sube la métrica.
+  - Postgres en el camino caliente (lookup de API key con Redis caído o sin caché): timeout de 1 s (`apikeys.lookupTimeout`, H-64).
   - Postgres en administración: un error → 500 sin cambios.
   - Tabla: si se guardó el cambio pero falló la reconstrucción → 500 `table rebuild failed`; la fila de auditoría pasa a `error` (S-04).
 - **Logs:** `slog` JSON a stdout, con nivel mínimo INFO. Una línea `request` por request con los campos de CA-28.1. El path se loguea sin query. Hay eventos de ciclo de vida, poller y administración (CA-28.6).
 - **Métricas:**
   - Las 9 de la fuente §11.2, más los colectores Go y de proceso, en un registro propio.
   - `gateway_upstream_healthy` y `gateway_circuit_breaker_state` se calculan al raspar (colector propio sobre tabla + snapshot + estado local) para no dejar series viejas.
+  - El pool de Postgres, al raspar (T-87, H-64): `gateway_db_pool_acquired_conns`, `gateway_db_pool_idle_conns`, `gateway_db_pool_max_conns` y `gateway_db_pool_empty_acquires_total`.
 - **Trazas:** `ParentBased(TraceIDRatioBased(OTEL_TRACES_SAMPLER_ARG))` con propagador W3C. Spans: raíz, Auth, RateLimit y uno por intento al upstream (instancia y status).
 - **Dónde se mira:** local en la UI de Prometheus (9091) con las 10 alertas de `deploy/prometheus/alerts.yml`. En producción, la plataforma de logs y trazas que se elija (30 d / 7 d).
 
@@ -570,3 +572,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.7 | 2026-10-19 | C-07: referencia a la spec v1.7; §4 suma el literal después de `}`, la `/` final que no cuenta y el desempate por literales y por forma; §9 suma RN-27 con `{` a mitad de segmento y, para `register`, los pares (servicio, prefijo) y los campos que necesitan admin. |
 | 1.7 | 2026-10-19 | Detalle (T-84 a T-86, B-29): `catalog/pattern.go` (`TrimPatternSlash`, `PatternShape`, `validBraces`) compartido por `routing` y `catalog`; `routing.Route` ya no guarda `trailing`; RN-27 compara `prefixKey` (prefijo sin la `/` final, con `{` si termina dentro de un segmento con `{…}`); `Register` relee el servicio después de `bumpVersion` si no existía (B-29) y `checkLimits`/`storedService` aplican RN-28. |
 | 1.7 | 2026-10-19 | Detalle (T-79): `catalog.DecodeRoute` decodifica las rutas campo por campo y rechaza con 400 `field "<campo>" is not supported yet` los campos de HU-34 a HU-39 hasta T-49+; topes `timeout_ms` ≤ 300 000 y `retry_count` ≤ 10; los enteros de columnas `int4` ≤ `MaxInt32` y sin NUL en los textos; `admin.decode` nombra el campo en un error de tipo. |
+| 1.7 | 2026-10-19 | Detalle (T-87): métricas del pool de Postgres; timeout de 1 s en el lookup de API key en Postgres; `ReverseProxy` con `BufferPool`; los trailers de request solo pasan en gRPC (sin los de identidad); `upstream_url` sin `/` final; `health_path` limpio y bien escapado; `MinConns` ≤ `MaxConns`; `admin` nombra su rol con `catalog.AdminActor`. |

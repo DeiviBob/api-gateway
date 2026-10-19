@@ -431,3 +431,46 @@ func TestCA_14_5_ClientReadTimeoutIs408(t *testing.T) {
 		}
 	})
 }
+
+func TestCA_14_5_TrickleWhileBufferingForARetryIs408(t *testing.T) {
+	// T-87 (H-66): a known body ≤ 1 MB is read whole before the first attempt; if it trickles past the
+	// request deadline the client is blamed too: 408, not 504, and nothing counts against the upstream.
+	synctest.Test(t, func(t *testing.T) {
+		route := cbRoute("a", 2)
+		opts := Options{
+			Upstream: bodyUpstream{true, true}, RequestDeadline: 100 * time.Millisecond, Metrics: obs.NewMetrics(nil),
+			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+		}
+		h, _ := newHandlerOpts(t, opts, route)
+		for range 2 * route.CBMaxFailures {
+			w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(&trickleReader{n: 100}), 100 })
+			if w.Code != http.StatusRequestTimeout {
+				t.Fatalf("status %d %q, want 408", w.Code, w.Body.String())
+			}
+		}
+		if s := opts.Breakers.State("s1"); s != resilience.Closed {
+			t.Errorf("breaker %v", s)
+		}
+		if out := scrape(t, opts.Metrics); strings.Contains(out, "gateway_upstream_errors_total{") {
+			t.Errorf("counted as upstream error:\n%s", grep(out, "gateway_upstream_errors_total{"))
+		}
+	})
+}
+
+func TestCA_14_5_UpstreamHungDuringATrickleIsBlamedOnTheClient(t *testing.T) {
+	// T-87 (H-66): control of the assumption of B-27. While the upstream still reads a trickling upload,
+	// time running out blames the client (408, Abandoned) even if the upstream would never have answered.
+	synctest.Test(t, func(t *testing.T) {
+		route := cbRoute("a", 0)
+		route.TimeoutMS = 100
+		opts := Options{
+			Upstream: bodyUpstream{true, false}, RequestDeadline: time.Minute, Metrics: obs.NewMetrics(nil),
+			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+		}
+		h, _ := newHandlerOpts(t, opts, route)
+		w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(&trickleReader{n: 100}), -1 })
+		if w.Code != http.StatusRequestTimeout || opts.Breakers.State("s1") != resilience.Closed {
+			t.Errorf("status %d, breaker %v: the assumption changed, update B-27's note", w.Code, opts.Breakers.State("s1"))
+		}
+	})
+}

@@ -96,8 +96,12 @@ func TestCA_26_5_ShutdownLetsA10sRequestFinish(t *testing.T) {
 	if code, _, err := getBody("http://" + admin + "/healthz"); err != nil || code != 200 {
 		t.Errorf("admin during the drain: %d %v", code, err)
 	}
-	if !refused(public) {
-		t.Error("public port accepts connections during the drain")
+	// /readyz turns 503 as the drain starts, a moment before Shutdown closes the listener.
+	for deadline := time.Now().Add(2 * time.Second); !refused(public); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Error("public port accepts connections during the drain")
+			break
+		}
 	}
 	if body := <-got; body != "done" {
 		t.Errorf("running request = %q", body)

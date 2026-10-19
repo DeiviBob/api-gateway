@@ -107,3 +107,47 @@ func TestCA_09_5_UsesWrittenOncePerWindow(t *testing.T) {
 		}
 	})
 }
+
+// rowDB records the deadline of the lookup query and answers no rows.
+type rowDB struct {
+	execDB
+	deadline time.Duration
+}
+
+func (d *rowDB) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
+	dl, _ := ctx.Deadline()
+	d.deadline = time.Until(dl)
+	return noRow{}
+}
+
+type noRow struct{}
+
+func (noRow) Scan(...any) error { return pgx.ErrNoRows }
+
+func TestCA_09_4_DatabaseLookupHasItsOwnTimeout(t *testing.T) {
+	// T-87 (H-64): with Redis down every key goes to the database; a slow one must not hold the request,
+	// nor the pool, for longer than lookupTimeout.
+	synctest.Test(t, func(t *testing.T) {
+		d := &rowDB{}
+		s := &Store{DB: d, Now: time.Now, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		if _, err := s.load(t.Context(), "hash"); err != nil {
+			t.Fatal(err)
+		}
+		if d.deadline != lookupTimeout || lookupTimeout > 2*time.Second {
+			t.Errorf("lookup deadline %v (lookupTimeout %v)", d.deadline, lookupTimeout)
+		}
+	})
+}
+
+func TestCA_09_5_BatchTakesTheRowsInOrder(t *testing.T) {
+	// T-87 (H-64): the ids go sorted, so two instances lock the rows in the same order and cannot deadlock.
+	d := &execDB{}
+	s := &Store{DB: d, Now: time.Now, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for _, id := range []string{"c", "a", "d", "b"} {
+		s.Touch(t.Context(), id)
+	}
+	s.writeUses(t.Context())
+	if calls := d.snapshot(); len(calls) != 1 || !slices.Equal(calls[0].ids, []string{"a", "b", "c", "d"}) {
+		t.Errorf("calls = %+v", calls)
+	}
+}

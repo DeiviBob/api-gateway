@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -39,7 +40,9 @@ func (e forbiddenError) Is(target error) bool { return target == ErrForbidden }
 const maxCooldownSeconds = 3600
 
 const (
-	adminActor        = "admin"  // the audit actor of ADMIN_TOKEN (RN-06), the only one without the limits of RN-28
+	// AdminActor is the audit actor of ADMIN_TOKEN (RN-06), the only one without the limits of RN-28; the admin
+	// package names its role with it, so renaming one cannot silently lift or impose the limits (H-66).
+	AdminActor        = "admin"
 	deactivatedManual = "manual" // deactivated_by of an admin's deactivation (RN-07)
 )
 
@@ -70,7 +73,7 @@ type RegisterResult struct {
 
 func (in *RegisterInput) validate() error {
 	in.Name = strings.TrimSpace(in.Name)
-	in.UpstreamURL = strings.TrimSpace(in.UpstreamURL)
+	in.UpstreamURL = strings.TrimRight(strings.TrimSpace(in.UpstreamURL), "/") // one spelling per upstream (H-66)
 	if in.Name == "" || in.UpstreamURL == "" {
 		return validationError("name and upstream_url are required")
 	}
@@ -121,8 +124,11 @@ func validUpstreamURL(s string) bool {
 
 // validHealthPath keeps the poller's GET <instance><health_path> on the instance (B-26): a leading "/"
 // and none of the characters that would start userinfo, a query or a fragment, or break the request.
+// It must also be clean and validly escaped, so the URL url.JoinPath builds is exactly this path (H-54).
 func validHealthPath(s string) bool {
-	return strings.HasPrefix(s, "/") && !strings.ContainsFunc(s, func(c rune) bool {
+	_, err := url.PathUnescape(s)
+	clean := path.Clean(s) // a trailing "/" stays: JoinPath keeps it too
+	return strings.HasPrefix(s, "/") && err == nil && (clean == s || clean+"/" == s) && !strings.ContainsFunc(s, func(c rune) bool {
 		return c < ' ' || c == 0x7f || strings.ContainsRune(`@?#\`, c)
 	})
 }
@@ -171,7 +177,7 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 	if err := in.validate(); err != nil {
 		return RegisterResult{}, err
 	}
-	limited := actor != adminActor
+	limited := actor != AdminActor
 	if limited { // before the download, so a URL about to be refused is never fetched (H-13); the transaction checks again
 		if err := r.checkLimits(ctx, in); err != nil {
 			return RegisterResult{}, err

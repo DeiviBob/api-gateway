@@ -104,6 +104,9 @@ func (t *transport) attempts(req *http.Request, r *routing.Route) (*http.Respons
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", errClientBody, err)
 		}
+		if err := clientBodyErr(req); err != nil { // the deadline ran out while it trickled in: 408, not 504 (H-66)
+			return nil, err
+		}
 	default:
 		total = 1
 	}
@@ -302,7 +305,8 @@ func (b *clientBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	b.reading.Store(false)
 	if err != nil && err != io.EOF { //nolint:errorlint // Read returns io.EOF itself, never wrapped
-		b.err.CompareAndSwap(nil, &err)
+		e := err // only this branch takes an address, so a successful Read does not allocate (H-55)
+		b.err.CompareAndSwap(nil, &e)
 	}
 	if err != nil {
 		b.ended.Store(true)

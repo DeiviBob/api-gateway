@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +17,10 @@ import (
 
 // lastUsedTimeout bounds the background last_used_at write (CA-09.5).
 const lastUsedTimeout = 2 * time.Second
+
+// lookupTimeout bounds the database lookup of a key, which runs on the request: with Redis down every key
+// goes there, and a slow database must not hold requests and pool connections without limit (H-64).
+const lookupTimeout = time.Second
 
 // Record is what the gateway needs to judge a key; Found false is cached too (CA-09.3).
 type Record struct {
@@ -52,6 +58,8 @@ func (s *Store) Lookup(ctx context.Context, hash string) (Record, error) {
 }
 
 func (s *Store) load(ctx context.Context, hash string) (Record, error) {
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
 	rec := Record{Found: true}
 	err := s.DB.QueryRow(ctx, `SELECT id, name, coalesce(service_id::text, ''), scopes, rate_limit_rpm, is_active, expires_at
 		FROM api_keys WHERE key_hash = $1`, hash).
@@ -113,9 +121,11 @@ func (s *Store) writeUses(ctx context.Context) {
 	if len(used) == 0 {
 		return
 	}
-	ids, ats := make([]string, 0, len(used)), make([]time.Time, 0, len(used))
-	for id, at := range used {
-		ids, ats = append(ids, id), append(ats, at)
+	// Sorted, so concurrent instances lock the rows in the same order and cannot deadlock (H-64).
+	ids := slices.Sorted(maps.Keys(used))
+	ats := make([]time.Time, len(ids))
+	for i, id := range ids {
+		ats[i] = used[id]
 	}
 	ctx, cancel := context.WithTimeout(ctx, lastUsedTimeout)
 	defer cancel()

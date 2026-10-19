@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.7 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v1.7 · 03-arquitectura.md v1.7
 
-**Progreso:** 100 / 118 tareas (T y B)
+**Progreso:** 101 / 118 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -841,7 +841,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Depende de: B-29 (misma transacción)
   - Nota: `storedService` (con `storedColumns` y `limitedChange`) junta lo que `register` no puede cambiar. `checkLimits` (antes `checkUpstreamURL`) lo compara antes de descargar el spec, y `Register` lo vuelve a comparar con la fila bloqueada. El orden de los 403 es: `upstream_url`, después los campos en el orden de CA-16.13, después la desactivación `manual` y por último la superposición. `overlapping` devuelve pares `overlap{service, prefix}` ordenados. `maxCooldownSeconds` = 3600 en `validate`. Tests que hacían cosas de admin con `register` (mover `other` a `/echo` y `TestCA_17_10` con prefijo nuevo) pasan a esperar 403 o a usar admin. La fila `denied` por HTTP se prueba con `health_path` en `TestCA_23_1` de admin. README actualizado. Mutaciones (pares, tope, campos) en rojo. `TestCA_25_3` volvió a fallar una vez en integración (H-22, T-82). Sin atajos `ponytail:`.
 
-- [ ] **T-87** — Pulido y medición de las verificaciones 13 y 14 · M · [P]
+- [x] **T-87** — Pulido y medición de las verificaciones 13 y 14 · M · [P]
   - Qué:
     - H-54: `validHealthPath` exige `url.PathUnescape` sin error y `path.Clean(s) == s`; anotar en CA-15.1 que el GET usa la URL normalizada.
     - H-55: `clientBody.Read` sin `err` en el heap; filtro de identidad que descarta por largo y compara sin `ReplaceAll`.
@@ -852,6 +852,22 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Archivos: `internal/gateway`, `internal/apikeys`, `internal/auth`, `internal/catalog`, `internal/health`, `internal/app`, `internal/routing/table_bench_test.go`
   - Hecho cuando: un test por cada punto que cambie comportamiento; mediciones anotadas en la nota; suite completa en verde.
   - Depende de: —
+  - Nota:
+    - H-54: `validHealthPath` exige `url.PathUnescape` sin error y `path.Clean` igual al path (se admite la `/` final, que `JoinPath` conserva). Rechaza `/../x`, `/a/./h`, `//h` y `%zz`.
+    - H-55: `clientBody.Read` pasa de 36 a 3 allocs por MB (el error se copia solo en la rama de error). `isIdentityHeader` compara por largo y byte a byte sin `ReplaceAll`: de 735 ns y 2 allocs a 249 ns y 0 allocs con 20 headers.
+    - H-64: `apikeys.lookupTimeout` = 1 s en la consulta a Postgres (supuesto). Los `ids` del `UPDATE` en lote van ordenados. Métricas nuevas `gateway_db_pool_*`. Medido contra el compose con un generador propio (`scratchpad/load`, 50 conexiones, 20 s), todo sin 5xx y con `/readyz` en 200:
+
+      | Escenario | req/s | p99 | Adquisiciones que esperaron |
+      |---|---|---|---|
+      | Claves aleatorias, Redis arriba | 3 595 | 34 ms | 43 213 |
+      | Clave válida, Redis detenido | 2 714 | 44 ms | 42 445 |
+      | Claves aleatorias, Redis detenido | 4 784 | 25 ms | 83 090 |
+
+      Las 10 conexiones de consulta son el cuello: la mitad o más de las requests esperan una conexión. Con una base lenta, el timeout de 1 s es lo que acota la espera. Limitar por IP antes de Auth cambiaría el pipeline: queda como sugerencia, va por `/cambio`.
+    - H-65: `ReverseProxy.BufferPool` con `sync.Pool`. El handler completo pasa de 46 KB a 13,6 KB por request y de ~40 µs a ~21 µs. `BenchmarkLookup1000SharedPrefix` da 63 µs y 0 allocs. `TestRNF_01` cubre las dos tablas y exige 0 allocs. Se corrigió el comentario "worst case" (el peor caso es `/svc0`).
+    - H-66: (a) test de control del supuesto de B-27; (b) el `ReadAll` con reintento responde 408 si el cliente se estancó, antes daba 504; (c) los trailers de request se descartan salvo en gRPC, donde igual se borran los de identidad; (d) `MinConns` acotado a `MaxConns`; (e) `admin` define `roleAdmin` con `catalog.AdminActor`; (f) `upstream_url` sin `/` final al guardar.
+    - De paso: `TestCA_26_5_ShutdownLetsA10sRequestFinish` miraba el puerto público una sola vez, justo cuando `/readyz` ya daba 503 pero el listener todavía no cerraba (falló una vez). Ahora espera hasta 2 s.
+    - Sin atajos `ponytail:`.
 
 ## Cobertura de criterios de aceptación
 

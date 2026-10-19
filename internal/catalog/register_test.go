@@ -57,6 +57,11 @@ func TestCA_16_4_InvalidFields(t *testing.T) {
 		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr(`/h\x`) }},
 		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/h\r\nX: 1") }},
 		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/h\x7f") }},
+		// T-87 (H-54): the poller GETs the URL url.JoinPath cleans, so the stored path must already be it.
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/../../admin") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/a/./health") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("//health") }},
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/h%zz") }},
 	}
 	for _, c := range cases {
 		in := RegisterInput{Name: "a", UpstreamURL: "http://a:1"}
@@ -92,9 +97,32 @@ func TestCA_16_4_TrailingSlashStripped(t *testing.T) {
 	}
 }
 
+func TestCA_16_4_CleanHealthPaths(t *testing.T) {
+	for _, p := range []string{"/health", "/health/", "/", "/api/v1/status", "/h%20x"} {
+		in := RegisterInput{Name: "a", UpstreamURL: "http://a:1", HealthPath: ptr(p)}
+		if err := in.validate(); err != nil {
+			t.Errorf("%q: %v", p, err)
+		}
+	}
+}
+
 func TestCA_16_4_CooldownUpToAnHour(t *testing.T) {
 	in := RegisterInput{Name: "a", UpstreamURL: "http://a:1", CBCooldownSeconds: ptr(3600)}
 	if err := in.validate(); err != nil {
 		t.Errorf("3600 s: %v", err)
+	}
+}
+
+func TestCA_16_10_UpstreamURLWithoutTrailingSlash(t *testing.T) {
+	// T-87 (H-66): http://svc:8080/ and http://svc:8080 are one upstream; the register token must not get a 403 for it.
+	for _, u := range []string{"http://svc:8080/", "http://svc:8080//", "http://svc:8080"} {
+		in := RegisterInput{Name: "a", UpstreamURL: u}
+		if err := in.validate(); err != nil || in.UpstreamURL != "http://svc:8080" {
+			t.Errorf("%q → %q, %v", u, in.UpstreamURL, err)
+		}
+	}
+	in := RegisterInput{Name: "a", UpstreamURL: "http://svc:8080/base/"}
+	if err := in.validate(); err != nil || in.UpstreamURL != "http://svc:8080/base" {
+		t.Errorf("with a base path: %q, %v", in.UpstreamURL, err)
 	}
 }

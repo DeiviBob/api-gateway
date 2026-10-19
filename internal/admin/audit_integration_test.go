@@ -187,7 +187,9 @@ func TestCA_23_2_RejectedWritesAreAudited(t *testing.T) {
 	// T-82 (H-63): the other two limits of RN-28 over HTTP too.
 	e.mustSend(t, 201, "setup-3", "POST", "/gateway/register", `{"name":"billing","upstream_url":"http://billing:8000","auto_discover":false}`)
 	e.mustSend(t, 200, "setup-4", "POST", "/gateway/services/billing/deactivate", "")
-	spec := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"paths":{"/orders":{"get":{}}}}`)) }))
+	spec := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"paths":{"/orders":{"get":{}}}}`))
+	}))
 	t.Cleanup(spec.Close)
 
 	cases := []struct {
