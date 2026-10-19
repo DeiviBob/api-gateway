@@ -173,3 +173,48 @@ func TestLateOutcomeIgnoredAndZeroMaxDisables(t *testing.T) {
 		t.Fatal("max 0 opened the circuit")
 	}
 }
+
+func TestCA_14_3_ProbeWithAPendingBodyCanBeTakenOver(t *testing.T) {
+	// B-30: while the probe still waits for its client's body, it says nothing yet; another request probes.
+	clk := &clock{t: time.Unix(0, 0)}
+	b := NewBreakers(clk.now)
+	params := BreakerParams{MaxFailures: 1, Cooldown: time.Second}
+	open := func() {
+		done, _ := b.Allow("svc", params)
+		done(Failure)
+		clk.advance(2 * time.Second)
+	}
+	open()
+	var pending atomic.Bool
+	pending.Store(true)
+	slow, err := b.AllowPending("svc", params, pending.Load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast, err := b.Allow("svc", params)
+	if err != nil {
+		t.Fatalf("probe with a pending body must not block the next request: %v", err)
+	}
+	if _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
+		t.Fatalf("the probe that took over has no body: a third request must wait, got %v", err)
+	}
+	slow(Abandoned) // the old probe ending must not free the slot of the new one
+	if _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
+		t.Fatalf("the old probe freed the new probe's slot: %v", err)
+	}
+	fast(Success)
+	if s := b.State("svc"); s != Closed {
+		t.Fatalf("state %v after the new probe succeeded", s)
+	}
+
+	open()
+	slow, _ = b.AllowPending("svc", params, pending.Load)
+	pending.Store(false) // its body arrived: now it is a real probe
+	if _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
+		t.Fatalf("probe with its whole body must keep the slot, got %v", err)
+	}
+	slow(Failure)
+	if s := b.State("svc"); s != Open {
+		t.Fatalf("state %v after the probe failed", s)
+	}
+}

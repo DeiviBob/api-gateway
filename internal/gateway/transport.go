@@ -60,12 +60,14 @@ type transport struct {
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Context().Value(matchKey{}).(match).route
+	var pending func() bool
 	if req.Body != nil && req.Body != http.NoBody {
-		req.Body = &clientBody{ReadCloser: req.Body}
+		cb := &clientBody{ReadCloser: req.Body}
+		req.Body, pending = cb, cb.pending
 	}
-	done, err := t.breakers.Allow(r.ServiceID, resilience.BreakerParams{
+	done, err := t.breakers.AllowPending(r.ServiceID, resilience.BreakerParams{
 		MaxFailures: r.CBMaxFailures, Cooldown: time.Duration(r.CBCooldownSeconds) * time.Second,
-	})
+	}, pending)
 	if err != nil { // CA-14.1: the upstream is not called
 		t.metrics.UpstreamError(r.ServiceName, obs.ReasonCircuitOpen)
 		return nil, errCircuitOpen
@@ -292,6 +294,7 @@ type clientBody struct {
 	io.ReadCloser
 	err     atomic.Pointer[error]
 	reading atomic.Bool // the upstream transport waits for the client's next bytes
+	ended   atomic.Bool // a read returned io.EOF or an error
 }
 
 func (b *clientBody) Read(p []byte) (int, error) {
@@ -301,8 +304,14 @@ func (b *clientBody) Read(p []byte) (int, error) {
 	if err != nil && err != io.EOF { //nolint:errorlint // Read returns io.EOF itself, never wrapped
 		b.err.CompareAndSwap(nil, &err)
 	}
+	if err != nil {
+		b.ended.Store(true)
+	}
 	return n, err
 }
+
+// pending reports whether the client may still be sending the body, for the half-open probe (B-30).
+func (b *clientBody) pending() bool { return !b.ended.Load() }
 
 // stall blames the client when time runs out while the upstream transport waits for its body: a body
 // that trickles in stays under the server's ReadTimeout and never fails a read (B-27). An upstream that

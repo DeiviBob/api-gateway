@@ -233,7 +233,10 @@ type bodyUpstream struct{ read, answer bool }
 
 func (u bodyUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
 	done := make(chan error, 1)
-	if u.read {
+	switch {
+	case u.read && req.Body == nil: // ReverseProxy drops an empty body
+		done <- io.EOF
+	case u.read:
 		go func() {
 			buf := make([]byte, 512)
 			for req.Context().Err() == nil {
@@ -324,4 +327,35 @@ func TestCA_14_5_SlowClientBodyIsNotAFailure(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCA_14_3_TricklingBodyDoesNotHoldTheProbe(t *testing.T) {
+	// B-30 (H-62): a half-open probe whose client body trickles in held the only slot; meanwhile every
+	// other request got 503 and, ending Abandoned, it never closed the circuit.
+	synctest.Test(t, func(t *testing.T) {
+		route := cbRoute("a", 0)
+		route.TimeoutMS = 10_000
+		opts := Options{
+			Upstream: bodyUpstream{true, true}, RequestDeadline: time.Minute, Metrics: obs.NewMetrics(nil),
+			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+		}
+		h, _ := newHandlerOpts(t, opts, route)
+		done, _ := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+		done(resilience.Failure)
+		time.Sleep(31 * time.Second) // past cb_cooldown_seconds: the next request probes
+		slow := make(chan int)
+		go func() {
+			slow <- do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(&trickleReader{n: 100}), -1 }).Code
+		}()
+		synctest.Wait() // the POST holds the probe, waiting for its body
+		if w := do(h, "GET", "/a"); w.Code != http.StatusOK {
+			t.Fatalf("GET during the trickling probe: %d %q", w.Code, w.Body.String())
+		}
+		if s := opts.Breakers.State("s1"); s != resilience.Closed {
+			t.Errorf("breaker %v after the GET probe succeeded", s)
+		}
+		if code := <-slow; code != http.StatusOK {
+			t.Errorf("trickling POST: %d", code)
+		}
+	})
 }
