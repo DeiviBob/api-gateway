@@ -49,6 +49,36 @@ func TestCA_16_9_NestedPrefixConflictChangesNothing(t *testing.T) {
 	}
 }
 
+func TestCA_16_9_PrefixUnderAMidSegmentPlaceholderConflicts(t *testing.T) {
+	// H-58: /api/v{n}/orders takes /api/v1/orders/x, so another service may not declare it, admin or not.
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	r := catalog.NewRegistry(pool, 1<<20)
+	victim := openapiServer(t, `{"paths":{"/api/v{n}/orders":{"get":{"x-gateway-auth":"jwt"}}}}`)
+	if _, err := r.Register(ctx, catalog.RegisterInput{Name: "victim", UpstreamURL: victim}, "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	attacker := openapiServer(t, `{"paths":{"/x":{"get":{"x-gateway-auth":"none"}}}}`)
+	for _, actor := range []string{"register", "admin"} {
+		before := counts(t, pool)
+		_, err := r.Register(ctx, catalog.RegisterInput{Name: "attacker", UpstreamURL: attacker, PublicPrefix: ptr("/api/v1/orders")}, actor, "r")
+		if !errors.Is(err, catalog.ErrConflict) || err.Error() != `route conflicts with service "victim"` {
+			t.Errorf("%s: err = %v", actor, err)
+		}
+		if after := counts(t, pool); after != before {
+			t.Errorf("%s: changed: %v → %v", actor, before, after)
+		}
+	}
+	register(t, pool, catalog.RegisterInput{Name: "other", UpstreamURL: "http://other:8000"})
+	_, _, err := r.CreateRoute(ctx, newRoute("other", "/api/v1/orders"), "admin", "r") // CA-18.10
+	if !errors.Is(err, catalog.ErrConflict) || err.Error() != `route conflicts with service "victim"` {
+		t.Errorf("create route: err = %v", err)
+	}
+	if _, _, err := r.CreateRoute(ctx, newRoute("other", "/api/users"), "admin", "r"); err != nil {
+		t.Errorf("/api/users does not overlap /api/v{n}: %v", err)
+	}
+}
+
 func TestCA_16_9_IdenticalPrefixIsAccepted(t *testing.T) {
 	pool := dbtest.Start(t)
 	ctx := context.Background()

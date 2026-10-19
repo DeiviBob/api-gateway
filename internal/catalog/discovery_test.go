@@ -65,8 +65,6 @@ func TestCA_17_1_And_17_4_PathPatternAndIgnoredKeys(t *testing.T) {
 }
 
 func TestCA_17_5_DownloadFailures(t *testing.T) {
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
 	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
@@ -80,10 +78,11 @@ func TestCA_17_5_DownloadFailures(t *testing.T) {
 		client *http.Client
 		maxLen int64
 	}{
-		"status":   {serve(t, 404, "nope"), http.DefaultClient, 1 << 20},
-		"500":      {serve(t, 500, "{}"), http.DefaultClient, 1 << 20},
-		"json":     {serve(t, 200, "{not json"), http.DefaultClient, 1 << 20},
-		"network":  {closed.URL, http.DefaultClient, 1 << 20},
+		"status": {serve(t, 404, "nope"), http.DefaultClient, 1 << 20},
+		"500":    {serve(t, 500, "{}"), http.DefaultClient, 1 << 20},
+		"json":   {serve(t, 200, "{not json"), http.DefaultClient, 1 << 20},
+		// Port 1 is never listened on; a closed httptest server's port could be reused by the servers below.
+		"network":  {"http://127.0.0.1:1", http.DefaultClient, 1 << 20},
 		"timeout":  {slow.URL, &http.Client{Timeout: 50 * time.Millisecond}, 1 << 20},
 		"too big":  {serve(t, 200, specBody), http.DefaultClient, 10},
 		"no paths": {serve(t, 200, `{"info":{}}`), http.DefaultClient, 1 << 20},

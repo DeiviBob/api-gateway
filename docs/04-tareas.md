@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.7 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v1.7 · 03-arquitectura.md v1.7
 
-**Progreso:** 91 / 117 tareas (T y B)
+**Progreso:** 92 / 117 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -819,12 +819,13 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Depende de: —
   - Nota: `catalog/pattern.go` concentra `TrimPatternSlash`, `PatternShape` (la forma, que usan `routing` para el grupo de peso y `catalog` para CA-18.3) y `validBraces`. `routing.parsePattern` devuelve prefijo y segmentos sin la `/` final; cada segmento con `{…}` guarda `lit`, `suf` y `lits` y coincide con largo > `lit`+`suf` + `HasPrefix` + `HasSuffix`. El campo `trailing` desaparece. `moreSpecific`: prefijo → segmentos → literal sobre `{…}` y más literales → forma en bytes. CA-18.3 lo comprueba `checkSamePattern` después de `bumpVersion` (S-35), porque el índice único no ve la `/` final ni los nombres. Cambio de comportamiento por C-07: `/v{n}/items` ya no coincide con `/v/items` (el `{…}` pide al menos un carácter), y se ajustó ese caso de test. `BenchmarkLookup1000`: 4,2 µs/op, 0 allocs. Mutaciones (`HasPrefix`, `HasSuffix`, largo, literales, `TrimPatternSlash`, orden de formas y `checkSamePattern`) en rojo, incluida la m3 de la decimocuarta. Sin atajos `ponytail:` nuevos.
 
-- [ ] **T-85** — RN-27 con `{` a mitad de segmento · S · C-07
+- [x] **T-85** — RN-27 con `{` a mitad de segmento · S · C-07
   - Qué (H-58): en `catalog/conflict.go`, `nested` también da anidado cuando el prefijo más corto termina dentro de un segmento con `{` (no termina en `/`) y es prefijo textual del otro; la `/` final del patrón se quita antes de comparar. Las excepciones de RN-27 (idéntico, anidado del mismo spec) siguen igual y la misma comparación vale para `overlapping` (RN-28).
   - Cubre: RN-27, CA-16.9, CA-18.10
   - Archivos: `internal/catalog/conflict.go`, `conflict_test.go`, `conflict_integration_test.go`
   - Hecho cuando: test de tabla de `nested` (`/api/v` contra `/api/v1/orders` anidado; `/api/v` contra `/api/users` no; `/x/` contra `/x`); integración: con `/echo/v{n}/orders` en un servicio, `register` de otro con `public_prefix: /echo/v1/orders` → 409 con admin y con `register`; lo mismo en `POST /gateway/routes`.
   - Depende de: —
+  - Nota: `prefixKey(pattern)` es lo que compara RN-27: prefijo estático sin la `/` final y con una `{` al final si termina dentro de un segmento con `{…}` (`/api/v{n}` → `/api/v{`). `inside(p, q)`: en límite de segmento o, si `p` es abierto, cuando `q` sigue con al menos un carácter en ese segmento (así `/api/v` y `/api/v/{id}` no chocan con `/api/v{n}`). `conflicting` usa `inside` en los dos sentidos en vez de comparar largos. `loadPrefixes` trae `path_pattern` y calcula la clave en Go (antes `split_part` en SQL). `overlapping` (RN-28) usa las mismas claves. De paso: `TestCA_17_5_DownloadFailures` usaba el puerto de un server cerrado, que el kernel podía reasignar a otro server del mismo test (dio `err = nil` una vez); ahora usa `127.0.0.1:1`. Mutaciones (rama abierta, chequeo de `/`, `TrimPatternSlash`, marca `{`) en rojo. Sin atajos `ponytail:`.
 
 - [ ] **T-86** — Límites del rol `register`: pares y campos · M · C-07
   - Qué (H-60): `overlapping` devuelve pares (servicio, prefijo) y CA-16.12 compara pares antes y después. Con el token `register` y un servicio existente, `public_prefix`, `health_path`, `health_fail_threshold`, `cb_max_failures` o `cb_cooldown_seconds` enviados con un valor distinto del guardado → 403 `forbidden: <campo> change needs admin` (antes de descargar el spec, como `upstream_url`, y otra vez con la fila bloqueada). Para todos, `cb_cooldown_seconds` > 3600 → 400 (CA-16.4). README: qué puede cambiar `REGISTER_TOKEN`.

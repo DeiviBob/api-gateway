@@ -17,26 +17,40 @@ type conflictError string
 func (e conflictError) Error() string        { return string(e) }
 func (e conflictError) Is(target error) bool { return target == ErrConflict }
 
-// nested reports whether one static prefix lies inside the other on a segment boundary; identical is not nested.
-func nested(a, b string) bool {
-	if len(a) > len(b) {
-		a, b = b, a
+// prefixKey is what RN-27 compares of a pattern: its static prefix without the trailing "/" (CA-01.13), plus
+// "{" when it ends inside a placeholder segment (/api/v{n} → "/api/v{"), which covers any path starting
+// with it, not only those on a segment boundary (C-07).
+func prefixKey(pattern string) string {
+	pattern = TrimPatternSlash(pattern)
+	prefix, _, ph := strings.Cut(pattern, "{")
+	if ph && !strings.HasSuffix(prefix, "/") {
+		return prefix + "{"
 	}
-	return a != b && strings.HasPrefix(b, a) && (strings.HasSuffix(a, "/") || b[len(a)] == '/')
+	return prefix
 }
 
-// conflicting returns the first service whose prefixes clash with own (RN-27): two prefixes nested on a
-// segment boundary clash unless the side with the shorter one also has the deeper one, as a canary with
-// the same spec does; then both compete by weight and neither takes the other's traffic.
+// nested reports whether one prefix key lies inside the other; identical is not nested.
+func nested(a, b string) bool {
+	return a != b && (inside(a, b) || inside(b, a))
+}
+
+// inside reports whether paths under the prefix key q also fall under p: on a segment boundary or, when p
+// ends inside a placeholder segment, with at least one more character in that segment (CA-01.10).
+func inside(p, q string) bool {
+	if base, open := strings.CutSuffix(p, "{"); open {
+		return strings.HasPrefix(q, base) && len(q) > len(base) && q[len(base)] != '/'
+	}
+	return strings.HasPrefix(q, p) && (strings.HasSuffix(p, "/") || len(q) > len(p) && q[len(p)] == '/')
+}
+
+// conflicting returns the first service whose prefixes clash with own (RN-27): two nested prefixes clash
+// unless the side with the shorter one also has the deeper one, as a canary with the same spec does; then
+// both compete by weight and neither takes the other's traffic.
 func conflicting(own map[string]bool, others []servicePrefixes) string {
 	for _, o := range others {
 		for p := range own {
 			for q := range o.prefixes {
-				deeper, shorterSide := p, o.prefixes
-				if len(q) > len(p) {
-					deeper, shorterSide = q, own
-				}
-				if nested(p, q) && !shorterSide[deeper] {
+				if p != q && (inside(p, q) && !own[q] || inside(q, p) && !o.prefixes[p]) {
 					return o.service
 				}
 			}
@@ -84,10 +98,10 @@ func conflictWith(own map[string]bool, others []servicePrefixes) error {
 	return nil
 }
 
-// loadPrefixes returns the static prefixes of the service's routes and those of every other service,
-// by service name.
+// loadPrefixes returns the prefix keys of the service's routes and those of every other service, by
+// service name.
 func loadPrefixes(ctx context.Context, tx pgx.Tx, serviceID string) (map[string]bool, []servicePrefixes, error) {
-	rows, err := tx.Query(ctx, `SELECT DISTINCT s.name, r.service_id = $1, split_part(r.path_pattern, '{', 1)
+	rows, err := tx.Query(ctx, `SELECT DISTINCT s.name, r.service_id = $1, r.path_pattern
 		FROM routes r JOIN services s ON s.id = r.service_id ORDER BY 1`, serviceID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("catalog: load prefixes: %w", err)
@@ -96,11 +110,12 @@ func loadPrefixes(ctx context.Context, tx pgx.Tx, serviceID string) (map[string]
 	own := map[string]bool{}
 	var others []servicePrefixes
 	for rows.Next() {
-		var name, prefix string
+		var name, pattern string
 		var mine bool
-		if err := rows.Scan(&name, &mine, &prefix); err != nil {
+		if err := rows.Scan(&name, &mine, &pattern); err != nil {
 			return nil, nil, fmt.Errorf("catalog: scan prefix: %w", err)
 		}
+		prefix := prefixKey(pattern)
 		switch {
 		case mine:
 			own[prefix] = true
