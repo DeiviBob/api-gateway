@@ -90,3 +90,24 @@ func TestCA_10_5_IdentityReachesLaterStages(t *testing.T) {
 		t.Error("none route carries an identity")
 	}
 }
+
+func TestCA_01_9_AnonymousNeverReachesTheProtectedPattern(t *testing.T) {
+	// H-50: /x/{id} is public and /x/{id}/orders is not; both have the static prefix /x/ and weight 100.
+	pub := catalog.Route{ID: "pub", PathPattern: "/x/{id}", AuthType: "none", Weight: 100}
+	priv := catalog.Route{ID: "priv", PathPattern: "/x/{id}/orders", AuthType: "test", Weight: 100}
+	for name, routes := range map[string][]catalog.Route{"public first": {pub, priv}, "private first": {priv, pub}} {
+		h, got := authHandler(t, routes...)
+		for range 1000 {
+			*got = seen{}
+			if w := do(h, "GET", "/x/1/orders"); w.Code != http.StatusUnauthorized || got.URI != "" {
+				t.Fatalf("%s: anonymous GET /x/1/orders answered %d and reached the upstream with %q", name, w.Code, got.URI)
+			}
+		}
+		if w := do(h, "GET", "/x/1/orders", func(r *http.Request) { r.Header.Set("X-Test-User", "ana") }); w.Code != http.StatusTeapot {
+			t.Errorf("%s: authenticated GET /x/1/orders answered %d", name, w.Code)
+		}
+		if w := do(h, "GET", "/x/1"); w.Code != http.StatusTeapot {
+			t.Errorf("%s: anonymous GET /x/1 answered %d", name, w.Code)
+		}
+	}
+}

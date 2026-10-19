@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.4 | Fecha: 2026-10-18
 > Basado en: 02-spec.md v1.5 · 03-arquitectura.md v1.5
 
-**Progreso:** 87 / 111 tareas (T y B)
+**Progreso:** 88 / 111 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -732,7 +732,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 - El gateway no se expone a internet hasta que estén hechas T-25 (Auth) y T-38/T-47 (timeouts) (H-07, H-09).
 - No se cambia el `public_prefix` de un servicio ya registrado hasta T-21 (CA-17.10): las rutas viejas pierden el strip (H-27).
 - Duodécima verificación: las dos condiciones de arriba ya se cumplen (T-21, T-25, T-38, T-47). Se suma una: el gateway no se expone a internet hasta B-23 y B-25 (H-31, H-33). B-23 y B-25 quedaron hechas el 2026-10-18.
-- Decimotercera verificación: B-25 confirmada; B-23 no cerraba el body que gotea ni el WebSocket (H-48, H-49), que cierra B-27 (2026-10-18). Falta que la próxima `/verificar` lo confirme. Se suma otra condición: no declarar rutas con distinto `auth_type`, `auth_scopes` o `rate_limit_rpm` bajo el mismo prefijo estático hasta T-83 (C-05, H-50).
+- Decimotercera verificación: B-25 confirmada; B-23 no cerraba el body que gotea ni el WebSocket (H-48, H-49), que cierra B-27 (2026-10-18). Falta que la próxima `/verificar` lo confirme. Se suma otra condición: no declarar rutas con distinto `auth_type`, `auth_scopes` o `rate_limit_rpm` bajo el mismo prefijo estático hasta T-83 (C-05, H-50); T-83 quedó hecha el 2026-10-19, falta que la próxima `/verificar` lo confirme.
 
 - [ ] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
@@ -794,12 +794,13 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Hecho cuando: las 9 mutaciones dan rojo con `go test -overlay`; suite completa en verde.
   - Depende de: —
 
-- [ ] **T-83** — Coincidencia por patrón y método después del patrón · M · C-05
+- [x] **T-83** — Coincidencia por patrón y método después del patrón · M · C-05
   - Qué (H-50): `routing.Route` precalcula la forma del patrón (segmentos después del prefijo, `{…}` sin nombre). `matches` compara ese resto por segmentos sin asignar memoria (CA-01.10, S-36); `Lookup` elige, sin mirar el método, el prefijo más largo y después el patrón más específico; recién ahí filtra por método y, si ninguna ruta de esa forma lo acepta, 404 (CA-01.3, CA-01.11). El grupo de `groupEnds`/`pick` pasa a ser prefijo + forma del patrón (CA-02.1). Ajustar los tests de T-08 y T-15 que dependan del método antes del prefijo.
   - Cubre: CA-01.3, CA-01.5, CA-01.9, CA-01.10, CA-01.11, CA-02.1, RN-01, RN-02
   - Archivos: `internal/routing/{route.go,table.go,weight.go}`, `*_test.go`, `table_bench_test.go`; un test de `internal/gateway` para CA-01.9 de punta a punta
   - Hecho cuando: un test por CA nuevo o cambiado. CA-01.9: 1 000 GET sin token → 1 000 × 401, con las dos rutas en las dos posiciones de la tabla. Casos de CA-01.10: `{` en medio de segmento, path con segmentos de más, `/x/` sin segmento, desempate literal vs `{…}`, `/x/{id}` = `/x/{userId}` en el reparto. `BenchmarkLookup1000` con 0 allocs y p99 de RNF-01 < 1 ms. Las mutaciones M1 y M2 de la decimotercera verificación (H-53) en rojo.
   - Depende de: —
+  - Nota: `routing.Route` precalcula `segs` (literal, o `{…}` con el texto previo), `trailing` y `shape` (patrón sin los nombres de los `{…}`). `matches(path)` camina segmentos con `strings.Cut`, sin asignar memoria, y de un `{` en adelante lo que queda del segmento se ignora. `NewTable` ordena con `moreSpecific` (prefijo más largo → más segmentos → barra final → literal antes que `{…}`, y literal más largo → forma) y `groupEnds` agrupa por forma. `Lookup` toma la primera ruta cuyo patrón coincide y `pick` sortea entre las de su forma que aceptan el método; si ninguna lo acepta, devuelve `nil` y es 404. Medido: `BenchmarkLookup1000` 4,3 µs/op, 0 allocs; las 11 mutaciones probadas con `-overlay` (incluidas M1 y M2 de H-53) dan rojo. Contra el compose con 2 instancias: 100 de 100 GET sin token a una ruta `jwt` bajo `/echo/items/{id}/secret` dan 401 y un POST, 404. La condición de entrega de H-50 queda cumplida. Sin atajos `ponytail:` nuevos; sigue el de `Lookup` (búsqueda lineal).
 
 ## Cobertura de criterios de aceptación
 

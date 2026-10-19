@@ -43,9 +43,20 @@ func TestCA_01_3_MethodFilterIgnoresCase(t *testing.T) {
 	if _, ok := lookup(tbl, "POST", "/a"); ok {
 		t.Error("POST should be discarded")
 	}
-	// A discarded route lets a shorter one answer.
-	tbl = NewTable(1, []catalog.Route{route("/a/b", "GET"), route("/")})
-	if got, ok := lookup(tbl, "POST", "/a/b"); !ok || got.PathPattern != "/" {
+}
+
+func TestCA_01_3_MethodNeverFallsBackToAShorterPattern(t *testing.T) {
+	// C-05: the most specific pattern decides; a method it refuses is a 404, not another route's answer.
+	tbl := NewTable(1, []catalog.Route{route("/a/b", "GET"), route("/")})
+	if _, ok := lookup(tbl, "POST", "/a/b"); ok {
+		t.Error("POST fell back to /")
+	}
+	if got, ok := lookup(tbl, "POST", "/other"); !ok || got.PathPattern != "/" {
+		t.Errorf("POST /other: got %v, %v", got, ok)
+	}
+	// Routes of the same pattern still answer for each other's methods (CA-02.4).
+	tbl = NewTable(1, []catalog.Route{route("/a/{id}", "GET"), route("/a/{x}", "POST")})
+	if got, ok := lookup(tbl, "POST", "/a/1"); !ok || got.PathPattern != "/a/{x}" {
 		t.Errorf("got %v, %v", got, ok)
 	}
 }
@@ -71,8 +82,101 @@ func TestCA_01_5_StaticPrefix(t *testing.T) {
 		}
 	}
 	tbl := NewTable(1, []catalog.Route{route("/api/v1/users/{id}/orders")})
-	if _, ok := lookup(tbl, "GET", "/api/v1/users/42/anything"); !ok {
+	if _, ok := lookup(tbl, "GET", "/api/v1/users/42/orders"); !ok {
 		t.Error("placeholder must not be validated or extracted")
+	}
+}
+
+func patternRoute(id, pattern, authType string, methods ...string) catalog.Route {
+	r := route(pattern, methods...)
+	r.ID, r.AuthType, r.Weight = id, catalog.AuthType(authType), 100
+	return r
+}
+
+func TestCA_01_9_MoreSpecificPatternAlwaysWins(t *testing.T) {
+	// H-50: the two routes share the static prefix /x/ but not their auth; the order must not matter.
+	pub, priv := patternRoute("pub", "/x/{id}", "none"), patternRoute("priv", "/x/{id}/orders", "jwt")
+	for name, routes := range map[string][]catalog.Route{"public first": {pub, priv}, "private first": {priv, pub}} {
+		tbl := seeded(NewTable(1, routes))
+		for range 1000 {
+			if got, ok := lookup(tbl, "GET", "/x/1/orders"); !ok || got.ID != "priv" {
+				t.Fatalf("%s: GET /x/1/orders went to %v, %v", name, got, ok)
+			}
+		}
+		for path, want := range map[string]string{"/x/1": "pub", "/x/1/orders/9": "priv", "/x/1/other": "pub"} {
+			if got, ok := lookup(tbl, "GET", path); !ok || got.ID != want {
+				t.Errorf("%s: %s got %v, %v; want %s", name, path, got, ok, want)
+			}
+		}
+	}
+}
+
+func TestCA_01_10_PatternMatchesBySegments(t *testing.T) {
+	for _, c := range []struct {
+		pattern, path string
+		want          bool
+	}{
+		{"/x/{id}", "/x/1", true},
+		{"/x/{id}", "/x/", false}, // a placeholder needs a non-empty segment
+		{"/x/{id}", "/x", false},
+		{"/x/{id}", "/x/1/2/3", true}, // the path may have more segments
+		{"/x/{id}/orders", "/x/1/orders", true},
+		{"/x/{id}/orders", "/x/1/orders/9", true},
+		{"/x/{id}/orders", "/x/1/order", false},
+		{"/x/{id}/orders", "/x/1/ORDERS", false}, // literals are case sensitive
+		{"/x/{id}/orders", "/x/1", false},
+		{"/v{n}/items", "/v2/items", true}, // S-36: a mid-segment placeholder
+		{"/v{n}/items", "/v/items", true},
+		{"/v{n}/items", "/w2/items", false},
+		{"/a/b{id}", "/a/b123", true},
+		{"/x/", "/x/", true},
+		{"/x/", "/x/1", true},
+		{"/x/", "/x", false},
+		{"/", "/anything/at/all", true},
+		{"/api/v1/users", "/api/v1/usersettings", false},
+		{"/api/v1/users", "/api/v1/users/7", true},
+	} {
+		tbl := NewTable(1, []catalog.Route{route(c.pattern)})
+		if _, ok := lookup(tbl, "GET", c.path); ok != c.want {
+			t.Errorf("%s vs %s: matched %v, want %v", c.pattern, c.path, ok, c.want)
+		}
+	}
+}
+
+func TestCA_01_10_TiesGoToTheMoreSpecificPattern(t *testing.T) {
+	for _, c := range []struct {
+		name, path, want string
+		patterns         []string
+	}{
+		{"more segments", "/x/1/orders", "/x/{id}/orders", []string{"/x/{id}", "/x/{id}/orders"}},
+		{"literal over placeholder", "/x/1/orders/9", "/x/{id}/orders/{o}", []string{"/x/{id}/{y}/{o}", "/x/{id}/orders/{o}"}},
+		{"longer literal in a placeholder segment", "/x/1/v2", "/x/{id}/v{n}", []string{"/x/{id}/{y}", "/x/{id}/v{n}"}},
+		{"trailing slash", "/x/1/", "/x/{id}/", []string{"/x/{id}", "/x/{id}/"}},
+		{"longer prefix first", "/x/me", "/x/me", []string{"/x/{id}", "/x/me"}},
+	} {
+		for _, order := range [][]string{c.patterns, {c.patterns[1], c.patterns[0]}} {
+			routes := make([]catalog.Route, len(order))
+			for i, p := range order {
+				routes[i] = patternRoute(p, p, "none")
+			}
+			if got, ok := lookup(NewTable(1, routes), "GET", c.path); !ok || got.ID != c.want {
+				t.Errorf("%s (%v): got %v, %v; want %s", c.name, order, got, ok, c.want)
+			}
+		}
+	}
+}
+
+func TestCA_01_11_MethodRefusedByTheMostSpecificPatternIs404(t *testing.T) {
+	pub := patternRoute("pub", "/x/{id}", "none", "GET", "POST")
+	priv := patternRoute("priv", "/x/{id}/orders", "jwt", "GET")
+	for _, routes := range [][]catalog.Route{{pub, priv}, {priv, pub}} {
+		tbl := NewTable(1, routes)
+		if got, ok := lookup(tbl, "POST", "/x/1/orders"); ok {
+			t.Fatalf("POST /x/1/orders went to %s", got.ID)
+		}
+		if got, ok := lookup(tbl, "POST", "/x/1"); !ok || got.ID != "pub" {
+			t.Errorf("POST /x/1: got %v, %v", got, ok)
+		}
 	}
 }
 
