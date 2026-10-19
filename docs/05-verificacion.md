@@ -129,7 +129,8 @@ Ningún revisor ejecutó comandos; confirmé yo cada hallazgo con tests temporal
 | H-87 | — | Cerrado por B-35 (`TestCA_14_2_SlowClientBodiesDoNotHoldTheProbe`: el GET toma el probe y cierra con un POST lento esperando). Quedan H-95 y H-96 |
 | H-88 | — | Cerrado por B-36 (400 con `post` y `Post` contra el compose) |
 | H-90, H-94 b | — | Cerrados por B-37 (compose e integración) |
-| H-89, H-94 c | Medio/Bajo | Siguen: esperan la decisión del usuario (`/cambio` en la v1.0 o riesgo en S-39) |
+| H-89 | Medio | Riesgo aceptado por el usuario y anotado en S-39 |
+| H-94 c | Bajo | Sigue: espera la decisión del usuario |
 | H-91, H-92, H-93, H-94 a | Medio/Bajo | Siguen; van a la v1.1 |
 | H-82, H-83, H-84, H-85, H-86 a–e | Medio/Bajo | Siguen; van a la v1.1 |
 | H-73, H-74 | Medio | Siguen; van con H-84 a la v1.1 |
@@ -140,7 +141,7 @@ Ningún revisor ejecutó comandos; confirmé yo cada hallazgo con tests temporal
 | H-05, H-06, H-10, H-11, H-13, H-15, H-16, H-18 a H-21, H-23 a H-26, H-44, H-45, H-47 | Bajo/Medio | Siguen como estaban |
 
 ## 6. Conclusión
-**NO APTO**: hay 1 ❌ (CA-14.2) y 1 Alto abierto (H-95), y sigue pendiente la decisión sobre H-89.
+**NO APTO**: hay 1 ❌ (CA-14.2) y 1 Alto abierto (H-95).
 - **Lo que se cerró:**
   - B-34 cierra H-80: el re-registro con duplicadas de antes de C-08 ya no da 500.
   - B-35 cierra H-87: un cliente lento ya no retiene el probe.
@@ -148,17 +149,18 @@ Ningún revisor ejecutó comandos; confirmé yo cada hallazgo con tests temporal
 - **Alto, nuevo:** H-95. B-35 cambió un problema de disponibilidad por otro: el probe ya no lo retiene un cliente lento, pero un servicio que solo recibe bodies en streaming no se recupera nunca. Va junto con H-96, que es del mismo código (leer el body antes de saber si la request puede pasar).
 - **Para la v1.1:** H-97 a H-99, con los demás.
 
-**Propuesta** (pendiente del OK del usuario):
+**Plan decidido por el usuario:**
 
-| ID | Hallazgo | Severidad | Versión |
-|---|---|---|---|
-| B-38 | H-95 + H-96 | Alto (❌ de CA-14.2) | v1.0 |
-| `/cambio` | H-89, H-94 c | Medio/Bajo | Pendiente de decisión: v1.0 o riesgo en S-39 |
-| — | H-97 a H-99 | Medio/Bajo | v1.1 |
+| Hallazgo | Severidad | Decisión |
+|---|---|---|
+| H-95 + H-96 | Alto (❌ de CA-14.2) / Medio | `/cambio` de CA-14.2 en una sesión nueva (no se agrega B-38) |
+| H-89 | Medio | Riesgo aceptado, anotado en S-39 (los upstreams ya tienen que tener el override desactivado) |
+| H-94 c | Bajo | Sigue pendiente de decisión |
+| H-97, H-98, H-99 | Bajo/Medio | v1.1 |
 
-Para volver a APTO: B-38 hecha y la decisión sobre H-89.
+Para volver a APTO: el `/cambio` de CA-14.2 y su implementación, y una nueva `/verificar`.
 
 **Condiciones de entrega:**
 - Se levanta la de la decimoséptima para `post` en minúsculas (B-36) y para el semiabierto retenido por POST lentos (B-35).
-- Siguen la revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a) y la de los upstreams que aceptan override de método para nombres que PHP pliega a `_method` (H-89).
-- Se suma: hasta B-38, un servicio que solo recibe bodies chunked o de más de 1 MB no sale de Open sin una request sin body (por ejemplo, un `GET` a mano). Antes de re-registrar, revisar a mano las duplicadas de antes de C-08 con `pinned_fields` (H-97).
+- Siguen la revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a) y el requisito de S-39 (upstreams con el override de método desactivado), que ahora también cubre los nombres que PHP pliega a `_method` (H-89).
+- Se suma: hasta el `/cambio` de CA-14.2, un servicio que solo recibe bodies chunked o de más de 1 MB no sale de Open sin una request sin body (por ejemplo, un `GET` a mano). Antes de re-registrar, revisar a mano las duplicadas de antes de C-08 con `pinned_fields` (H-97).
