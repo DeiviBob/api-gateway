@@ -22,8 +22,9 @@ type match struct {
 	raw   string // the same path escaped, for the upstream
 }
 
-// routeMatch normalizes the path and resolves the route: 414 `uri too long` (CA-07.4), 400 `method override
-// not allowed` (CA-07.6), 400 `invalid path` (CA-01.8) or 404 `route not found`, before any upstream is called.
+// routeMatch normalizes the path and resolves the route: 414 `uri too long` (CA-07.4), 400 `url override not
+// allowed` (CA-07.7) or `method override not allowed` (CA-07.6), 400 `invalid path` (CA-01.8) or 404 `route
+// not found`, before any upstream is called.
 func routeMatch(tables Tables, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// RawPath is the path as sent; EscapedPath drops it (and re-escapes a decoded %2F) when it holds a raw `{`, `"`… (H-25).
@@ -32,8 +33,8 @@ func routeMatch(tables Tables, next http.Handler) http.Handler {
 			httpx.Error(w, r, http.StatusRequestURITooLong, "uri too long")
 			return
 		}
-		if methodOverride(r) { // before Normalize: an override is refused whatever the path (C-09)
-			httpx.Error(w, r, http.StatusBadRequest, "method override not allowed")
+		if msg := override(r); msg != "" { // before Normalize: an override is refused whatever the path (C-09)
+			httpx.Error(w, r, http.StatusBadRequest, msg)
 			return
 		}
 		path, raw, err := routing.Normalize(sent)
@@ -59,10 +60,30 @@ func routeMatch(tables Tables, next http.Handler) http.Handler {
 // methodOverrideHeaders are the headers frameworks read to run another method than the one sent.
 var methodOverrideHeaders = [...]string{"X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"}
 
-// methodOverride reports whether the request asks for another method than the one the auth and the route
-// saw: an override header, with any value and in any spelling a CGI-style server would fold to it ("_"
-// for "-"), or a "_method" parameter in the query of a POST (CA-07.6, C-09). It is refused rather than
-// stripped: stripping would run, silently, the POST that carries a DELETE. The body is not read (S-39).
+// urlOverrideHeaders are the headers frameworks read to route by another path than the one sent (C-11).
+var urlOverrideHeaders = [...]string{"X-Original-URL", "X-Rewrite-URL"}
+
+// override is the 400 message for a request that asks the upstream for another path or method than the ones
+// the auth and the route saw, or "". Headers match with any value and in any spelling a CGI-style server
+// would fold to them ("_" for "-"). They are refused rather than stripped: stripping would run, silently,
+// the request that carries the override (D-25).
+func override(r *http.Request) string {
+	for k := range r.Header {
+		for _, name := range urlOverrideHeaders {
+			if equalFoldDash(k, name) {
+				return "url override not allowed" // CA-07.7
+			}
+		}
+	}
+	if methodOverride(r) {
+		return "method override not allowed" // CA-07.6
+	}
+	return ""
+}
+
+// methodOverride reports whether the request asks for another method than the one it was sent with: an
+// override header, or a "_method" parameter in the query of a POST (CA-07.6, C-09). The body is not
+// read (S-39).
 func methodOverride(r *http.Request) bool {
 	for k := range r.Header {
 		for _, name := range methodOverrideHeaders {

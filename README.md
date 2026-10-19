@@ -74,9 +74,11 @@ Dos rutas con distinta auth (`auth_type` o `auth_scopes`) y algún método en co
 
 `HEAD` cuenta como `GET`: los servicios corren el handler de GET para un HEAD, así que `/r/{id}` `jwt` `[GET]` y `/r/{id}` `none` `[HEAD]` dan 409.
 
-### Override de método (400)
+### Override de método o de URL (400)
 
 El puerto público responde 400 `method override not allowed` ante `X-HTTP-Method-Override`, `X-HTTP-Method` o `X-Method-Override` (con cualquier valor) y ante `_method` en la query de un POST: la auth y la ruta se deciden por el método enviado, y un override cambiaría el que corre el servicio. El `_method` del body de un formulario no se inspecciona: **los servicios detrás del gateway tienen que tener el override de método desactivado** (`Rack::MethodOverride`, el `_method` de Laravel, `http_method_override` de Symfony).
+
+También responde 400 `url override not allowed` ante `X-Original-URL` o `X-Rewrite-URL` (con cualquier valor, también con `_` o en minúsculas): algunos frameworks enrutan por esos headers en vez de por el path, y la auth se decidió por el path enviado. Un balanceador delante del gateway que los agregue (IIS/ARR) tiene que dejar de mandarlos.
 
 `CORS_ORIGINS` define los orígenes permitidos (`*` = cualquiera, sin credenciales) y `MAX_BODY_BYTES` el tamaño máximo del body.
 
@@ -85,8 +87,8 @@ El puerto público responde 400 `method override not allowed` ante `X-HTTP-Metho
 | Mecanismo | Se configura en | Comportamiento |
 |---|---|---|
 | Rate limit | `rate_limit_rpm` de la ruta y de la API key (0 = sin límite) | Ventana deslizante de 1 min en Redis, compartida entre instancias; 429 con `Retry-After` y headers `X-RateLimit-*`. Con Redis caído, deja pasar |
-| Reintentos | `retry_count`, `timeout_ms` de la ruta; `REQUEST_DEADLINE_MS` | Ante red, timeout o 502/503/504, con 50/100/200 ms de espera y otra instancia; bodies > 1 MB o chunked tienen un solo intento |
-| Circuit breaker | `cb_max_failures`, `cb_cooldown_seconds` del servicio | Abierto → 503 `service unavailable` sin llamar al servicio |
+| Reintentos | `retry_count`, `timeout_ms` de la ruta; `REQUEST_DEADLINE_MS` | Ante red, timeout o 502/503/504, con 50/100/200 ms de espera y otra instancia; bodies > 1 MB o chunked tienen un solo intento, igual que los probes del breaker. `REQUEST_DEADLINE_MS` cuenta desde que llega la request, con la lectura del body: 504 si vence esperando al servicio, 408 si vence esperando el body del cliente |
+| Circuit breaker | `cb_max_failures`, `cb_cooldown_seconds` del servicio | Abierto → 503 `service unavailable` al instante, sin leer el body ni llamar al servicio. Pasado el cooldown, una sola request a la vez (cualquiera, con o sin body) prueba el servicio: < 500 cierra, 5xx o timeout reabre. Un cliente que manda el body muy lento puede ocupar la prueba hasta `REQUEST_DEADLINE_MS` (S-40): bajalo o poné rate limit en esas rutas si hace falta. Tabla completa en `docs/02-spec.md` (HU-14) |
 | Balanceo y salud | `upstream_urls` de la ruta; `health_path`, `health_fail_threshold` del servicio | Round-robin entre instancias sanas; el poller chequea cada 30 s, saca instancias y desactiva (y reactiva) servicios caídos |
 | WebSocket | — | `Upgrade: websocket` pasa por todo el pipeline; `curl` no lo habla, probalo con `websocat ws://localhost:8080/echo/ws` |
 

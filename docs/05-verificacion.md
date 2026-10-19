@@ -1,29 +1,29 @@
 # Verificación — API Gateway
 
 > Resultado: NO APTO | Fecha: 2026-10-19
-> Alcance: todo lo implementado: Fases 0 a 5 y Fase 8 (T-01 a T-48, T-64 a T-79, T-81 a T-90, B-01 a B-33): HU-01 a HU-33, RN y RNF que aplican · Spec v1.9 · Última tarea incluida: T-90 (con B-33)
+> Alcance: todo lo implementado: Fases 0 a 5 y Fase 8 (T-01 a T-48, T-64 a T-79, T-81 a T-90, B-01 a B-37): HU-01 a HU-33, RN y RNF que aplican · Spec v1.9 · Última tarea incluida: T-90 (con B-37)
 
-Decimoséptima verificación. Lo nuevo desde la decimosexta (`9cb2302`) es B-33 (H-79) y T-90 (C-09, H-81). B-34 (H-80) sigue pendiente. La decimosexta (NO APTO) quedó en git.
+Decimoctava verificación. Lo nuevo desde la decimoséptima (`2adbe1a`) son B-34 (H-80), B-35 (H-87), B-36 (H-88) y B-37 (H-90, H-94 b). La decimoséptima (NO APTO) quedó en git.
 
 ## 1. Chequeos automáticos
 | Chequeo | Comando | Resultado |
 |---|---|---|
-| Tests | `go test -race -count=1 ./...` | 314 tests de primer nivel pasan / 0 fallan (433 con subtests) |
-| Integración | `go test -race -count=1 -tags integration ./...` | 428 pasan / 0 fallan (575 con subtests) |
+| Tests | `go test -race -count=1 ./...` | 316 tests de primer nivel pasan / 0 fallan (435 con subtests) |
+| Integración | `go test -race -count=1 -tags integration ./...` | 432 pasan / 0 fallan (581 con subtests) |
 | E2E | `go test -count=1 -tags e2e ./test/e2e/...` | 3 pasan / 1 falla: `TestCA_33_1_ProxiesToPublicHTTPSUpstream` necesita internet y el sandbox no tiene (H-10) |
-| Alertas | `make rules` | SUCCESS (después de reintentar: Docker Hub respondió 429 a la descarga de `prom/prometheus`) |
+| Alertas | `make rules` | SUCCESS |
 | Lint | `golangci-lint run ./...` | 0 issues |
 | Tipos | `go vet -tags integration ./...` y `-tags e2e` | OK |
-| Build | `make build` | OK: imagen de 18 494 464 bytes (límite 20 MB) |
-| Benchmark RNF-01 | `go test -bench Lookup -benchmem -count 3 ./internal/routing` | `Lookup1000` de 3,6 a 4,0 µs, `SharedPrefix` de 66 a 88 µs y path de 8 KiB de 298 a 325 µs, todos con 0 allocs. Algo más alto que en la decimosexta, pero `internal/routing` es idéntico a `9cb2302`: es variación de la máquina. `TestRNF_01` pasa |
+| Build | `make build` | OK: imagen de 18 498 560 bytes (límite 20 MB) |
+| Benchmark RNF-01 | `go test -bench Lookup -benchmem -count 3 ./internal/routing` | `Lookup1000` de 3,8 a 4,2 µs, `SharedPrefix` de 61 a 71 µs y path de 8 KiB de 271 a 297 µs, todos con 0 allocs. `internal/routing` no cambió. `TestRNF_01` pasa |
 
-`make build` sigue fallando en el sandbox en `go mod download` (H-47). Se construyó como en la decimosexta, sobre una copia `git archive HEAD` con `go mod vendor` y `GOFLAGS=-mod=vendor`; la imagen final no cambia. El e2e y el compose usaron esa copia.
+`make build` sigue fallando en el sandbox en `go mod download` (H-47). Se construyó como en las anteriores, sobre una copia `git archive HEAD` con `go mod vendor` y `GOFLAGS=-mod=vendor`; la imagen final no cambia. El e2e y el compose usaron esa copia.
 
 ## 2. Criterios de aceptación
 | CA | Cómo se verifica | Estado | Notas |
 |---|---|---|---|
 | CA-01.1 a 01.9, 01.11, RN-25 | `TestCA_01_*`, `TestRN_25_*` | ✅ | |
-| CA-01.10, CA-01.12, RN-29, CA-18.11 | `TestRN_29_*` (con `TestRN_29_HeadCountsAsGet`), `ambiguity_integration_test.go`, manual §3 | ✅ | H-81 cerrado en la auth: `/echo/r/{id}` `none` `[HEAD]` y `/echo/r/{a}.{b}` `none` `[HEAD,OPTIONS]` junto a `jwt` `[GET]` dan 409. Los pares guardados antes de C-09 siguen activos hasta la próxima escritura (H-94) |
+| CA-01.10, CA-01.12, RN-29, CA-18.11 | `TestRN_29_*`, `ambiguity_integration_test.go`, manual §3 | ✅ | Siguen los pares de antes de C-09 (H-94 a) |
 | CA-01.13 | `TestCA_01_13_*` | ✅ | |
 | CA-02.1 a 02.5 | `weight_test.go`, `TestCA_02_*`, discovery | ✅ | |
 | CA-03.1 a 03.7 | `balancer_test.go`, `ejector_test.go`, `health_test.go`, integración | ✅ | |
@@ -31,20 +31,22 @@ Decimoséptima verificación. Lo nuevo desde la decimosexta (`9cb2302`) es B-33 
 | CA-05.1 a 05.6 | `websocket_test.go` | ✅ | |
 | CA-06.1 a 06.6, 07.1 a 07.3 | `cors_test.go` | ✅ | |
 | CA-07.4, CA-07.5 | `TestCA_07_4_*`, `TestCA_07_5_*` | ✅ | Siguen H-84 y H-85 |
-| CA-07.6 | `TestCA_07_6_*`, test temporal, manual §3 | ❌ | Los headers (con `_` y en minúsculas) y `_method` en la query de `POST` dan 400. Pero un `post` en minúsculas con `?_method=DELETE` pasa: la ruta `[POST]` lo acepta (`EqualFold`) y el `echo` recibe `method: post` y `_method=DELETE` (H-88) |
+| CA-07.6 | `TestCA_07_6_MethodOverrideIs400` (con `post` y `Post`), manual §3 | ✅ | H-88 cerrado por B-36: `post`, `Post` y `POST` con `?_method=DELETE` dan 400 contra el compose. Sigue H-89 (pendiente de decisión) |
 | CA-08.1 a 08.7 | `jwt_test.go`, `jwks_test.go` | ✅ | Sigue H-37 |
 | CA-09.1 a 09.9 | `apikey_test.go`, `touch_test.go`, `touch_integration_test.go` | ✅ | Siguen H-34, H-35 y el resto de H-64 |
 | CA-10.1 a 10.5 | `registry_test.go`, `auth_test.go` | ✅ | |
 | CA-11.1 a 11.4, RN-09 | `filters_test.go` | ✅ | Sigue H-77 |
 | CA-12.1 a 12.8 | `limiter_test.go`, `ratelimit_test.go`, integración | ✅ | |
 | CA-13.1 a 13.10 | `retry_test.go`, `balancer_test.go` | ✅ | |
-| CA-14.1, 14.3 a 14.7 | `breaker_test.go` (gateway y resilience) | ✅ | |
-| CA-14.2 | `TestCA_14_2_*`, tests temporales | ✅ | H-79 cerrado: como mucho un probe en vuelo. Pero un cliente que reenvía un POST lento apenas termina el anterior retiene el semiabierto sin fin (H-87) |
+| CA-14.1 | `TestCA_14_1_*`, test temporal, manual §3 | ✅ | Con un body completo, 503 sin llamar al upstream. Pero desde B-35, con el circuito abierto un POST de largo conocido ≤ 1 MB se lee antes de rechazarlo: un cliente lento recibe 408 a los 10 s en vez del 503 (H-96) |
+| CA-14.3 a 14.7 | `breaker_test.go` (gateway y resilience) | ✅ | |
+| CA-14.2 | `TestCA_14_2_*`, tests temporales, manual §3 | ❌ | H-87 cerrado: un POST lento ya no retiene el probe. Pero `AllowStreaming` nunca da el probe: pasado el cooldown, una request chunked o de más de 1 MB recibe 503 aunque no haya probe en vuelo, y un servicio que solo recibe esos bodies no sale nunca de Open con el upstream sano (H-95). El cambio de CA-14.2 no está en la spec |
 | CA-15.1 a 15.8 | `poller_test.go`, integración | ✅ | |
 | CA-16.1 a 16.13 | `TestCA_16_*`, `register_limits_integration_test.go`, `conflict_*` | ✅ | Siguen H-73, H-75 a y H-84 |
-| CA-16.14 | `TestCA_16_14_*` | ✅ | `head` `none` con `get` `jwt` en el spec → 409. Con la `GET` manual y el `head` en el spec da 201 con WARN y no crea la ruta (H-94) |
-| CA-17.1 a 17.8 | `discovery_test.go`, `sync_integration_test.go` | ✅ | CA-17.7 sigue con H-80 (B-34 pendiente) |
-| CA-17.9 | test de integración temporal | ❌ | Regresión de T-90: `syncDiscovered` usa `shareMethod`, que ahora pliega HEAD a GET. Con una ruta manual `[HEAD]` `jwt` y un spec con `get` `jwt`, el re-registro omite la GET con WARN; en `9cb2302` la creaba. HEAD y GET no tienen "método en común" según CA-17.9 (H-90) |
+| CA-16.14 | `TestCA_16_14_*`, `TestCA_17_9_HeadAndGetAreDifferentMethods` | ✅ | H-94 b cerrado por B-37: `head` `none` junto a una GET manual `jwt` da 409 |
+| CA-17.1 a 17.6, 17.8 | `discovery_test.go`, `sync_integration_test.go` | ✅ | |
+| CA-17.7 | `TestCA_17_7_*`, test de integración temporal | ✅ | H-80 cerrado por B-34: ya no hay 23505. Pero si las duplicadas tienen el mismo `created_at` (las de un mismo registro), "la más vieja" la decide el UUID y se pierden los `pinned_fields` de la otra (H-97) |
+| CA-17.9 | `TestCA_17_9_HeadAndGetAreDifferentMethods`, manual §3 | ✅ | H-90 cerrado por B-37: una HEAD manual y la `get` del spec conviven, sin WARN |
 | CA-18.1 a 18.10 | `TestCA_18_*`, `routes_integration_test.go` | ✅ | |
 | CA-19.1 a 19.5 | `hot_test.go`, integración, e2e | ✅ | |
 | CA-20.1 a 20.4 | `services_integration_test.go` | ✅ | |
@@ -62,74 +64,74 @@ Decimoséptima verificación. Lo nuevo desde la decimosexta (`9cb2302`) es B-33 
 | CA-32.1 a 32.4 | `TestCA_32_*`, `redisx/client_test.go` | ✅ | |
 | CA-33.1 | `make build`, `TestCA_33_1_*` | ⚠️ | La imagen está ✅; el e2e necesita internet (H-10) |
 | CA-33.2 a 33.4 | `TestCA_33_2_*`, `TestCA_25_4_*` (e2e) | ✅ | |
-| RNF-01 | `TestRNF_01_LookupP99`, benchmarks, depguard | ✅ | `methodOverride` suma 190 ns por request típica (H-91). Sigue H-74 |
+| RNF-01 | `TestRNF_01_LookupP99`, benchmarks, depguard | ✅ | Siguen H-74 y H-91; se suma H-99 (sospecha, sin medir) |
 | RNF-04 | T-87 | ✅ | Sigue el resto de H-64 |
 | RNF-07, RNF-10 | `TestConfig_*`, `TestRNF_10_UpstreamPool` | ✅ | |
 
-**Resumen:** 43 ✅ · 2 ❌ · 2 ⚠️.
-- Los ❌ son CA-07.6 (H-88) y CA-17.9 (H-90).
+**Resumen:** 46 ✅ · 1 ❌ · 2 ⚠️.
+- El ❌ es CA-14.2 (H-95).
 - Los ⚠️ son CA-23.1/RN-14 (decisión del usuario) y CA-33.1 (por el entorno).
 
 ## 3. Prueba manual
-Compose `--profile multi` con secretos de prueba (`openssl rand -hex 32`) y `CORS_ORIGINS=https://app.example.com`. Rutas creadas con `ADMIN_TOKEN` en el servicio `echo`. Al final, `down -v`.
+Compose (`gateway` y `echo`) con secretos de prueba (`openssl rand -hex 32`). Rutas creadas con `ADMIN_TOKEN`. Para el breaker: servicio `flaky` con `cb_max_failures 2`, `cb_cooldown_seconds 5` y la ruta `/flaky/u` (`none`, todos los métodos, `retry_count 0`); el upstream se "rompe" y se "arregla" con `PUT /gateway/routes/{id}/upstreams` (`http://echo:9` ↔ `http://echo:8080`). Al final, `down -v`.
 
 | Paso | Resultado esperado | Resultado obtenido |
 |---|---|---|
-| `/readyz` (9090 y 9092), `GET :8080/echo/hello` y `:8081/echo/hello` | 200 ×4 | ✅ |
-| `/echo/r/{id}` (`jwt`, GET); después `/echo/r/{id}` (`none`, HEAD) (CA-18.11) | 201; 409 | ✅ `route is ambiguous with "/echo/r/{id}" of service "echo"` |
-| `/echo/r/{a}.{b}` (`none`, `[HEAD,OPTIONS]`) | 409 | ✅ |
-| `HEAD /echo/r/42` sin token | No llega al handler de GET | ✅ 404 (no hay ruta HEAD) |
-| `/echo/m/{id}` `jwt` `[DELETE]` y `none` `[POST]`; `POST /echo/m/1` con `X-HTTP-Method-Override: DELETE`, con `X_HTTP_Method_Override`, con `?_method=DELETE` y con `?%5Fmethod=DELETE` (CA-07.6) | 400 ×4 | ✅ `method override not allowed` |
-| `GET /echo/hello?_method=DELETE`; `POST /echo/m/1` sin override | 200; 200 | ✅ |
-| `post /echo/m/1?_method=DELETE` (método en minúsculas) | 400 | ❌ 200; el `echo` recibe `method: post`, `query: _method=DELETE` (H-88) |
-| `POST /echo/m/1?.method=DELETE` y `?+_method=DELETE` | Según la spec, pasan (nombre exacto) | ⚠️ 200; PHP los lee como `$_GET['_method']` (H-89) |
-| `DELETE /echo/m/1` sin token | 401 | ✅ |
+| `/readyz` (9090) | 200 | ✅ |
+| Upstream roto: `GET /flaky/u` ×3 (CA-14.1) | 502, 502, 503 | ✅ |
+| Circuito abierto, dentro del cooldown: POST con `Content-Length: 10` que manda 5 bytes y se queda (CA-14.1) | 503 sin demora | ⚠️ `408 Request Timeout` a los 10,0 s: lee el body antes de rechazar (H-96) |
+| Upstream arreglado, pasado el cooldown: `POST` chunked cada 5 s durante 30 s (CA-14.2) | El primero hace de probe: 200 y cierra | ❌ 503 ×6; `gateway_circuit_breaker_state{service="flaky"} 1`, `circuit_open` 7 (H-95) |
+| Después, un `GET /flaky/u` y otro POST chunked | 200; 200 | ✅ el GET cierra el circuito |
+| `/echo/m/{id}` `jwt` `[DELETE]` y `none` `[POST]`; `post`, `Post` y `POST /echo/m/1?_method=DELETE` (CA-07.6) | 400 ×3 | ✅ |
+| `post /echo/m/1` sin override; `GET` y `get /echo/hello?_method=DELETE`; `DELETE /echo/m/1` sin token | 200; 200; 200; 401 | ✅ |
+| `/echo/r/{id}` `jwt` `[GET]` y después `none` `[HEAD]` (RN-29) | 201; 409 | ✅ |
+| Servicio `d2` sin discovery, ruta manual `/d2/hello` `[HEAD]`; re-registro con el spec del `echo` (`get /hello`) (CA-17.9) | Se crea la GET sin WARN; `GET` y `HEAD /d2/hello` 200 | ✅ 5 rutas, sin WARN `clashes`; 200 y 200 |
 
-El semiabierto retenido por POST lentos (H-87) y la regresión del discovery (H-90) no se probaron en el compose: los reproduje en proceso (`scratchpad/v17/rev/chain_test.go`, con `synctest`) y con un test de integración (`scratchpad/v17/rev/sync_integration_test.go`), este último también contra `9cb2302` para confirmar la regresión.
+Además, en proceso (`scratchpad/v18/rev/v18_test.go`, con `synctest`): 120 POST chunked y 120 de 1 MB + 1 a lo largo de una hora simulada, todos pasado el cooldown, dan 503 ×120, 0 llamadas al upstream y el circuito sigue Open; con Open y dentro del cooldown, un POST de largo conocido espera su body 9 s antes del 503.
 
 ## 4. Revisión de código
-Ningún revisor pudo ejecutar comandos; confirmé yo cada hallazgo con tests temporales vía `-overlay` (`scratchpad/v17/`), con el compose o con benchmarks.
+Ningún revisor ejecutó comandos; confirmé yo cada hallazgo con tests temporales (`scratchpad/v18/rev/`), mutaciones vía `-overlay` (`scratchpad/v18/mut/`) o el compose.
 - **General (`revisor`):**
-  - B-33 cumple con H-79: cuenta los probes en vuelo, con tope 1, y un permiso de otra generación no descuenta.
-  - Medio: `post` en minúsculas saltea CA-07.6 (`routematch.go:74` compara exacto y `weight.go:55` usa `EqualFold`). Confirmado (H-88).
-  - Medio: nombres que PHP convierte en `_method` (`.method`, `+_method`, `[method`). Es un hueco de la spec (H-89).
-  - Medio: `headAsGet` también cambia el discovery (`sync.go:85`). Confirmado como regresión (H-90).
-  - Medio: un cliente anónimo retiene el semiabierto sin límite encadenando POST lentos. Confirmado: 300 de 300 GET en 503 durante 5 minutos (H-87).
-  - Bajo: los pares HEAD/GET de antes de C-09 siguen activos (H-94).
+  - B-36 y B-37 están bien, sin regresiones.
+  - Alto: con B-35 un servicio que solo recibe bodies en streaming no vuelve a cerrar, y CA-14.2 cambió sin `/cambio` (reglas 2 y 5). Confirmado (H-95).
+  - Medio: el body se lee antes de saber si la request va a pasar. Confirmado (H-96).
+  - Bajo: `REQUEST_DEADLINE_MS` no cubre esa lectura (el timer arranca después). Va en H-96.
+  - Bajo: "la más vieja" de B-34 casi nunca decide, porque las duplicadas de un mismo registro comparten `created_at`. Confirmado (H-97).
 - **Tests (`revisor-tests`):**
-  - Lo central de B-33 y T-90 da rojo con las mutaciones relevantes.
-  - Huecos: la parte PATCH de `TestCA_18_11_HeadCountsAsGet` no prueba HEAD = GET por sí sola (confirmado por mutación: solo da rojo en cascada); ningún test fija que un probe que gotea y termina en 408 libere su lugar; `TestCA_14_2_AbandonedRequestDoesNotFreeAProbeStillInFlight` ya no ejercita el `Abandoned`; la métrica de CA-07.6 se comprueba floja; faltan `OPTIONS` en `TestRN_29_HeadCountsAsGet`, rutas manuales en `TestCA_16_14_*`, HEAD = GET entre servicios y el cuerpo del 503. Todo va en H-93.
-  - Sin test: `done` doble y pánico entre `Allow` y `done` (H-92).
-- **Seguridad (`auditor-seguridad`):** probó la parte PHP con `php -S` y una réplica de `Request::getMethod` de Symfony (`raw=POST effective=DELETE`).
-  - Medio: H-88 y H-89, iguales a los del revisor.
-  - Bajo: pares HEAD/GET de antes de C-09 (H-94); `X-Original-URL` y `X-Rewrite-URL` no se tratan (H-94); el probe retenido (lo subí a H-87 con la reproducción).
-  - Sin hallazgos en los headers de override, en HEAD como GET para escrituras nuevas, en secretos ni en dependencias (`govulncheck`: ninguna).
-- **Rendimiento (`auditor-rendimiento`):** no pudo correr benchmarks; los corrí yo con su código.
-  - `methodOverride`: 190 ns y 0 allocs en una request típica; un POST anónimo con 64 KiB de query (`%41&` ×16 000) cuesta 1,4 ms y 16 000 allocs. `withoutParam` tiene el mismo patrón en rutas con API key (H-91).
-  - Mutex único de `Breakers`: de 160 ns/op con 1 CPU a 285 ns/op con 4, en paralelo. Hay contención, pero chica; ya era así antes (H-91).
-  - Sin regresión en el lookup (`internal/routing` no cambió). El probe retenido, igual que H-87.
-- **Ponytail:** `/ponytail:ponytail-review` no está disponible en la nube. Queda para correrlo en local sobre `9cb2302..HEAD`.
+  - Los tests de B-36 y B-37 dan rojo si se revierte el arreglo; los de B-35 también.
+  - Confirmado por mutación: el `<=` → `<` del tope de 1 MB sobrevive. Sin test: error de lectura del body antes de pedir permiso, Open dentro del cooldown con body lento, `Content-Length: 0` en semiabierto, `get` en minúsculas con `_method`, casos simétricos de `shareMethod(…, false)`. En B-34, el caso "la más vieja" usa la de id mayor (un mutante de orden sobrevive) y el `DELETE` primero no lo ejercita ningún test. El final de `TestCA_17_9_HeadAndGetAreDifferentMethods` depende del estado del loop. Todo va en H-98.
+  - Refutados con mutaciones: `TestCA_14_2_ProbeWithABodyReadFirst` **sí** da rojo sin el pre-read (el POST cae en `AllowStreaming` y recibe 503); quitar `State(...) != Closed` **sí** lo detecta `TestCA_14_5_TrickleWhileBufferingForARetryIs408` (200 en vez de 408), aunque de forma indirecta.
+- **Seguridad (`auditor-seguridad`):** sin Críticos ni Altos.
+  - B-36 y B-37 cierran lo suyo sin abrir bypass de auth por método o path.
+  - Bajo: el body leído antes de rechazar (H-96) y el servicio que no se recupera (H-95; lo subí a Alto con la reproducción).
+  - Bajo: B-34 puede perder un `auth_type` fijado en la duplicada que se borra y dejar la ruta con la auth del spec (va en H-97).
+  - Siguen H-89 y H-94 c. `govulncheck`: ninguna vulnerabilidad; sin secretos en el diff ni en el historial.
+- **Rendimiento (`auditor-rendimiento`):** no corrió benchmarks.
+  - RNF-01 sin regresión (el lookup no cambió; lo confirmé con los benchmarks de §1).
+  - Lo mismo que H-96, con propuesta de benchmark `RoundTripOpenCircuit`.
+  - Sospechas sin medir: el body se copia dos veces fuera de Closed con reintentos; `State()` suma un tercer lock del mutex global por request con body; `PatternShape` se recalcula en un bucle O(operaciones × manuales) en el registro (H-99).
+- **Ponytail:** `/ponytail:ponytail-review` no está disponible en la nube. Queda para correrlo en local sobre `2adbe1a..HEAD`.
 
 ## 5. Hallazgos
 ### 5.1 Nuevos
 | ID | Severidad | Descripción | Evidencia | Propuesta |
 |---|---|---|---|---|
-| H-87 | Alto | Desde B-33, el probe del semiabierto lo retiene quien lo toma hasta que termina. Un cliente anónimo que manda un POST con body que no llega, y lo repite apenas recibe el 408, deja el servicio entero (todas sus rutas, GET incluidos) en 503 mientras quiera: el probe termina `Abandoned`, el circuito no cierra y el siguiente POST vuelve a tomarlo. Alcanza con unas 12 requests por minuto, por debajo del rate limit. H-86 f lo subestimaba ("hasta el `ReadTimeout`") | `scratchpad/v17/rev/chain_test.go`: 300 de 300 GET en 503 durante 5 minutos simulados, 60 POST con 408; `breaker.go:81-88`, `transport.go:63-82` | B-xx: en semiabierto, dar el probe solo a requests sin body o con el body ya leído (≤ 1 MB, el buffer de reintentos de D-23); las demás reciben 503 sin tomar el lugar. Test con esta secuencia |
-| H-88 | Medio | CA-07.6: el chequeo de `_method` compara `r.Method != "POST"` exacto, pero la ruta acepta el método con `EqualFold` y el proxy lo reenvía tal cual. `post /x?_method=DELETE` pasa por una ruta `none` `[POST]`; Symfony/Laravel hacen `strtoupper` y ejecutan un DELETE sin token si el servidor acepta métodos en minúsculas (Apache, FrankenPHP; nginx y Node los rechazan) | Manual §3 (`method: post`, `_method=DELETE`); `scratchpad/v17/rev/gw_test.go`; `routematch.go:74`, `weight.go:55` | B-xx: `strings.EqualFold` en la línea 74, o 400 a todo método que no esté en mayúsculas (necesita `/cambio`). Test con `post` y `Post` |
-| H-89 | Medio | CA-07.6 compara el nombre exacto, pero PHP convierte `.`, el espacio y un `[` sin cerrar en `_`, saca los espacios iniciales y corta en NUL. `?.method=`, `?%2Emethod=`, `?+_method=`, `?[method=` o `?_method%00x=` pasan y llegan como `$_GET['_method']` | Manual §3 (200 con `.method` y `+_method`); `php -S` del auditor; `routematch.go:77-86` | `/cambio` de CA-07.6: normalizar el nombre como PHP antes de comparar. Si no, anotar el riesgo en S-39 |
-| H-90 | Medio | Regresión de T-90 en CA-17.9: `syncDiscovered` usa `shareMethod`, que ahora pliega HEAD a GET. Con una ruta manual `[HEAD]`, el re-registro omite la `get` del spec con la misma ruta (y al revés), y esa request da 404. CA-17.9 no cambió con C-09 | `scratchpad/v17/rev/sync_integration_test.go`: en HEAD, WARN `operation GET /h clashes with manual route HEAD /api/h` y solo `HEAD /api/h`; en `9cb2302`, `HEAD` y `GET`; `sync.go:85` | B-xx: en `sync.go`, comparar métodos de forma estricta (dejar `headAsGet` solo para RN-29). Test de integración con los dos sentidos |
-| H-91 | Bajo | Costo de parsear la query sin tope antes del routing: `methodOverride` decodifica cada clave de un POST (1,4 ms y 16 000 allocs con 64 KiB, sin autenticar) y `withoutParam` hace lo mismo en rutas con API key. Además, el mutex único de `Breakers` muestra contención (160 → 285 ns/op de 1 a 4 CPU) | Benchmarks en `scratchpad/v17/bench/`; `routematch.go:77-86`, `proxy.go:170-183`, `breaker.go:43` | Decodificar solo claves de 7 a 21 bytes; devolver `rawQuery` tal cual si no tiene `api_key` ni `%`. El mutex, solo si una medición bajo carga lo justifica |
-| H-92 | Bajo | El lugar del probe solo se libera si se llama a `done`: un `done` doble deja `probes` en -1 (2 probes) y un pánico entre `Allow` y `done` deja el semiabierto en 503 hasta reiniciar. Hoy ningún camino llama `done` dos veces | `scratchpad/v17/rev/br_test.go` (2 probes después de un `done` doble); `breaker.go:96-104`, `transport.go:82` | `sync.Once` en `done` y `defer` en el transport. Test |
-| H-93 | Medio | Huecos de test de B-33 y T-90: la parte PATCH de `TestCA_18_11_HeadCountsAsGet` solo da rojo en cascada; probe que gotea y termina en 408 en semiabierto; `Abandoned` real de otra generación a nivel gateway; métrica exacta y caso sin ruta en CA-07.6; `OPTIONS` en `TestRN_29_HeadCountsAsGet`; rutas manuales en CA-16.14; HEAD = GET entre servicios; cuerpo del 503 y GET que no llega en `TricklingProbe…`; `post` en minúsculas | Revisor de tests; mutación de `headAsGet` (`scratchpad/v17/mut/`) | Tarea de tests en la v1.1, junto con H-84 |
-| H-94 | Bajo | Varios: (a) los pares `jwt` `[GET]` + `none` `[HEAD]` guardados antes de C-09 siguen activos hasta la próxima escritura del servicio; (b) con la `GET` manual y un `head` `none` en el spec, el registro da 201 con WARN y no 409 como pide CA-16.14 (es seguro: no la crea); (c) `X-Original-URL` y `X-Rewrite-URL` no se tratan (misma clase que H-81, para la auth por path) | Revisor y auditor de seguridad; `conflict.go:154-181`, `sync.go:85` | (a) anotarlo en la entrega como paso manual o un chequeo al arrancar; (b) se resuelve con H-90; (c) sumarlos a CA-07.6 o a S-39 por `/cambio` |
+| H-95 | Alto | B-35: `AllowStreaming` nunca da el probe. Fuera de Closed, una request chunked o de más de 1 MB recibe 503 aunque no haya ningún probe en vuelo, y el breaker ni siquiera pasa a semiabierto. Un servicio cuyo tráfico es solo de esos bodies (subidas) queda en 503 para siempre después de abrir, aunque el upstream ya esté sano; quien provoque 5 fallos lo deja caído. Contradice CA-14.2 ("pasa a semiabierto y deja pasar una sola request") y el cambio no pasó por `/cambio` | Manual §3 (6 POST chunked en 30 s con el upstream sano: 503 ×6, estado 1); `scratchpad/v18/rev/v18_test.go` (240 POST en una hora: 503 ×240, 0 al upstream); `breaker.go:85-87`, `transport.go:75-78` | B-xx: que una request en streaming pueda tomar el probe si no hay otro en vuelo, con un plazo propio para su body (si no llega a EOF en ese plazo, se libera `Abandoned` sin esperar el `ReadTimeout`); o un probe sintético del breaker o del health check. Si se prefiere dejarlo así, `/cambio` de CA-14.2 con el riesgo en S-xx. Test con un servicio que solo recibe chunked |
+| H-96 | Medio | B-35: con el circuito Open dentro del cooldown, o en semiabierto con el probe ocupado, un POST de largo conocido ≤ 1 MB se lee entero antes de pedir permiso, aunque igual va a recibir 503. Un cliente lento espera hasta el `ReadTimeout` (10 s) y recibe 408 en vez del 503 inmediato de CA-14.1; cada conexión retiene una goroutine y hasta 1 MB justo cuando el upstream está caído. Además, esa lectura queda fuera de `REQUEST_DEADLINE_MS`, porque el timer arranca después | Manual §3 (`408` a los 10,0 s con el circuito abierto); `scratchpad/v18/rev/v18_test.go` (espera 9 s el body antes del 503); `transport.go:69-74`, `:92` | Dentro de B-xx de H-95: preguntar antes al breaker si la request podría ser el probe (un `CanProbe` o un resultado de `allow` que distinga "rechazado" de "podría pasar con el body leído") y responder 503 sin leer si no. Armar el timer del plazo antes de leer. Test con Open, cooldown y body bloqueado |
+| H-97 | Bajo | B-34: "la más vieja" se decide por `created_at`, pero `now()` es la hora de inicio de la transacción y las duplicadas de un mismo registro lo comparten: desempata el UUID, como antes. Se borra la otra con sus `pinned_fields` (por ejemplo, un `rate_limit_rpm` o un `auth_type` fijado por la API, que vuelve al del spec). Solo afecta datos de antes de C-08 | `scratchpad/v18/rev/zz_tie_integration_test.go` (mismo `created_at`: queda la de id `0000…` y se pierde el `rate_limit_rpm` 77 fijado en la `ffff…`); `sync.go:51`, `:93` | Preferir la que tenga `pinned_fields`, o WARN si las dos tienen fijados distintos. Sumar el caso al test. Si no, anotarlo en la nota de B-34 y en la entrega |
+| H-98 | Medio | Huecos de test de B-34 a B-37: tope `<= retryBodyMaxBytes` (el mutante `<` sobrevive); error de lectura del body antes de pedir permiso; Open dentro del cooldown con body lento; `Content-Length: 0` en semiabierto; B-34 con "la más vieja" de id menor y con empate de `created_at`, y el `DELETE` primero sin ejercitar (o corregir la nota si el choque ya es inalcanzable); final de `TestCA_17_9_…` dependiente del loop; `get` en minúsculas con `_method` y la métrica en ese caso; `shareMethod(…, false)` en los dos sentidos | Revisor de tests; mutación en `scratchpad/v18/mut/m3.go` | Tarea de tests en la v1.1, junto con H-93 |
+| H-99 | Bajo | Sospechas de rendimiento sin medir: fuera de Closed con reintentos el body se copia dos veces (`readBody` y `attempts`); `State()` suma un tercer lock del mutex global de `Breakers` por request con body; `PatternShape` se recalcula en un bucle O(operaciones × manuales) en el registro | Auditor de rendimiento (lectura de código); `transport.go:69`, `:111-113`, `:183`; `breaker.go:141`; `sync.go:83-85` | Medir con `BenchmarkRoundTripOpenCircuit` y `BenchmarkBreakersAllowParallel -cpu=1,4,16`; el lock extra desaparece con la propuesta de H-96. v1.1, con H-91 |
 
 ### 5.2 Siguen de verificaciones anteriores
 | ID | Severidad | Estado |
 |---|---|---|
-| H-79 | — | Cerrado por B-33 (tests temporales de la decimosexta: 1 POST en el upstream y 39 × 503). Queda H-87 |
-| H-81 | — | Cerrado por T-90 en la auth (409 y 400 contra el compose). Quedan H-88, H-89 y H-94 |
-| H-80 | Medio | Sigue: B-34 está pendiente y entra en la v1.0 por decisión del usuario |
-| H-86 f | — | Reemplazado por H-87 |
+| H-80 | — | Cerrado por B-34 (sin 23505; `TestCA_17_7_DuplicatesStoredBeforeC08KeepOneRoute`). Queda H-97 |
+| H-87 | — | Cerrado por B-35 (`TestCA_14_2_SlowClientBodiesDoNotHoldTheProbe`: el GET toma el probe y cierra con un POST lento esperando). Quedan H-95 y H-96 |
+| H-88 | — | Cerrado por B-36 (400 con `post` y `Post` contra el compose) |
+| H-90, H-94 b | — | Cerrados por B-37 (compose e integración) |
+| H-89 | Medio | Riesgo aceptado por el usuario y anotado en S-39 |
+| H-94 c | Bajo | Decidido después de esta verificación: C-11 (400 `url override not allowed`), tarea T-93 |
+| H-91, H-92, H-93, H-94 a | Medio/Bajo | Siguen; van a la v1.1 |
 | H-82, H-83, H-84, H-85, H-86 a–e | Medio/Bajo | Siguen; van a la v1.1 |
 | H-73, H-74 | Medio | Siguen; van con H-84 a la v1.1 |
 | H-75 a | Medio | Sigue (necesita `/cambio` o riesgo aceptado) |
@@ -139,30 +141,26 @@ Ningún revisor pudo ejecutar comandos; confirmé yo cada hallazgo con tests tem
 | H-05, H-06, H-10, H-11, H-13, H-15, H-16, H-18 a H-21, H-23 a H-26, H-44, H-45, H-47 | Bajo/Medio | Siguen como estaban |
 
 ## 6. Conclusión
-**NO APTO**: hay 2 ❌ (CA-07.6 y CA-17.9), 1 Alto abierto (H-87) y B-34 sigue pendiente.
+**NO APTO**: hay 1 ❌ (CA-14.2) y 1 Alto abierto (H-95).
 - **Lo que se cerró:**
-  - B-33 cierra H-79: el semiabierto no deja pasar más de un probe.
-  - T-90 cierra H-81 en la auth: HEAD con distinta auth que GET da 409, y los headers de override y `_method` en un `POST` dan 400. Lo comprobé contra el compose.
-- **Alto, nuevo:** H-87. B-33 cambió la sobrecarga por la indisponibilidad: un cliente anónimo puede dejar un servicio en recuperación en 503 sin fin. Conviene que el probe sea solo de requests sin body o con el body ya leído.
-- **❌ nuevos (Medio):**
-  - H-88: `post` en minúsculas saltea CA-07.6. Es un arreglo de una línea.
-  - H-90: T-90 rompió CA-17.9 en el discovery.
-- **Medios para decidir:** H-89 (nombres que PHP pliega a `_method`, necesita `/cambio`) y H-93 (tests).
+  - B-34 cierra H-80: el re-registro con duplicadas de antes de C-08 ya no da 500.
+  - B-35 cierra H-87: un cliente lento ya no retiene el probe.
+  - B-36 cierra H-88 y B-37 cierra H-90 y H-94 b. Los dos ❌ de la decimoséptima (CA-07.6 y CA-17.9) pasan a ✅, comprobados contra el compose.
+- **Alto, nuevo:** H-95. B-35 cambió un problema de disponibilidad por otro: el probe ya no lo retiene un cliente lento, pero un servicio que solo recibe bodies en streaming no se recupera nunca. Va junto con H-96, que es del mismo código (leer el body antes de saber si la request puede pasar).
+- **Para la v1.1:** H-97 a H-99, con los demás.
 
-**Plan acordado con el usuario** (B-35, B-36 y B-37 quedaron en `docs/04-tareas.md`):
+**Plan decidido por el usuario:**
 
-| ID | Hallazgo | Severidad | Versión |
-|---|---|---|---|
-| B-35 | H-87 | Alto | v1.0 |
-| B-36 | H-88 | Medio (❌ de CA-07.6) | v1.0 |
-| B-37 | H-90 | Medio (❌ de CA-17.9) | v1.0 |
-| B-34 | H-80 | Medio | v1.0 (ya decidido) |
-| `/cambio` | H-89, H-94 c | Medio/Bajo | Pendiente de decisión del usuario: v1.0 o riesgo en S-39 |
-| — | H-91 a H-94 a/b | Medio/Bajo | v1.1 |
+| Hallazgo | Severidad | Decisión |
+|---|---|---|
+| H-95 + H-96 | Alto (❌ de CA-14.2) / Medio | C-10: tabla de estados del breaker (T-91, v1.0); riesgo residual en S-40 y tasa mínima de body en la v1.1 (T-92) |
+| H-89 | Medio | Riesgo aceptado, anotado en S-39 (los upstreams ya tienen que tener el override desactivado) |
+| H-94 c | Bajo | C-11: 400 ante `X-Original-URL` y `X-Rewrite-URL` (T-93, v1.0) |
+| H-97, H-98, H-99 | Bajo/Medio | v1.1 |
 
-Para volver a APTO: B-34, B-35, B-36 y B-37 hechas, y la decisión sobre H-89.
+Para volver a APTO: T-91 (C-10) y T-93 (C-11) hechas, y una nueva `/verificar`.
 
 **Condiciones de entrega:**
-- Se levanta la de la decimosexta para HEAD (T-90 confirmada contra el compose), pero hay que revisar a mano los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a).
-- Sigue la de los upstreams que aceptan override de método (S-39), ahora también para `post` en minúsculas (hasta B-36) y para nombres que PHP pliega a `_method` (H-89).
-- Se suma: hasta B-35, un servicio con el circuito abierto se puede mantener en 503 desde un solo cliente si tiene alguna ruta que acepte POST sin auth.
+- Se levanta la de la decimoséptima para `post` en minúsculas (B-36) y para el semiabierto retenido por POST lentos (B-35).
+- Siguen la revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a) y el requisito de S-39 (upstreams con el override de método desactivado), que ahora también cubre los nombres que PHP pliega a `_method` (H-89).
+- Se suma: hasta el `/cambio` de CA-14.2, un servicio que solo recibe bodies chunked o de más de 1 MB no sale de Open sin una request sin body (por ejemplo, un `GET` a mano). Antes de re-registrar, revisar a mano las duplicadas de antes de C-08 con `pinned_fields` (H-97).

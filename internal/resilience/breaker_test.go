@@ -24,7 +24,7 @@ var params = BreakerParams{MaxFailures: 5, Cooldown: 30 * time.Second}
 
 func call(t *testing.T, b *Breakers, p BreakerParams, o Outcome) error {
 	t.Helper()
-	done, err := b.Allow("svc", p)
+	_, done, err := b.Allow("svc", p)
 	if err == nil {
 		done(o)
 	}
@@ -61,11 +61,11 @@ func TestCA_14_2_HalfOpenAfterCooldownFromLastFailure(t *testing.T) {
 		t.Fatal("let through before the cooldown")
 	}
 	c.advance(time.Second)
-	done, err := b.Allow("svc", params)
+	_, done, err := b.Allow("svc", params)
 	if err != nil || b.State("svc") != HalfOpen {
 		t.Fatalf("probe at 30 s: %v, state %v", err, b.State("svc"))
 	}
-	if _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
+	if _, _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
 		t.Fatal("second request while the probe runs")
 	}
 	done(Success)
@@ -82,7 +82,7 @@ func TestCA_14_2_SingleProbeUnderConcurrency(t *testing.T) {
 		release := make(chan struct{})
 		for range 50 {
 			wg.Go(func() {
-				if done, err := b.Allow("svc", params); err == nil {
+				if _, done, err := b.Allow("svc", params); err == nil {
 					through.Add(1)
 					<-release
 					done(Success)
@@ -138,7 +138,7 @@ func TestCA_14_6_ParamsApplyOnNextCall(t *testing.T) {
 		t.Fatalf("4th failure with max 4: state %v", b.State("svc"))
 	}
 	c.advance(5 * time.Second)
-	if _, err := b.Allow("svc", strict); err != nil {
+	if _, _, err := b.Allow("svc", strict); err != nil {
 		t.Fatal("new cooldown not applied")
 	}
 }
@@ -154,14 +154,14 @@ func TestAbandonedProbeFreesTheSlot(t *testing.T) {
 	if b.State("svc") != HalfOpen {
 		t.Fatalf("state %v", b.State("svc"))
 	}
-	if _, err := b.Allow("svc", params); err != nil {
+	if _, _, err := b.Allow("svc", params); err != nil {
 		t.Fatal("next request cannot probe")
 	}
 }
 
 func TestLateOutcomeIgnoredAndZeroMaxDisables(t *testing.T) {
 	b := NewBreakers(newClock().now)
-	late, _ := b.Allow("svc", params)
+	_, late, _ := b.Allow("svc", params)
 	fail(t, b, 5)
 	late(Success) // let through before the circuit opened
 	if b.State("svc") != Open {
@@ -169,7 +169,7 @@ func TestLateOutcomeIgnoredAndZeroMaxDisables(t *testing.T) {
 	}
 	off := BreakerParams{}
 	for range 10 {
-		done, _ := b.Allow("other", off)
+		_, done, _ := b.Allow("other", off)
 		done(Failure)
 	}
 	if b.State("other") != Closed {
@@ -183,32 +183,32 @@ func TestCA_14_2_ProbeHoldsItsSlotUntilItsOwnOutcome(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	b := NewBreakers(clk.now)
 	params := BreakerParams{MaxFailures: 1, Cooldown: time.Second}
-	late, _ := b.Allow("svc", params) // let through while closed, still in flight when the circuit opens
-	done, _ := b.Allow("svc", params)
+	_, late, _ := b.Allow("svc", params) // let through while closed, still in flight when the circuit opens
+	_, done, _ := b.Allow("svc", params)
 	done(Failure)
 	clk.advance(2 * time.Second)
-	probe, err := b.Allow("svc", params)
+	_, probe, err := b.Allow("svc", params)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := range 50 {
-		if _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
+		if _, _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
 			t.Fatalf("request %d passed while the probe was in flight: %v", i, err)
 		}
 	}
 	late(Abandoned) // an older grant ending must not free the probe's slot
-	if _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
+	if _, _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
 		t.Fatalf("an older grant freed the probe's slot: %v", err)
 	}
 	probe(Abandoned) // its client went away: the slot is free, the circuit stays half-open
 	if s := b.State("svc"); s != HalfOpen {
 		t.Fatalf("state %v after an abandoned probe", s)
 	}
-	next, err := b.Allow("svc", params)
+	_, next, err := b.Allow("svc", params)
 	if err != nil {
 		t.Fatalf("the next request cannot probe: %v", err)
 	}
-	if _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
+	if _, _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
 		t.Fatalf("a second probe passed: %v", err)
 	}
 	next(Success)
@@ -222,56 +222,20 @@ func TestCA_14_3_CooldownRestartsAfterAFailedProbe(t *testing.T) {
 	clk := &clock{t: time.Unix(0, 0)}
 	b := NewBreakers(clk.now)
 	params := BreakerParams{MaxFailures: 1, Cooldown: time.Second}
-	done, _ := b.Allow("svc", params)
+	_, done, _ := b.Allow("svc", params)
 	done(Failure)
 	clk.advance(2 * time.Second)
-	probe, err := b.Allow("svc", params)
+	_, probe, err := b.Allow("svc", params)
 	if err != nil {
 		t.Fatal(err)
 	}
 	probe(Failure)
 	clk.advance(500 * time.Millisecond)
-	if _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
+	if _, _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
 		t.Fatalf("0.5 s after the failed probe the circuit must still be open: %v", err)
 	}
 	clk.advance(600 * time.Millisecond)
-	if _, err := b.Allow("svc", params); err != nil {
+	if _, _, err := b.Allow("svc", params); err != nil {
 		t.Fatalf("1.1 s after the failed probe the next probe must pass: %v", err)
-	}
-}
-
-func TestCA_14_2_StreamingRequestNeverProbes(t *testing.T) {
-	// B-35 (H-87): a request whose body still comes from its client would hold the probe for as long as
-	// the client takes; it is let through while closed and gets ErrOpen otherwise, without taking the slot.
-	clk := &clock{t: time.Unix(0, 0)}
-	b := NewBreakers(clk.now)
-	params := BreakerParams{MaxFailures: 1, Cooldown: time.Second}
-	done, err := b.AllowStreaming("svc", params)
-	if err != nil {
-		t.Fatalf("closed: %v", err)
-	}
-	done(Failure)
-	if _, err := b.AllowStreaming("svc", params); !errors.Is(err, ErrOpen) {
-		t.Fatalf("open: %v", err)
-	}
-	clk.advance(2 * time.Second) // past the cooldown: still no probe for it
-	if _, err := b.AllowStreaming("svc", params); !errors.Is(err, ErrOpen) {
-		t.Fatalf("past the cooldown: %v", err)
-	}
-	probe, err := b.Allow("svc", params)
-	if err != nil {
-		t.Fatalf("the slot was taken: %v", err)
-	}
-	if _, err := b.AllowStreaming("svc", params); !errors.Is(err, ErrOpen) {
-		t.Fatalf("half-open: %v", err)
-	}
-	probe(Abandoned)
-	if _, err := b.AllowStreaming("svc", params); !errors.Is(err, ErrOpen) {
-		t.Fatalf("half-open with the slot free: %v", err)
-	}
-	probe, _ = b.Allow("svc", params)
-	probe(Success)
-	if _, err := b.AllowStreaming("svc", params); err != nil {
-		t.Fatalf("closed again: %v", err)
 	}
 }

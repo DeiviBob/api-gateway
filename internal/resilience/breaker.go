@@ -44,7 +44,7 @@ type Breakers struct {
 	m   map[string]*breaker
 }
 
-// maxProbes is how many half-open probes may be at the upstream at once: one (CA-14.2).
+// maxProbes is N of the table of HU-14: how many half-open probes may be at the upstream at once (CA-14.2).
 const maxProbes = 1
 
 type breaker struct {
@@ -60,21 +60,12 @@ func NewBreakers(now func() time.Time) *Breakers {
 	return &Breakers{now: now, m: map[string]*breaker{}}
 }
 
-// Allow lets the request through or returns ErrOpen. done must be called once with the outcome, when the
-// request to the upstream has ended; an outcome that arrives after the breaker moved on (another request
-// opened or closed it) is ignored. Half-open, a probe holds its slot until its own done, whatever its
-// client does meanwhile: no other request takes it over (B-33).
-func (bs *Breakers) Allow(serviceID string, p BreakerParams) (done func(Outcome), err error) {
-	return bs.allow(serviceID, p, true)
-}
-
-// AllowStreaming is Allow for a request whose body still comes from its client: it never probes, since it
-// would hold the slot for as long as its client takes to send the body, so past Closed it gets ErrOpen (B-35).
-func (bs *Breakers) AllowStreaming(serviceID string, p BreakerParams) (done func(Outcome), err error) {
-	return bs.allow(serviceID, p, false)
-}
-
-func (bs *Breakers) allow(serviceID string, p BreakerParams, canProbe bool) (done func(Outcome), err error) {
+// Allow applies the table of HU-14 (C-10) when the request arrives, before its body is read: it lets the
+// request through or returns ErrOpen, and probe tells a half-open probe, which gets a single attempt.
+// Any request may probe, whatever its body. done must be called once with the outcome, when the request
+// to the upstream has ended; an outcome that arrives after the breaker moved on (another request opened or
+// closed it) is ignored (T13). Half-open, a probe holds its slot until its own done (B-33).
+func (bs *Breakers) Allow(serviceID string, p BreakerParams) (probe bool, done func(Outcome), err error) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	b := bs.m[serviceID]
@@ -82,46 +73,44 @@ func (bs *Breakers) allow(serviceID string, p BreakerParams, canProbe bool) (don
 		b = &breaker{}
 		bs.m[serviceID] = b
 	}
-	if b.state != Closed && !canProbe {
-		return nil, ErrOpen
-	}
 	switch b.state {
 	case Open:
-		if bs.now().Sub(b.lastFailure) < p.Cooldown { // cooldown counts from the last failure
-			return nil, ErrOpen
+		if bs.now().Sub(b.lastFailure) < p.Cooldown { // T6: cooldown counts from the last failure
+			return false, nil, ErrOpen
 		}
-		b.to(HalfOpen)
+		b.to(HalfOpen) // T7
 	case HalfOpen:
-		if b.probes >= maxProbes {
-			return nil, ErrOpen
+		if b.probes >= maxProbes { // T9
+			return false, nil, ErrOpen
 		}
 	}
-	if b.state == HalfOpen {
+	probe = b.state == HalfOpen
+	if probe {
 		b.probes++
 	}
 	gen := b.gen
-	return func(o Outcome) { bs.report(b, gen, o, p) }, nil
+	return probe, func(o Outcome) { bs.report(b, gen, o, p) }, nil
 }
 
 func (bs *Breakers) report(b *breaker, gen uint64, o Outcome, p BreakerParams) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
-	if gen != b.gen { // a grant of the same generation while half-open is a probe
+	if gen != b.gen { // T13; a grant of the same generation while half-open is a probe
 		return
 	}
 	if b.state == HalfOpen {
 		b.probes--
 	}
 	switch {
-	case o == Abandoned:
+	case o == Abandoned: // T5, T12: no result, the slot is free
 	case b.state == HalfOpen && o == Success:
-		b.to(Closed) // CA-14.3
+		b.to(Closed) // T10
 	case b.state == HalfOpen:
 		b.lastFailure = bs.now()
-		b.to(Open)
+		b.to(Open) // T11: the cooldown starts again
 	case o == Success:
-		b.failures = 0 // CA-14.4
-	default:
+		b.failures = 0 // T2
+	default: // T3, T4
 		b.failures++
 		b.lastFailure = bs.now()
 		if p.MaxFailures > 0 && b.failures >= p.MaxFailures {

@@ -98,7 +98,13 @@ func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) ht
 			log.Error("upstream error", "request_id", httpx.RequestID(r.Context()), "error", err)
 			switch {
 			case errors.Is(err, errCircuitOpen): // CA-14.1, also for a WebSocket (CA-05.3)
+				// The body was not read (T6, T9): without closing the connection, net/http would wait for it
+				// before sending the 503, to reuse the connection.
+				if r.Body != nil && r.Body != http.NoBody {
+					w.Header().Set("Connection", "close")
+				}
 				httpx.Error(w, r, http.StatusServiceUnavailable, "service unavailable")
+				_ = http.NewResponseController(w).Flush() // now, before ReverseProxy closes the unread body
 				return
 			case isWebSocket(r): // a failed handshake, or an answer ReverseProxy cannot switch to (CA-05.4)
 				httpx.Error(w, r, http.StatusBadGateway, errWebSocket.Error())

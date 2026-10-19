@@ -1,6 +1,6 @@
 # Especificación — API Gateway
 
-> Estado: APROBADO | Versión: 1.9 | Fecha: 2026-10-19
+> Estado: APROBADO | Versión: 2.1 | Fecha: 2026-10-19
 > Basada en: 01-relevamiento.md v1.0 · Fuente: `docs/fuente/especificacion-api-gateway.md` (cita como "fuente §n")
 
 ## 1. Resumen
@@ -157,6 +157,7 @@ Origen: Pipeline (fuente §4.3) · Prioridad: Debe
 - **CA-07.4** — *Seguridad.* Dado un path (sin la query, tal como llega, antes de normalizar) de más de 8 192 bytes, cuando llega al puerto público, entonces 414 `uri too long`, sin buscar ruta ni llamar al upstream; con 8 192 bytes pasa (H-71, S-38, C-08).
 - **CA-07.5** — Dado headers de request (línea de request incluida) de más de 64 KiB en el puerto público, entonces 431 y no se llama al upstream (lo responde `net/http`, que lee hasta unos 8 KiB más antes de cortar; S-38, C-08).
 - **CA-07.6** — *Seguridad.* Dado una request al puerto público con un header `X-HTTP-Method-Override`, `X-HTTP-Method` o `X-Method-Override` (el nombre se compara en minúsculas y con `_` cambiado por `-`, así que `X_HTTP_Method_Override` también cuenta), con cualquier valor, o un `POST` con un parámetro `_method` en la query (nombre decodificado, exacto), cuando llega, entonces 400 `method override not allowed`, sin buscar ruta ni llamar al upstream. Un `GET` con `_method` en la query pasa. El `_method` en el body no se inspecciona (S-39) (H-81, C-09).
+- **CA-07.7** — *Seguridad.* Dado una request al puerto público con un header `X-Original-URL` o `X-Rewrite-URL` (el nombre se compara como en CA-07.6: sin distinguir mayúsculas y con `_` como `-`, así que `x_original_url` también cuenta), con cualquier valor, incluso vacío, cuando llega, entonces 400 `url override not allowed`, en el mismo chequeo que CA-07.6: antes de normalizar el path, sin buscar ruta ni llamar al upstream (H-94 c, C-11).
 
 ### Autenticación y autorización
 
@@ -231,7 +232,7 @@ Origen: Resiliencia (fuente §7.2) · Prioridad: Debe
 - **CA-13.3** — Dado un body que se puede reintentar (o sin body): un POST que falló después de enviarse no se reintenta; si el error fue antes de enviar, sí. GET/HEAD/OPTIONS/PUT/DELETE se reintentan siempre. Una request con body que no se puede reintentar (CA-13.9, CA-13.10) tiene un solo intento, sea cual sea el método o el momento del error.
 - **CA-13.4** — Dado un body ≤ 1 MB, cuando hay reintentos, entonces cada intento recibe el body completo e idéntico; un body de exactamente 1 048 576 bytes se reintenta.
 - **CA-13.5** — Dado que se agotan los intentos, entonces 502 `upstream unavailable`.
-- **CA-13.6** — Dado `REQUEST_DEADLINE_MS` agotado con un intento en curso, entonces se cancela y responde 504 `gateway timeout`; si el tiempo restante es 0, no empieza un intento nuevo.
+- **CA-13.6** — Dado `REQUEST_DEADLINE_MS`, entonces corre desde que el gateway recibe la request (headers leídos) e incluye la lectura del body. Al agotarse con un intento en curso, se cancela y responde 504 `gateway timeout` (falla para el breaker), salvo que todavía esperaba el body del cliente: entonces 408 `request timeout`, sin resultado (C-10). Si el tiempo restante es 0, no empieza un intento nuevo.
 - **CA-13.7** — Dado un `timeout_ms` ≤ 0, entonces cada intento tiene 5 s.
 - **CA-13.8** — Dado un servicio con 100 requests y 20 reintentos en los últimos 10 s (en esa instancia del gateway), cuando falla un intento, entonces no se reintenta y se devuelve el resultado de ese primer intento.
 - **CA-13.9** — Dado `Content-Length` = 1 048 577 bytes (1 MB + 1 byte), un upstream que responde 503 y `retry_count = 2`, entonces hay un solo intento, el upstream recibe el body completo, el cliente recibe 502 `upstream unavailable`, el breaker suma un fallo y `gateway_retries_total` no sube (C-01).
@@ -241,11 +242,33 @@ Origen: Resiliencia (fuente §7.2) · Prioridad: Debe
 Como **operador admin**, quiero cortar el tráfico a un servicio caído, para que no se degrade todo.
 Origen: Resiliencia (fuente §7.3) · Prioridad: Debe
 
-- **CA-14.1** — Dado `cb_max_failures = 5`, cuando hay 5 fallos consecutivos, entonces el circuito abre y responde 503 `service unavailable` sin llamar al upstream.
-- **CA-14.2** — Dado un circuito abierto, cuando pasan `cb_cooldown_seconds` desde el último fallo (reloj inyectable), entonces pasa a semiabierto y deja pasar una sola request; las concurrentes reciben 503 hasta que termine.
-- **CA-14.3** — Dado semiabierto, cuando la prueba tiene éxito, entonces cierra y el contador vuelve a 0; si falla, abre otra vez.
-- **CA-14.4** — Dado estado cerrado, cuando hay un éxito (respuesta < 500), entonces el contador de fallos se reinicia.
-- **CA-14.5** — Dado fallo = reintentos agotados, respuesta final 5xx o handshake WebSocket fallido; cualquier respuesta < 500 es éxito.
+**Estados y transiciones del breaker (C-10).** Cada servicio tiene un breaker por instancia del gateway (RN-04). El breaker decide cuando llega la request, antes de leer su body. N = 1 es la cantidad máxima de probes en vuelo en semiabierto (constante); un *lugar* es uno de esos N.
+
+| # | Estado | Evento | Condición | Acción | Pasa a |
+|---|---|---|---|---|---|
+| T1 | Cerrado | Llega una request | — | Pasa, con reintentos según HU-13 | Cerrado |
+| T2 | Cerrado | Resultado < 500 | — | Contador de fallos = 0 | Cerrado |
+| T3 | Cerrado | Falla | contador + 1 < `cb_max_failures`, o `cb_max_failures` = 0 | Contador + 1; guarda la hora del último fallo | Cerrado |
+| T4 | Cerrado | Falla | contador + 1 ≥ `cb_max_failures` > 0 | Guarda la hora del último fallo | Abierto |
+| T5 | Cerrado | Sin resultado | — | Nada | Cerrado |
+| T6 | Abierto | Llega una request | No pasaron `cb_cooldown_seconds` desde el último fallo (reloj inyectable) | 503 `service unavailable` inmediato, sin leer el body ni llamar al upstream | Abierto |
+| T7 | Abierto | Llega una request | Pasaron `cb_cooldown_seconds` desde el último fallo | La request ocupa un lugar y es probe | Semiabierto |
+| T8 | Semiabierto | Llega una request | Probes en vuelo < N | La request ocupa un lugar y es probe | Semiabierto |
+| T9 | Semiabierto | Llega una request | Probes en vuelo = N | 503 `service unavailable` inmediato, sin leer el body ni llamar al upstream | Semiabierto |
+| T10 | Semiabierto | Resultado < 500 de un probe | — | Contador de fallos = 0 | Cerrado |
+| T11 | Semiabierto | Falla de un probe | — | El último fallo es ahora (el cooldown vuelve a empezar) | Abierto |
+| T12 | Semiabierto | Probe sin resultado | — | Libera su lugar | Semiabierto |
+| T13 | Cualquiera | Resultado de una request admitida antes del último cambio de estado | — | Se ignora (no libera ni cuenta) | El mismo |
+
+- **Resultado** es la respuesta del upstream: < 500 es sano. **Falla:** reintentos agotados, 5xx final, error de red o `timeout_ms` vencido en el último intento, `REQUEST_DEADLINE_MS` vencido con el body ya enviado entero (504) o handshake WebSocket fallido. **Sin resultado:** el cliente se fue, su body falló (400) o el plazo venció mientras el gateway esperaba el body del cliente (408).
+- **Probe:** cualquier request admitida en T7 u T8, con o sin body, chunked o de más de 1 MB. Tiene un solo intento, sin reintentos, y su body va en streaming, sin guardarse en memoria (D-23). Su lugar se libera al llegar su resultado o al quedar sin resultado; el plazo (CA-13.6) acota cuánto lo ocupa (S-40).
+- Los tests salen de la tabla: uno por fila.
+
+- **CA-14.1** — Dado `cb_max_failures = 5`, cuando hay 5 fallos consecutivos, entonces el circuito abre (T4) y responde 503 `service unavailable` sin leer el body ni llamar al upstream (T6).
+- **CA-14.2** — Dado un circuito abierto, cuando pasan `cb_cooldown_seconds` desde el último fallo (reloj inyectable), entonces pasa a semiabierto y deja pasar hasta N = 1 probes a la vez, sea cual sea su body (T7, T8); las demás reciben 503 inmediato hasta que un probe libere su lugar (T9, T12) (C-10).
+- **CA-14.3** — Dado semiabierto, cuando un probe tiene éxito, entonces cierra y el contador vuelve a 0 (T10); si falla, abre otra vez y el cooldown vuelve a empezar (T11); si queda sin resultado, solo libera su lugar (T12).
+- **CA-14.4** — Dado estado cerrado, cuando hay un éxito (respuesta < 500), entonces el contador de fallos se reinicia (T2).
+- **CA-14.5** — Dado fallo = reintentos agotados, respuesta final 5xx, plazo vencido con el body ya enviado (504) o handshake WebSocket fallido; cualquier respuesta < 500 es éxito; un cliente que se fue o cuyo body falló o no llegó a tiempo no cuenta (sin resultado, C-10).
 - **CA-14.6** — Dado un cambio de `cb_max_failures`/`cb_cooldown_seconds` del servicio, cuando se aplica la nueva tabla, entonces rige sin reiniciar.
 - **CA-14.7** — Dado un servicio con 2 rutas, cuando 3 fallos ocurren en una y 2 en la otra, entonces el circuito abre (breaker compartido).
 
@@ -573,8 +596,8 @@ Origen: Deseables (fuente §13) · Prioridad: Debería
 | RN-07 | **Desactivación:** `deactivated_by` ∈ {`manual`, `health`}. El poller solo reactiva `health`; re-registrar con `register` reactiva solo `health`, y con `ADMIN_TOKEN`, cualquiera (C-06). |
 | RN-08 | **Rutas descubiertas vs manuales:** `source` ∈ {`openapi`, `manual`}; el descubrimiento solo toca `openapi`, respeta `pinned_fields` y nunca pisa una manual. |
 | RN-09 | **Identidad:** el gateway elimina `X-User-ID` y `X-User-Scopes` del cliente antes de cualquier filtro. |
-| RN-10 | **Reintentos:** solo métodos idempotentes (o error antes de enviar); máximo 20 % de las requests de los últimos 10 s por servicio y por instancia; y solo si la request no tiene body o declara `Content-Length` ≤ 1 MB (1 048 576 bytes); si no, un solo intento (C-01). |
-| RN-11 | **Fallo del breaker:** reintentos agotados, 5xx final o WebSocket fallido; < 500 es éxito. |
+| RN-10 | **Reintentos:** solo métodos idempotentes (o error antes de enviar); máximo 20 % de las requests de los últimos 10 s por servicio y por instancia; y solo si la request no tiene body o declara `Content-Length` ≤ 1 MB (1 048 576 bytes); si no, un solo intento (C-01). Solo con el circuito cerrado: un probe tiene un solo intento (C-10). |
+| RN-11 | **Fallo del breaker:** reintentos agotados, 5xx final, plazo vencido con el body ya enviado o WebSocket fallido; < 500 es éxito; sin resultado si el cliente se fue o su body falló o no llegó a tiempo. Las transiciones, en la tabla de HU-14 (C-10). |
 | RN-12 | **API keys:** `gw_` + 64 hex; solo se guarda SHA-256; en claro se muestra una sola vez; caché 60 s; revocar la borra del caché. Con `service_id`, la clave solo sirve para las rutas de ese servicio (otro servicio → 403); sin `service_id`, vale para todos según sus scopes. |
 | RN-13 | **Permisos de administración:** `admin` todo; `readonly` solo GET; `register` solo `POST /gateway/register`; `/healthz` y `/readyz` sin token. Todo en el puerto 9090. |
 | RN-14 | **Auditoría:** toda escritura, también las rechazadas (401 y 403) y fallidas; no se borra nunca; sin secretos. |
@@ -716,7 +739,8 @@ No hay interfaz gráfica. Puntos de entrada:
 | S-36 | Coincidencia por patrón (C-05): con `{` en medio de un segmento (`/v{n}/items`) el segmento se compara por segmentos y no por límite del prefijo, así que `/v2/items` coincide (antes no). El patrón agrupa por su forma: los nombres de `{…}` no cuentan. Los literales distinguen mayúsculas, como el prefijo: un upstream que no las distingue puede servir `/x/1/ORDERS` con la ruta de `/x/{id}` (riesgo aceptado). Un path sin el segmento que pide el `{…}` (`/x/` para `/x/{id}`) no coincide. Desde C-07, el texto después de la última `}` del segmento también es literal (`/r/{id}.pdf` no coincide con `/r/42` ni comparte grupo con `/r/{id}`), lo que hay entre la primera `{` y la última `}` vale por cualquier texto no vacío, y la `/` final del patrón no cuenta (`/x/{id}/orders/` = `/x/{id}/orders`). | CA-01.10, CA-01.13, RN-01 |
 | S-37 | Si dos patrones de forma distinta coinciden con un path y empatan en todo lo de CA-01.10 (`/{a}.x` y `/x.{a}` con `/x.x`), gana el de forma menor en orden de bytes: una misma request va siempre a la misma ruta y nunca se sortea entre formas distintas (C-07). Desde C-08 solo desempata entre rutas con la misma auth (RN-29). | CA-01.10 |
 | S-38 | Topes del puerto público (C-08): 8 192 bytes de path, como el default de nginx, y 64 KiB de headers (`MaxHeaderBytes`). Son constantes, no variables de entorno. Con 1 000 rutas bajo el mismo prefijo, un path de 8 KiB cuesta unos 0,3 ms de lookup (medido: 2,5 ms con 64 KiB, H-71). | CA-07.4, CA-07.5, RNF-01 |
-| S-39 | Override de método (C-09): el gateway rechaza los headers de override y el `_method` en la query de un POST (CA-07.6), pero no lee el body, así que no ve el `_method` de un formulario (Rails, Laravel, Symfony). **Requisito para los upstreams:** tener desactivado el override de método (`Rack::MethodOverride`, `_method` de Laravel, `http_method_override` de Symfony); si no, la auth por método de RN-29 no los protege. Se rechaza en vez de quitar el header porque quitarlo convierte en silencio un DELETE pedido en el POST que lo transporta. | CA-07.6, RN-29 |
+| S-39 | Override de método (C-09): el gateway rechaza los headers de override y el `_method` en la query de un POST (CA-07.6), pero no lee el body, así que no ve el `_method` de un formulario (Rails, Laravel, Symfony). **Requisito para los upstreams:** tener desactivado el override de método (`Rack::MethodOverride`, `_method` de Laravel, `http_method_override` de Symfony); si no, la auth por método de RN-29 no los protege. Se rechaza en vez de quitar el header porque quitarlo convierte en silencio un DELETE pedido en el POST que lo transporta. **Riesgo aceptado (H-89):** CA-07.6 compara el nombre `_method` exacto, pero PHP convierte `.`, el espacio y un `[` sin cerrar en `_`, saca los espacios iniciales y corta en NUL, así que `?.method=`, `?+_method=`, `?[method=` o `?_method%00x=` pasan y llegan como `$_GET['_method']`; el mismo requisito de arriba (override desactivado) cubre este caso. **Override de URL (C-11):** `X-Original-URL` y `X-Rewrite-URL`, que algunos frameworks usan para enrutar en vez del path (Symfony con `trusted_headers`, módulos de IIS), se rechazan con 400 (CA-07.7); no hace falta desactivarlos en el upstream. Un balanceador delante del gateway que los agregue (IIS/ARR) tiene que dejar de mandarlos. | CA-07.6, CA-07.7, RN-29 |
+| S-40 | Probe con body lento (C-10): con N = 1 y cualquier request como probe, un cliente que manda el body a goteo ocupa el lugar hasta que vence `REQUEST_DEADLINE_MS` (15 s por defecto) y sale sin resultado; si lo repite (unas 4 veces por minuto), las demás requests del servicio reciben 503 mientras siga. **Riesgo aceptado.** Mitigación: bajar `REQUEST_DEADLINE_MS` o aplicar rate limit en las rutas con body de ese servicio. En la v1.1, una tasa mínima de body para los probes (T-92). Otros riesgos aceptados: un error transitorio en el probe reabre el circuito (no se reintenta) y el plazo desde la llegada le quita al upstream lo que dura el pipeline. | CA-14.2, CA-13.6 |
 | S-30 | Generales: un binario con dos servidores, Go; los servicios exponen `/openapi.json` y `health_path`; un balanceador termina TLS; Prometheus es el único sistema de métricas; por ahora solo local; deseables después del núcleo. | — |
 
 ## 11. Preguntas abiertas
@@ -752,3 +776,6 @@ No hay interfaz gráfica. Puntos de entrada:
 | 1.8 | 2026-10-19 | Detalle desde T-88 (aprobado por el usuario): en CA-01.10, el desempate entre dos `{…}` cuenta solo el texto antes de la primera `{` y después de la última `}`; contando el del medio, una ruta contenida en otra podía perder (`/x/{z}a` contra `/x/{a}-{b}-{c}`) y RN-29 dejaba guardarlas con distinta auth. |
 | 1.8 | 2026-10-19 | Detalle (decidido por el usuario): se responde la pregunta abierta 4: logs 30 días, trazas 7 días; Kubernetes como destino y Docker Compose en local. RNF-08 nombra la retención. |
 | 1.9 | 2026-10-19 | C-09 (H-81 de la decimosexta verificación): `HEAD` cuenta como `GET` al comparar métodos en RN-29; 400 `method override not allowed` ante headers de override de método o `_method` en la query de un POST. Se agregan CA-07.6 y S-39; cambian RN-29, CA-16.14 y CA-18.11. |
+| 1.9 | 2026-10-19 | Detalle (decidido por el usuario en la decimoctava verificación): S-39 anota como riesgo aceptado los nombres que PHP pliega a `_method` (H-89); no cambia CA-07.6. |
+| 2.0 | 2026-10-19 | C-10 (H-95 y H-96 de la decimoctava verificación): el breaker se define con una tabla de estados y transiciones (T1 a T13); decide antes de leer el body; en semiabierto hasta N = 1 probes, sea cual sea su body, con un solo intento y sin bufferizar; `REQUEST_DEADLINE_MS` corre desde que llega la request. Cambian CA-13.6, CA-14.1, CA-14.2, CA-14.3, CA-14.4, CA-14.5, RN-10 y RN-11; se agrega S-40. |
+| 2.1 | 2026-10-19 | C-11 (H-94 c de la decimoséptima verificación): 400 `url override not allowed` ante `X-Original-URL` o `X-Rewrite-URL`, en el mismo chequeo que CA-07.6. Se agrega CA-07.7; cambia S-39. |
