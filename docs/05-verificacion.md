@@ -130,7 +130,7 @@ Ningún revisor ejecutó comandos; confirmé yo cada hallazgo con tests temporal
 | H-88 | — | Cerrado por B-36 (400 con `post` y `Post` contra el compose) |
 | H-90, H-94 b | — | Cerrados por B-37 (compose e integración) |
 | H-89 | Medio | Riesgo aceptado por el usuario y anotado en S-39 |
-| H-94 c | Bajo | Sigue: espera la decisión del usuario |
+| H-94 c | Bajo | Decidido después de esta verificación: C-11 (400 `url override not allowed`), tarea T-93 |
 | H-91, H-92, H-93, H-94 a | Medio/Bajo | Siguen; van a la v1.1 |
 | H-82, H-83, H-84, H-85, H-86 a–e | Medio/Bajo | Siguen; van a la v1.1 |
 | H-73, H-74 | Medio | Siguen; van con H-84 a la v1.1 |
@@ -153,12 +153,12 @@ Ningún revisor ejecutó comandos; confirmé yo cada hallazgo con tests temporal
 
 | Hallazgo | Severidad | Decisión |
 |---|---|---|
-| H-95 + H-96 | Alto (❌ de CA-14.2) / Medio | `/cambio` de CA-14.2 en una sesión nueva (no se agrega B-38) |
+| H-95 + H-96 | Alto (❌ de CA-14.2) / Medio | C-10: tabla de estados del breaker (T-91, v1.0); riesgo residual en S-40 y tasa mínima de body en la v1.1 (T-92) |
 | H-89 | Medio | Riesgo aceptado, anotado en S-39 (los upstreams ya tienen que tener el override desactivado) |
-| H-94 c | Bajo | Sigue pendiente de decisión |
+| H-94 c | Bajo | C-11: 400 ante `X-Original-URL` y `X-Rewrite-URL` (T-93, v1.0) |
 | H-97, H-98, H-99 | Bajo/Medio | v1.1 |
 
-Para volver a APTO: el `/cambio` de CA-14.2 y su implementación, y una nueva `/verificar`.
+Para volver a APTO: T-91 (C-10) y T-93 (C-11) hechas, y una nueva `/verificar`.
 
 **Condiciones de entrega:**
 - Se levanta la de la decimoséptima para `post` en minúsculas (B-36) y para el semiabierto retenido por POST lentos (B-35).
