@@ -1,7 +1,7 @@
 # Plan de tareas — API Gateway
 
-> Estado: APROBADO | Versión: 1.4 | Fecha: 2026-10-18
-> Basado en: 02-spec.md v1.5 · 03-arquitectura.md v1.5
+> Estado: APROBADO | Versión: 1.5 | Fecha: 2026-10-19
+> Basado en: 02-spec.md v1.6 · 03-arquitectura.md v1.6
 
 **Progreso:** 89 / 111 tareas (T y B)
 
@@ -752,12 +752,12 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Hecho cuando: test del caso `"/"` en alta y en re-register; ninguna fila con `public_prefix = ''`.
   - Depende de: —
 
-- [!] **T-77** — Credencial de `register` atada al servicio · M
-  - Qué (H-29): hoy el único token `register` puede re-registrar cualquier nombre con otro `upstream_url` o reactivar un servicio desactivado a mano. La duodécima verificación lo subió a Alto: además puede registrar un servicio nuevo con el `public_prefix` de otro (RN-27 lo acepta como canary) y llevarse parte de su tráfico con `Authorization` y `X-API-Key`; un token por servicio no lo cierra, hace falta que un canary entre servicios distintos lo habilite un `admin`. Cambia RN-07 y la arquitectura §seguridad ("`register` es de confianza"), así que primero va por `/cambio`; opciones: token por servicio, o que `register` no cambie `upstream_url` de un servicio existente sin `admin`.
-  - Cubre: lo que defina el `/cambio`
-  - Archivos: lo que defina el `/cambio`
-  - Hecho cuando: `/cambio` aprobado y sus CA con test.
-  - Depende de: `/cambio` (bloqueada hasta entonces)
+- [ ] **T-77** — Límites del rol `register` · M · C-06
+  - Qué (H-29): `catalog.Register` recibe si el actor es `admin` (el handler de admin ya lo conoce). Con el token `register`, en la transacción y antes de RN-27: `upstream_url` distinto del guardado → 403 `forbidden: upstream_url change needs admin`; servicio con `deactivated_by = manual` → 403 `forbidden: service deactivated by an admin`; servicios con los que se superpone (las superposiciones que acepta RN-27, con la misma comparación) antes y después del registro, y uno nuevo → 403 `forbidden: canary with service "<nombre>" needs admin`. Nuevo `catalog.ErrForbidden`, que admin traduce a 403 y audita (D-15). Con `ADMIN_TOKEN`, sin cambios. Actualizar el README donde explica el canary de fuente §9.5 (el primer registro de la v2 lo hace un admin).
+  - Cubre: CA-16.5, CA-16.9, CA-16.10, CA-16.11, CA-16.12, RN-07, RN-27, RN-28
+  - Archivos: `internal/catalog/register.go` y su chequeo de RN-27, `internal/admin/register.go` (o donde se llama a `Register`), `README.md`, tests de integración de `catalog` y `admin`
+  - Hecho cuando: integración con base real: un test por CA nuevo, con `register` (403, sin cambios en `services`/`routes` y fila `denied` en `audit_log`) y con `ADMIN_TOKEN` (pasa). El intruso de H-29 (`intruder` con el `public_prefix` de `echo`) da 403 con `register`. La v2 de un canary registrada primero por admin se re-registra con `register` sin 403. Un servicio desactivado por `health` se reactiva con `register`.
+  - Depende de: —
 
 - [ ] **T-78** — Tope de operaciones por spec e inserción en lote · S · [P]
   - Qué (H-30): tope de operaciones por `openapi.json` (supuesto: 1 000, constante con nombre) → 502 `registration failed: too many operations`; `insertDiscovered` con un solo `INSERT … SELECT … unnest($2::text[], $3::text[]) ON CONFLICT DO NOTHING`.
@@ -913,3 +913,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.3 | 2026-10-18 | Detalle: duodécima `/verificar` (NO APTO): se agregan B-23 (H-31), B-24 (H-32), B-25 (H-33), B-26 (H-36), T-81 (H-41) y T-82 (H-40); T-77 suma la toma de tráfico por canary (H-29 a Alto); nueva condición de entrega hasta B-23 y B-25. |
 | 1.3 | 2026-10-18 | Detalle: decimotercera `/verificar` (NO APTO): se agregan B-27 (H-48, H-49, H-52) y B-28 (H-51); se corrige el progreso (H-56); nueva condición de entrega hasta el `/cambio` de H-50. |
 | 1.4 | 2026-10-18 | C-05: se agrega T-83 (Fase 8, H-50); notas en T-08, T-15 y T-50; referencia a spec v1.5 y arquitectura v1.5. |
+| 1.5 | 2026-10-19 | C-06: T-77 se desbloquea y se reescribe (límites del rol `register`, H-29); referencia a spec v1.6 y arquitectura v1.6. |

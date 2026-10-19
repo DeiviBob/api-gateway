@@ -1,6 +1,6 @@
 # Especificación — API Gateway
 
-> Estado: APROBADO | Versión: 1.5 | Fecha: 2026-10-18
+> Estado: APROBADO | Versión: 1.6 | Fecha: 2026-10-19
 > Basada en: 01-relevamiento.md v1.0 · Fuente: `docs/fuente/especificacion-api-gateway.md` (cita como "fuente §n")
 
 ## 1. Resumen
@@ -267,11 +267,14 @@ Origen: Registro (fuente §8 register) · Prioridad: Debe
 - **CA-16.2** — Dado que falta `name` o `upstream_url`, entonces 400 `name and upstream_url are required`.
 - **CA-16.3** — Dado los opcionales `public_prefix`, `health_path` (default `/health`), `api_version` (default `v1`), `cb_max_failures` (5), `cb_cooldown_seconds` (30), `health_fail_threshold` (3), `initial_weight` (100) y los deseables `validate_requests` (false) y `tls_profile`, cuando se registra, entonces se guardan en el servicio (`initial_weight` solo se usa al crear rutas, CA-17.8).
 - **CA-16.4** — Dado `public_prefix` que no empieza con `/`, `initial_weight` fuera de 0–100 o enteros negativos, entonces 400 con el campo inválido. Un `/` final del prefijo se quita al guardar.
-- **CA-16.5** — Dado un `name` existente, cuando se registra de nuevo, entonces se actualizan todos los campos enviados, queda activo (sea `manual` o `health`) y se renueva `registered_at`.
+- **CA-16.5** — Dado un `name` existente, cuando se registra de nuevo, entonces se actualizan todos los campos enviados, queda activo y se renueva `registered_at`. Con el token `register` valen además los límites de RN-28 (CA-16.10 a CA-16.12); con `ADMIN_TOKEN` se reactiva aunque la desactivación sea `manual` (C-06).
 - **CA-16.6** — Dado `auto_discover: false`, entonces solo se actualiza el servicio; sus rutas se gestionan con HU-18.
 - **CA-16.7** — Dado `version` en el body e `info.version` en el OpenAPI, cuando difieren, entonces gana el del body; si falta, el del spec.
 - **CA-16.8** — Dado un registro exitoso, entonces la tabla se reconstruye antes de responder y queda en auditoría.
-- **CA-16.9** — Dado un `register` cuyo `public_prefix` o rutas descubiertas quedan anidados con rutas de otro servicio (RN-27: `/api/v1/orders/admin` bajo `/api/v1/orders`, o `/` con cualquiera), entonces 409 `route conflicts with service "<nombre>"` y no cambia nada (RN-16). Un prefijo idéntico se acepta (canary, fuente §9.5) (C-04).
+- **CA-16.9** — Dado un `register` cuyo `public_prefix` o rutas descubiertas quedan anidados con rutas de otro servicio (RN-27: `/api/v1/orders/admin` bajo `/api/v1/orders`, o `/` con cualquiera), entonces 409 `route conflicts with service "<nombre>"` y no cambia nada (RN-16). Un prefijo idéntico se acepta (canary, fuente §9.5) (C-04); con el token `register`, solo si esa superposición ya existía (CA-16.12).
+- **CA-16.10** — *Seguridad.* Dado el token `register` y un `name` existente, cuando el `upstream_url` enviado difiere del guardado, entonces 403 `forbidden: upstream_url change needs admin` y no cambia nada; con `ADMIN_TOKEN`, se acepta (H-29, C-06).
+- **CA-16.11** — *Seguridad.* Dado el token `register` y un servicio desactivado con `deactivated_by = manual`, cuando se re-registra, entonces 403 `forbidden: service deactivated by an admin` y no cambia nada; uno desactivado por `health` se reactiva (RN-07, C-06).
+- **CA-16.12** — *Seguridad.* Dado el token `register`, cuando el registro deja alguna ruta del servicio superpuesta con una de otro servicio (las que RN-27 acepta: prefijo estático idéntico, o el anidado exceptuado) y esa superposición con ese servicio no existía antes, entonces 403 `forbidden: canary with service "<nombre>" needs admin` y no cambia nada. Con `ADMIN_TOKEN` se acepta; desde ahí, los re-registros de la v2 con `register` pasan porque la superposición ya existía (fuente §9.5, H-29, C-06).
 
 ### HU-17 — Auto-descubrimiento desde OpenAPI
 Como **servicio**, quiero que mis rutas se creen desde mi OpenAPI con `x-gateway-*`, para declararlas junto al código.
@@ -559,7 +562,7 @@ Origen: Deseables (fuente §13) · Prioridad: Debería
 | RN-04 | **Estado local:** circuit breaker, expulsión pasiva y presupuesto de reintentos son locales a cada instancia. |
 | RN-05 | **Estado compartido (Redis):** contadores de rate limit, caché de API keys, caché de respuestas, lock del poller y salud por instancia. |
 | RN-06 | **Actor de auditoría:** `admin`, `readonly`, `register`, `health-poller` o `anonymous` (401). Nunca el token. |
-| RN-07 | **Desactivación:** `deactivated_by` ∈ {`manual`, `health`}. El poller solo reactiva `health`; re-registrar reactiva cualquiera. |
+| RN-07 | **Desactivación:** `deactivated_by` ∈ {`manual`, `health`}. El poller solo reactiva `health`; re-registrar con `register` reactiva solo `health`, y con `ADMIN_TOKEN`, cualquiera (C-06). |
 | RN-08 | **Rutas descubiertas vs manuales:** `source` ∈ {`openapi`, `manual`}; el descubrimiento solo toca `openapi`, respeta `pinned_fields` y nunca pisa una manual. |
 | RN-09 | **Identidad:** el gateway elimina `X-User-ID` y `X-User-Scopes` del cliente antes de cualquier filtro. |
 | RN-10 | **Reintentos:** solo métodos idempotentes (o error antes de enviar); máximo 20 % de las requests de los últimos 10 s por servicio y por instancia; y solo si la request no tiene body o declara `Content-Length` ≤ 1 MB (1 048 576 bytes); si no, un solo intento (C-01). |
@@ -578,7 +581,8 @@ Origen: Deseables (fuente §13) · Prioridad: Debería
 | RN-23 | **Formato de 401 público:** `unauthorized: <motivo>` para todo fallo de autenticación; 403 de scopes: `unauthorized: insufficient scopes`. |
 | RN-24 | **Extensiones OpenAPI:** `x-gateway-auth` (`jwt`), `x-gateway-scopes` ([]), `x-gateway-rate-limit` (0), `x-gateway-timeout` (5000), `x-gateway-filters` ([]); deseables: `x-gateway-host` (ninguno), `x-gateway-canary-match` (ninguno), `x-gateway-ip-allow` ([]), `x-gateway-ip-deny` ([]), `x-gateway-cache` (false). Entre paréntesis, el valor si falta. |
 | RN-25 | **Path:** se normaliza (`.`, `..`, `//`) antes de enrutar; `%2F`/`%2E` codificados, `;` y `\` sin codificar, `%5C` y `%00` → 400 (C-03). El upstream recibe el path normalizado. |
-| RN-27 | **Prefijos entre servicios:** el prefijo estático (RN-01) de una ruta no puede quedar dentro del de una ruta de otro servicio, ni al revés, en límite de segmento; un prefijo idéntico sí (canary), y también el anidado cuando el servicio con el prefijo más corto tiene además el más profundo (canary con el mismo spec: compiten por peso). Se compara solo el prefijo, contra todos los servicios (S-33, S-34) (C-04). |
+| RN-27 | **Prefijos entre servicios:** el prefijo estático (RN-01) de una ruta no puede quedar dentro del de una ruta de otro servicio, ni al revés, en límite de segmento; un prefijo idéntico sí (canary), y también el anidado cuando el servicio con el prefijo más corto tiene además el más profundo (canary con el mismo spec: compiten por peso). Se compara solo el prefijo, contra todos los servicios (S-33, S-34) (C-04). Con el token `register`, una superposición nueva entre servicios necesita admin (RN-28). |
+| RN-28 | **Límites del rol `register`** (C-06, H-29): en `POST /gateway/register` con el token `register`, un re-registro no cambia el `upstream_url` guardado (CA-16.10), no reactiva una desactivación `manual` (CA-16.11) y no abre una superposición nueva con otro servicio (CA-16.12); cada caso da 403 y no cambia nada. Con `ADMIN_TOKEN`, `register` no tiene estos límites. Los 403 se auditan (RN-14). |
 | RN-26 | **Excepciones de streaming:** WebSocket y gRPC quedan exentos del timeout de escritura y de `REQUEST_DEADLINE_MS`; en gRPC, `timeout_ms` solo cuenta hasta recibir los headers de respuesta y no se reintenta después de enviar (S-21). |
 
 ## 7. Requisitos no funcionales
@@ -676,7 +680,7 @@ No hay interfaz gráfica. Puntos de entrada:
 | S-08 | Redis caído al arrancar: arranca degradado, reintenta en segundo plano, `/readyz` 200. Los avisos van por PostgreSQL (arquitectura D-05), así que la propagación no depende de Redis. | CA-26.2 |
 | S-09 | Sin Redis el poller no corre y el balanceo usa el último estado leído; sin dato, la instancia se considera sana. | CA-15.8 |
 | S-10 | Tokens de administración ≥ 32 caracteres y distintos entre sí; `JWT_SECRET` ≥ 32 bytes. | CA-27.3 |
-| S-11 | `register` acepta `health_path`, `api_version` e `initial_weight` (default 100) para que el canary de fuente §9.5 pueda registrar la v2 con peso 0. | CA-16.3, 17.8 |
+| S-11 | `register` acepta `health_path`, `api_version` e `initial_weight` (default 100) para que el canary de fuente §9.5 pueda registrar la v2 con peso 0. Desde C-06, el primer registro de la v2 lo hace un admin con `ADMIN_TOKEN` (CA-16.12); los siguientes, la v2 con su token `register`. | CA-16.3, 17.8 |
 | S-12 | **Decidido por el usuario:** una API key con `service_id` solo sirve para las rutas de ese servicio (otro → 403 `unauthorized: API key not allowed for this service`, se chequea antes que los scopes); sin `service_id`, vale para todos según sus scopes. | CA-09.8, 09.9, RN-12 |
 | S-13 | Extensiones `x-gateway-*` inválidas hacen fallar el registro con 502; una operación que choca con una ruta manual del mismo servicio no se crea (WARN). | CA-17.6, 17.9 |
 | S-14 | Tolerancia de ±2 puntos en el reparto por peso con 10 000 requests. | CA-02.1 |
@@ -728,3 +732,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 1.4 | 2026-10-17 | Aclaración de RN-27 en T-73 (decidida con el usuario): un anidado no es conflicto si el servicio con el prefijo más corto también tiene el más profundo; sin esto, un canary con el mismo spec daba 409, contra CA-16.9. |
 | 1.4 | 2026-10-18 | Corrección de detalle desde `/arreglar` B-19 (H-01 de la novena verificación): CA-18.10 nombra también el `DELETE`, que RN-27 ya prohibía (un borrado no puede dejar un anidado). |
 | 1.5 | 2026-10-18 | C-05 (H-50 de la decimotercera verificación): el patrón se compara por segmentos y el peso solo reparte entre rutas del mismo patrón; la ruta más específica por path decide y, si no acepta el método, 404. Cambian HU-01, CA-01.3, CA-01.5, HU-02, CA-02.1, CA-34.1, RN-01 y RN-02; se agregan CA-01.9 a CA-01.11 y S-36. |
+| 1.6 | 2026-10-19 | C-06 (H-29): límites del rol `register`. Se agregan RN-28 y CA-16.10 a CA-16.12; cambian CA-16.5, CA-16.9, RN-07, RN-27 y S-11. |

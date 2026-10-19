@@ -1,7 +1,7 @@
 # Arquitectura — API Gateway
 
-> Estado: APROBADO | Versión: 1.5 | Fecha: 2026-10-18
-> Basada en: 02-spec.md v1.5 · Fuente: `docs/fuente/especificacion-api-gateway.md`
+> Estado: APROBADO | Versión: 1.6 | Fecha: 2026-10-19
+> Basada en: 02-spec.md v1.6 · Fuente: `docs/fuente/especificacion-api-gateway.md`
 
 ## 1. Resumen de la solución
 
@@ -255,7 +255,7 @@ Las respuestas de error son texto plano (RN-21). Errores comunes: 401 (CA-24.1),
 
 | Método | Ruta | Entrada | Salida | Errores propios | HU |
 |---|---|---|---|---|---|
-| POST | `/gateway/register` | `name`, `upstream_url` + opcionales de CA-16.3 | 201 `{status, routes}` | 400 campos; 409 `route conflicts with service "<nombre>"` (RN-27); 502 `registration failed: …` | 16, 17 |
+| POST | `/gateway/register` | `name`, `upstream_url` + opcionales de CA-16.3 | 201 `{status, routes}` | 400 campos; 403 por los límites de `register` (RN-28); 409 `route conflicts with service "<nombre>"` (RN-27); 502 `registration failed: …` | 16, 17 |
 | GET | `/gateway/routes` | — | 200 `[ruta]` (desde la tabla en memoria) | — | 18 |
 | POST | `/gateway/routes` | `service_name`, `path_pattern` + campos de ruta | 201 ruta | 400 campo; 409 `route already exists`; 409 `route conflicts with service "<nombre>"` (RN-27); 404 `service "<nombre>" not found` | 18 |
 | PATCH | `/gateway/routes/{id}` | subconjunto de campos | 200 ruta | 400 `field "<campo>" is not editable`; 404; 409 | 18 |
@@ -338,7 +338,8 @@ El listener usa una conexión dedicada del pool. Al reconectar, recarga ambas co
 - **Suplantación:** se borran `X-User-ID` y `X-User-Scopes` del cliente (RN-09). `X-Forwarded-For` y `-Proto` solo se toman en cuenta si la conexión viene de `TRUSTED_PROXIES`.
 - **Smuggling:** el servidor de Go rechaza requests con CL/TE ambiguos y el proxy quita los headers hop-by-hop.
 - **Prefijos entre servicios (RN-27, C-04):** `catalog` rechaza con `ErrConflict` (409) una ruta cuyo prefijo estático queda anidado con el de otro servicio, en `Register` y en el alta y edición de rutas, con un solo chequeo compartido dentro de la transacción y después del `UPDATE config_state` (S-35). Riesgo aceptado: otro servicio con el mismo prefijo exacto entra al reparto por peso con su `initial_weight`; el rol `register` es de confianza, como en el SSRF.
-- **SSRF en `register`:** el gateway hace GET a la `upstream_url` que le mandan. Se acepta porque solo lo pueden llamar los roles `register`/`admin`, que son de confianza. Queda anotado como riesgo.
+- **Límites del rol `register` (RN-28, C-06):** el token `register` es uno solo para todos los servicios, así que no se confía en él para tocar lo ajeno. `catalog.Register` recibe si el actor es `admin`; si no, en la misma transacción y antes del chequeo de RN-27: rechaza un `upstream_url` distinto del guardado, no reactiva un `deactivated_by = manual` y compara los servicios con los que el servicio se superpone (las superposiciones que acepta RN-27) antes y después: uno nuevo da 403. Cada caso es un `catalog.ErrForbidden` con su texto, que admin responde con 403 y audita (D-15).
+- **SSRF en `register`:** el gateway hace GET a la `upstream_url` que le mandan. Se acepta porque solo lo pueden llamar los roles `register`/`admin`, y con `register` el `upstream_url` de un servicio existente ya no cambia (RN-28). Queda anotado como riesgo.
 - **TLS a upstreams (HU-38):** los perfiles se leen como archivos de `TLS_PROFILES_DIR/<perfil>/{ca.pem,cert.pem,key.pem}`. La clave privada nunca llega a la base, a los logs ni a la auditoría. No existe opción para saltar la verificación.
 - **Secretos:** solo en variables de entorno o `.env` (fuera de git). `.env.example` sin valores reales. El linter corre `gosec` y CI corre `govulncheck`.
 - **Datos personales:** se guardan `sub` o el nombre del consumidor en logs, trazas y auditoría. La IP no se registra en logs: solo aparece en claves de Redis durante 60 s. Retención: logs 30 días y trazas 7 días (D-20). La auditoría no se borra y su `actor` es un rol, no una persona.
@@ -564,3 +565,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.5 | 2026-10-18 | C-05: referencia a la spec v1.5; §4 describe la coincidencia por patrón, el grupo de peso por forma del patrón y el método después del patrón (H-50). |
 | 1.5 | 2026-10-19 | Detalle (T-83): `routing.Route` guarda `segs`, `trailing` y `shape`; el orden de la tabla es prefijo más largo → más segmentos → barra final → literal sobre `{…}` → forma, y el grupo de peso es la forma; de un `{` en adelante, el resto del segmento se ignora. |
 | 1.5 | 2026-10-19 | Detalle (T-81): pool de Postgres con `MaxConns` = `config.PostgresQueryConns` (10) + `PostgresListenConns` (2); `apikeys.Store.RunTouches` escribe `last_used_at` cada `config.LastUsedFlushInterval` (15 s) en un solo `UPDATE … FROM unnest` y al apagar, antes de cerrar el pool; el provider `apikey` rechaza sin lookup las claves que no son `gw_` + 64 hex (`apikeys.WellFormed`). |
+| 1.6 | 2026-10-19 | C-06: referencia a la spec v1.6; §9 suma los límites del rol `register` (`catalog.ErrForbidden`, 403) y la tabla de API suma el 403 en `register`. |
