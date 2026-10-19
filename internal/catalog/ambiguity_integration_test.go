@@ -164,6 +164,48 @@ func TestCA_17_9_HeadAndGetAreDifferentMethods(t *testing.T) {
 	wantAmbiguous(t, before, func() string { return snapshot(t, pool) }, err, `"/b/h" of service "b"`)
 }
 
+func TestCA_17_7_DuplicatesStoredBeforeC08KeepOneRoute(t *testing.T) {
+	// B-34 (H-80): two discovered routes of one pattern, stored before C-08. The spec keeps the one with its
+	// very pattern or else the oldest, whatever their ids, with its pinned fields; the other is deleted
+	// before the survivor takes the spec's pattern, which it may already hold.
+	const low, high = "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"
+	cases := []struct {
+		name, spec, keep, keepPattern string
+		older                         string // id of the route created first
+	}{
+		{"the one with the spec's pattern", "/r/{oid}", high, "/svc/r/{oid}", low},
+		{"the oldest", "/r/{x}", high, "/svc/r/{x}", high},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pool := dbtest.Start(t)
+			ctx := context.Background()
+			spec := newSpecServer(t, `{"paths":{"`+c.spec+`":{"get":{}}}}`)
+			r := catalog.NewRegistry(pool, 1<<20)
+			in := catalog.RegisterInput{Name: "svc", UpstreamURL: spec.URL, PublicPrefix: ptr("/svc")}
+			registerBy(t, pool, "admin", catalog.RegisterInput{Name: "svc", UpstreamURL: spec.URL, PublicPrefix: ptr("/svc"), AutoDiscover: ptr(false)})
+			for id, pattern := range map[string]string{low: "/svc/r/{id}", high: "/svc/r/{oid}"} {
+				created := "now()"
+				if id == c.older {
+					created = "now() - interval '1 day'"
+				}
+				_, err := pool.Exec(ctx, `INSERT INTO routes (id, service_id, source, path_pattern, upstream_url, upstream_urls,
+					allowed_methods, rate_limit_rpm, pinned_fields, created_at)
+					SELECT $1, id, 'openapi', $2, upstream_url, ARRAY[upstream_url], '{GET}', $3, $4, `+created+` FROM services`,
+					id, pattern, map[string]int{low: 11, high: 77}[id], map[string][]string{low: {}, high: {"rate_limit_rpm"}}[id])
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			syncRegister(t, r, in)
+			got := routesByKey(t, pool)
+			if g, ok := got["GET "+c.keepPattern]; len(got) != 1 || !ok || g.ID != c.keep || g.RPM != 77 || !slices.Equal(g.Pinned, []string{"rate_limit_rpm"}) {
+				t.Errorf("routes = %+v, want only %s with id %s and its pinned rate limit", got, c.keepPattern, c.keep)
+			}
+		})
+	}
+}
+
 func TestCA_17_7_RenamedPlaceholderKeepsTheRoute(t *testing.T) {
 	pool := dbtest.Start(t)
 	ctx := context.Background()
