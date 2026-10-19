@@ -72,6 +72,12 @@ curl -X DELETE localhost:9090/gateway/apikeys/<id> -H "Authorization: Bearer $AD
 
 Dos rutas con distinta auth (`auth_type` o `auth_scopes`) y algún método en común no pueden coincidir con el mismo path salvo que una esté contenida en la otra (`/users/me` en `/users/{id}`, `/r/{id}.pdf` en `/r/{id}`, `/x/{id}/orders` en `/x/{id}`): ahí gana la contenida. Si no, el alta, la edición o el `register` responden 409 `route is ambiguous with "<patrón>" of service "<nombre>"` y no cambia nada. Ejemplos: `/r/{id}` (`jwt`) y `/r/{a}.{b}` (`none`), que toman los mismos paths, o `/users/me` (`none`) y `/users/{id}/orders` (`jwt`), que se cruzan en `/users/me/orders`. Para corregirlo, igualá la auth de las dos rutas, separá sus métodos o cambiá un patrón para que contenga al otro. El texto entre dos `{…}` acepta cualquier cosa: `/r/{a}.{b}` no exige el punto.
 
+`HEAD` cuenta como `GET`: los servicios corren el handler de GET para un HEAD, así que `/r/{id}` `jwt` `[GET]` y `/r/{id}` `none` `[HEAD]` dan 409.
+
+### Override de método (400)
+
+El puerto público responde 400 `method override not allowed` ante `X-HTTP-Method-Override`, `X-HTTP-Method` o `X-Method-Override` (con cualquier valor) y ante `_method` en la query de un POST: la auth y la ruta se deciden por el método enviado, y un override cambiaría el que corre el servicio. El `_method` del body de un formulario no se inspecciona: **los servicios detrás del gateway tienen que tener el override de método desactivado** (`Rack::MethodOverride`, el `_method` de Laravel, `http_method_override` de Symfony).
+
 `CORS_ORIGINS` define los orígenes permitidos (`*` = cualquiera, sin credenciales) y `MAX_BODY_BYTES` el tamaño máximo del body.
 
 ## Resiliencia y métricas

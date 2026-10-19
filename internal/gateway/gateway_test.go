@@ -18,6 +18,7 @@ import (
 	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/config"
+	"github.com/deivi/api-gateway/internal/obs"
 	"github.com/deivi/api-gateway/internal/routing"
 )
 
@@ -300,6 +301,67 @@ func TestCA_07_4_LongPathIs414(t *testing.T) {
 		if c.code == http.StatusRequestURITooLong && (w.Body.String() != "uri too long\n" || got.URI != "") {
 			t.Errorf("414: body %q, upstream %q", w.Body.String(), got.URI)
 		}
+	}
+}
+
+func TestCA_07_6_MethodOverrideIs400(t *testing.T) {
+	url, got := upstream(t)
+	m := obs.NewMetrics(nil)
+	h, _ := newHandlerOpts(t, Options{Metrics: m}, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})
+	header := func(k, v string) func(*http.Request) {
+		return func(r *http.Request) { r.Header[k] = []string{v} } // as sent: no canonical form
+	}
+	cases := []struct {
+		name, method, target string
+		mutate               func(*http.Request)
+		code                 int
+	}{
+		{"X-HTTP-Method-Override", "POST", "/x", header("X-Http-Method-Override", "DELETE"), http.StatusBadRequest},
+		{"X-HTTP-Method", "POST", "/x", header("X-Http-Method", "DELETE"), http.StatusBadRequest},
+		{"X-Method-Override", "POST", "/x", header("X-Method-Override", "PUT"), http.StatusBadRequest},
+		{"on a GET", "GET", "/x", header("X-Http-Method-Override", "DELETE"), http.StatusBadRequest},
+		{"with any value", "POST", "/x", header("X-Http-Method-Override", "POST"), http.StatusBadRequest},
+		{"empty value", "POST", "/x", header("X-Http-Method-Override", ""), http.StatusBadRequest},
+		{"lowercase name", "POST", "/x", header("x-http-method-override", "DELETE"), http.StatusBadRequest},
+		{"underscores", "POST", "/x", header("X_HTTP_Method_Override", "DELETE"), http.StatusBadRequest},
+		{"before the path is normalized", "POST", "/a%2Fb", header("X-Http-Method-Override", "DELETE"), http.StatusBadRequest},
+		{"_method in the query of a POST", "POST", "/x?_method=DELETE", nil, http.StatusBadRequest},
+		{"_method among others", "POST", "/x?a=1&_method=DELETE&b=2", nil, http.StatusBadRequest},
+		{"_method without value", "POST", "/x?_method", nil, http.StatusBadRequest},
+		{"_method with an escaped name", "POST", "/x?%5Fmethod=DELETE", nil, http.StatusBadRequest},
+		// Not an override: the same names on a GET query, other parameters, other headers.
+		{"_method in the query of a GET", "GET", "/x?_method=DELETE", nil, http.StatusTeapot},
+		{"_method in the query of a PUT", "PUT", "/x?_method=DELETE", nil, http.StatusTeapot},
+		{"another parameter", "POST", "/x?x_method=1&_methods=1&method=1", nil, http.StatusTeapot},
+		{"_method in the value", "POST", "/x?a=_method", nil, http.StatusTeapot},
+		{"_METHOD is another name", "POST", "/x?_METHOD=DELETE", nil, http.StatusTeapot},
+		{"another header", "POST", "/x", header("X-Http-Method-Overrides", "DELETE"), http.StatusTeapot},
+	}
+	for _, c := range cases {
+		got.URI = ""
+		var mutate []func(*http.Request)
+		if c.mutate != nil {
+			mutate = append(mutate, c.mutate)
+		}
+		w := do(h, c.method, c.target, mutate...)
+		if w.Code != c.code {
+			t.Errorf("%s: %d %q, want %d", c.name, w.Code, w.Body.String(), c.code)
+		}
+		if c.code == http.StatusBadRequest && (w.Body.String() != "method override not allowed\n" || got.URI != "") {
+			t.Errorf("%s: body %q, upstream %q", c.name, w.Body.String(), got.URI)
+		}
+	}
+	if want := `gateway_requests_total{method="POST",service="unknown",status="400"}`; !strings.Contains(scrape(t, m), want) {
+		t.Errorf("missing %q", want)
+	}
+}
+
+func TestCA_07_6_LongPathIs414BeforeTheOverrideCheck(t *testing.T) {
+	url, _ := upstream(t)
+	h, _ := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})
+	w := do(h, "POST", "/"+strings.Repeat("a", config.MaxPathBytes), func(r *http.Request) { r.Header.Set("X-Http-Method-Override", "DELETE") })
+	if w.Code != http.StatusRequestURITooLong {
+		t.Errorf("%d %q", w.Code, w.Body.String())
 	}
 }
 

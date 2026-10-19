@@ -30,7 +30,7 @@ type BreakerParams struct {
 type Outcome int
 
 // Outcomes. Abandoned (the client went away) says nothing about the service: it counts neither way,
-// and a half-open probe that ends like that just frees the slot for the next request.
+// and a half-open probe that ends like that just frees its slot for the next request.
 const (
 	Success Outcome = iota
 	Failure
@@ -44,13 +44,14 @@ type Breakers struct {
 	m   map[string]*breaker
 }
 
+// maxProbes is how many half-open probes may be at the upstream at once: one (CA-14.2).
+const maxProbes = 1
+
 type breaker struct {
 	state       State
 	failures    int
 	lastFailure time.Time
-	probing     bool        // half-open: the single probe is in flight (CA-14.2)
-	pending     func() bool // the probe still waits for its client's body (B-30); nil if it has none
-	probe       uint64      // which grant is the current probe
+	probes      int // half-open: probes let through whose request to the upstream has not ended (B-33)
 	gen         uint64
 }
 
@@ -59,18 +60,11 @@ func NewBreakers(now func() time.Time) *Breakers {
 	return &Breakers{now: now, m: map[string]*breaker{}}
 }
 
-// Allow lets the request through or returns ErrOpen. done must be called once with the outcome; an
-// outcome that arrives after the breaker moved on (another request opened or closed it) is ignored.
+// Allow lets the request through or returns ErrOpen. done must be called once with the outcome, when the
+// request to the upstream has ended; an outcome that arrives after the breaker moved on (another request
+// opened or closed it) is ignored. Half-open, a probe holds its slot until its own done, whatever its
+// client does meanwhile: no other request takes it over (B-33).
 func (bs *Breakers) Allow(serviceID string, p BreakerParams) (done func(Outcome), err error) {
-	return bs.AllowPending(serviceID, p, nil)
-}
-
-// AllowPending is Allow for a request with a body: pending reports whether the upstream transport is
-// waiting for the client to send it. A half-open probe in that state says nothing about the service yet, so
-// the next request without body may take its slot over instead of getting 503; one with a body may not, or
-// they would take over in turn and all reach the upstream (B-32). The old probe's outcome still counts if
-// it comes first (B-30).
-func (bs *Breakers) AllowPending(serviceID string, p BreakerParams, pending func() bool) (done func(Outcome), err error) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	b := bs.m[serviceID]
@@ -84,32 +78,29 @@ func (bs *Breakers) AllowPending(serviceID string, p BreakerParams, pending func
 			return nil, ErrOpen
 		}
 		b.to(HalfOpen)
-		b.probing = true
 	case HalfOpen:
-		if b.probing && (pending != nil || b.pending == nil || !b.pending()) {
+		if b.probes >= maxProbes {
 			return nil, ErrOpen
 		}
-		b.probing = true
 	}
 	if b.state == HalfOpen {
-		b.probe++
-		b.pending = pending
+		b.probes++
 	}
-	gen, probe := b.gen, b.probe
-	return func(o Outcome) { bs.report(b, gen, probe, o, p) }, nil
+	gen := b.gen
+	return func(o Outcome) { bs.report(b, gen, o, p) }, nil
 }
 
-func (bs *Breakers) report(b *breaker, gen, probe uint64, o Outcome, p BreakerParams) {
+func (bs *Breakers) report(b *breaker, gen uint64, o Outcome, p BreakerParams) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
-	if gen != b.gen {
+	if gen != b.gen { // a grant of the same generation while half-open is a probe
 		return
+	}
+	if b.state == HalfOpen {
+		b.probes--
 	}
 	switch {
 	case o == Abandoned:
-		if probe == b.probe { // a probe taken over must not free the slot of the one that took it
-			b.probing, b.pending = false, nil
-		}
 	case b.state == HalfOpen && o == Success:
 		b.to(Closed) // CA-14.3
 	case b.state == HalfOpen:
@@ -128,7 +119,7 @@ func (bs *Breakers) report(b *breaker, gen, probe uint64, o Outcome, p BreakerPa
 
 // to changes state and invalidates the outcomes of requests let through before.
 func (b *breaker) to(s State) {
-	b.state, b.failures, b.probing, b.pending = s, 0, false, nil
+	b.state, b.failures, b.probes = s, 0, 0
 	b.gen++
 }
 

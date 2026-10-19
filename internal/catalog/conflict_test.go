@@ -88,3 +88,25 @@ func TestRN_27_ConflictingUnderAMidSegmentPlaceholder(t *testing.T) {
 		}
 	}
 }
+
+func TestRN_29_HeadCountsAsGet(t *testing.T) {
+	cases := []struct {
+		a, b []string
+		want bool
+	}{
+		{[]string{"GET"}, []string{"HEAD"}, true}, // C-09: a HEAD runs the GET handler upstream
+		{[]string{"HEAD"}, []string{"GET"}, true},
+		{[]string{"head"}, []string{"get"}, true},
+		{[]string{"HEAD"}, []string{"GET", "PUT"}, true},
+		{[]string{"HEAD"}, []string{"HEAD"}, true},
+		{[]string{"HEAD"}, nil, true}, // an empty list takes every method
+		{[]string{"HEAD"}, []string{"POST"}, false},
+		{[]string{"GET"}, []string{"POST"}, false},
+		{[]string{"PUT"}, []string{"DELETE"}, false},
+	}
+	for _, c := range cases {
+		if got := shareMethod(c.a, c.b); got != c.want {
+			t.Errorf("shareMethod(%v, %v) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
