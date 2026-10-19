@@ -45,6 +45,10 @@ func TestCA_18_2_InvalidFields(t *testing.T) {
 		{"path_pattern", func(in *RouteInput) { in.PathPattern = "/orders/id}" }},
 		{"path_pattern", func(in *RouteInput) { in.PathPattern = "/orders/{a{b}}" }},
 		{"path_pattern", func(in *RouteInput) { in.PathPattern = "/orders/{a/b}" }},
+		{"path_pattern", func(in *RouteInput) { in.PathPattern = "/x//" }}, // C-08 (H-72): it took /x/ and /x/1 from /x
+		{"path_pattern", func(in *RouteInput) { in.PathPattern = "/a//b" }},
+		{"path_pattern", func(in *RouteInput) { in.PathPattern = "/a/./b" }},
+		{"path_pattern", func(in *RouteInput) { in.PathPattern = "/a/../b" }},
 		{"auth_type", func(in *RouteInput) { in.AuthType = "basic" }},
 		{"auth_type", func(in *RouteInput) { in.AuthType = "JWT" }},
 		{"weight", func(in *RouteInput) { in.Weight = 101 }},

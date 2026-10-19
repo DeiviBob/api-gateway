@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -123,7 +124,7 @@ func discover(ctx context.Context, client *http.Client, upstreamURL string, maxB
 	for _, path := range slices.Sorted(maps.Keys(spec.Paths)) {
 		item := spec.Paths[path]
 		// OpenAPI paths start with "/"; without it the key would extend the prefix (/api + x = /apix).
-		if !strings.HasPrefix(path, "/") || !validBraces(path) { // C-07
+		if !strings.HasPrefix(path, "/") || !validBraces(path) || !cleanSegments(path) { // C-07, C-08
 			return nil, "", discoveryError(fmt.Sprintf("invalid path %q", path))
 		}
 		for _, key := range slices.Sorted(maps.Keys(item)) {
@@ -140,11 +141,13 @@ func discover(ctx context.Context, client *http.Client, upstreamURL string, maxB
 		}
 	}
 	slices.SortFunc(routes, func(a, b DiscoveredRoute) int {
-		return strings.Compare(a.PathPattern+" "+a.Method, b.PathPattern+" "+b.Method)
+		return cmp.Or(strings.Compare(PatternShape(a.PathPattern)+" "+a.Method, PatternShape(b.PathPattern)+" "+b.Method),
+			strings.Compare(a.PathPattern, b.PathPattern))
 	})
-	// "get" and "GET" are one operation; with two sets of extensions neither can win.
+	// "get" and "GET" are one operation, and so are /x/{id} and /x/{oid}/ (CA-02.1, C-08): with two sets of
+	// extensions neither can win, and the weight would split their auth.
 	for i := 1; i < len(routes); i++ {
-		if a, b := routes[i-1], routes[i]; a.PathPattern == b.PathPattern && a.Method == b.Method {
+		if a, b := routes[i-1], routes[i]; PatternShape(a.PathPattern) == PatternShape(b.PathPattern) && a.Method == b.Method {
 			return nil, "", discoveryError(fmt.Sprintf("duplicate operation %s %s", b.Method, b.PathPattern))
 		}
 	}

@@ -88,7 +88,7 @@ func (in *RegisterInput) validate() error {
 		}
 	}
 	if p := in.PublicPrefix; p != nil {
-		if !strings.HasPrefix(*p, "/") {
+		if !strings.HasPrefix(*p, "/") || !cleanSegments(*p) || strings.ContainsAny(*p, "{}") { // C-08
 			return validationError("invalid public_prefix")
 		}
 		*p = strings.TrimSuffix(*p, "/")
@@ -128,7 +128,7 @@ func validUpstreamURL(s string) bool {
 func validHealthPath(s string) bool {
 	_, err := url.PathUnescape(s)
 	clean := path.Clean(s) // a trailing "/" stays: JoinPath keeps it too
-	return strings.HasPrefix(s, "/") && err == nil && (clean == s || clean+"/" == s) && !strings.ContainsFunc(s, func(c rune) bool {
+	return strings.HasPrefix(s, "/") && err == nil && (clean == s || clean+"/" == s) && cleanSegments(s) && !strings.ContainsFunc(s, func(c rune) bool {
 		return c < ' ' || c == 0x7f || strings.ContainsRune(`@?#\`, c)
 	})
 }
@@ -265,6 +265,9 @@ func (r *Registry) Register(ctx context.Context, in RegisterInput, actor, reques
 			}
 		}
 		if err := conflictWith(own, others); err != nil {
+			return err
+		}
+		if err := checkAmbiguity(ctx, tx, id, ""); err != nil {
 			return err
 		}
 		res.AuditID, err = audit.Write(ctx, tx, audit.Entry{

@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.8 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v1.8 · 03-arquitectura.md v1.8
 
-**Progreso:** 103 / 121 tareas (T y B)
+**Progreso:** 104 / 121 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -871,7 +871,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
     - De paso: `TestCA_26_5_ShutdownLetsA10sRequestFinish` miraba el puerto público una sola vez, justo cuando `/readyz` ya daba 503 pero el listener todavía no cerraba (falló una vez). Ahora espera hasta 2 s.
     - Sin atajos `ponytail:`.
 
-- [ ] **T-88** — Rutas ambiguas con distinta auth y patrones limpios · L · C-08
+- [x] **T-88** — Rutas ambiguas con distinta auth y patrones limpios · L · C-08
   - Qué (H-68, H-70, H-72, H-75 b):
     - `catalog/pattern.go`: `contains(a, b)` y `overlaps(a, b)` por segmentos (RN-29), sobre los segmentos ya parseados de `routing`/`PatternShape`, sin regex.
     - `checkAmbiguity` junto a `checkPrefixConflicts` (misma transacción, después de `bumpVersion`, S-35): compara las rutas del servicio que se escribe con las de todos los servicios, activos o no; dos ambiguas o de la misma forma, con algún método en común y distinto `auth_type` o `auth_scopes` (como conjunto) → `ErrConflict` 409 `route is ambiguous with "<patrón>" of service "<nombre>"`. En POST/PATCH de rutas (CA-18.11) y en `Register` (CA-16.14), con cualquier token. DELETE no.
@@ -888,6 +888,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
     - Los tests de T-83/T-84 siguen en verde (sus ejemplos son contenidos) y los que armaban rutas ambiguas con distinta auth se ajustan.
     - Las mutaciones de `contains` (prefijo, sufijo, cantidad de segmentos) y de "algún método en común" dan rojo.
   - Depende de: —
+  - Nota: `catalog/pattern.go` exporta `Segments`/`Segment` (con `Matches`), que `routing` usa para coincidir, y suma `cleanSegments`, `within`, `meets`, `contains` y `ambiguous` (incluye la misma forma, que reparte por peso). `checkAmbiguity` (en `conflict.go`) corre después de `checkPrefixConflicts` en POST/PATCH y en `Register`; la ruta que se escribe se compara primero, así el 409 nombra la otra. Con el OK del usuario se corrigió el desempate de CA-01.10: `lits` cuenta solo el texto antes de la primera `{` y después de la última `}`, para que la ruta contenida gane siempre (`/x/{z}a` contra `/x/{a}-{b}-{c}`); cambió un caso de S-37 en `table_test.go`. `syncDiscovered` carga todas las rutas del servicio: salta con WARN las operaciones con la forma de una manual y algún método en común, identifica las descubiertas por forma y métodos, actualiza su `path_pattern` (salvo que esté fijado) y borra las duplicadas de antes de C-08; el `ON CONFLICT DO NOTHING` del insert quedó inalcanzable y se sacó. `discover` ordena y detecta duplicados por forma y método. Ningún test anterior cambió de resultado. Mutaciones en rojo (11, con `-overlay`): `within` sin prefijo o sin sufijo, `contains` sin el largo, `meets` sin sufijo (hizo falta el caso `/f/{n}.json`–`/f/{n}.xml`), `shareMethod` siempre true, sin comparar scopes, `Register` sin el chequeo, sync por patrón literal en manuales y en la clave, duplicados literales en el discovery, y `route.go` anterior o contando solo `Lit`. `BenchmarkLookup1000`: 4,5 µs/op, 0 allocs. README: rutas ambiguas. Sin atajos `ponytail:`.
 
 - [x] **T-89** — Topes de path y headers en el puerto público · S · [P] · C-08
   - Qué (H-71): constantes `MaxPathBytes` = 8 192 y `PublicMaxHeaderBytes` = 64 KiB en `config`, junto a `PublicReadTimeout`. Si el path crudo (sin la query) supera 8 192 bytes → 414 `uri too long` antes de `Normalize`, sin lookup ni upstream, con log y métrica como cualquier respuesta (CA-07.4). `http.Server.MaxHeaderBytes` del puerto público (CA-07.5, 431 de `net/http`).

@@ -135,3 +135,53 @@ func loadPrefixes(ctx context.Context, tx pgx.Tx, serviceID string) (map[string]
 	}
 	return own, others, nil
 }
+
+// policyRoute is what RN-29 compares of a route.
+type policyRoute struct {
+	service, pattern string
+	mine             bool
+	methods, scopes  []string
+	auth             AuthType
+	segs             []Segment
+}
+
+// checkAmbiguity refuses two routes that some path matches, neither strictly inside the other, with a
+// method in common and another auth_type or auth_scopes: the priority of CA-01.10, or the weight for the
+// same shape, would choose their auth (RN-29, C-08). It compares the routes of the service with those of
+// every service, active or not, after bumpVersion (S-35); ambiguities between other services are not its
+// write's. The written route, if any (routeID, "" for a register), comes first, so the error names the other.
+func checkAmbiguity(ctx context.Context, tx pgx.Tx, serviceID, routeID string) error {
+	rows, err := tx.Query(ctx, `SELECT s.name, r.path_pattern, r.service_id = $1, r.allowed_methods, r.auth_scopes, r.auth_type
+		FROM routes r JOIN services s ON s.id = r.service_id ORDER BY r.service_id <> $1, r.id::text <> $2, s.name, r.path_pattern, r.id`, serviceID, routeID)
+	if err != nil {
+		return fmt.Errorf("catalog: load routes for RN-29: %w", err)
+	}
+	routes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (policyRoute, error) {
+		var r policyRoute
+		err := row.Scan(&r.service, &r.pattern, &r.mine, &r.methods, &r.scopes, &r.auth)
+		r.segs = Segments(r.pattern)
+		slices.Sort(r.scopes)
+		return r, err
+	})
+	if err != nil {
+		return fmt.Errorf("catalog: load routes for RN-29: %w", err)
+	}
+	for i, a := range routes {
+		if !a.mine {
+			break // the service's routes come first
+		}
+		for _, b := range routes[i+1:] {
+			if (a.auth != b.auth || !slices.Equal(a.scopes, b.scopes)) && shareMethod(a.methods, b.methods) && ambiguous(a.segs, b.segs) {
+				return conflictError(fmt.Sprintf("route is ambiguous with %q of service %q", b.pattern, b.service))
+			}
+		}
+	}
+	return nil
+}
+
+// shareMethod reports whether some method is in both sets; an empty set takes every method (CA-01.4).
+func shareMethod(a, b []string) bool {
+	return len(a) == 0 || len(b) == 0 || slices.ContainsFunc(a, func(m string) bool {
+		return slices.ContainsFunc(b, func(n string) bool { return strings.EqualFold(m, n) })
+	})
+}

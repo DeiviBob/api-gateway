@@ -62,6 +62,13 @@ func TestCA_16_4_InvalidFields(t *testing.T) {
 		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/a/./health") }},
 		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("//health") }},
 		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("/h%zz") }},
+		// C-08 (H-72): routes under these prefixes never match a normalized path.
+		{"health_path", func(in *RegisterInput) { in.HealthPath = ptr("//") }},
+		{"public_prefix", func(in *RegisterInput) { in.PublicPrefix = ptr("//") }},
+		{"public_prefix", func(in *RegisterInput) { in.PublicPrefix = ptr("/api//") }},
+		{"public_prefix", func(in *RegisterInput) { in.PublicPrefix = ptr("/a/./b") }},
+		{"public_prefix", func(in *RegisterInput) { in.PublicPrefix = ptr("/a/..") }},
+		{"public_prefix", func(in *RegisterInput) { in.PublicPrefix = ptr("/a/{x}") }},
 	}
 	for _, c := range cases {
 		in := RegisterInput{Name: "a", UpstreamURL: "http://a:1"}

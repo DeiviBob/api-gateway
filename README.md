@@ -68,6 +68,10 @@ curl -X POST localhost:9090/gateway/apikeys/<id>/rotate -H "Authorization: Beare
 curl -X DELETE localhost:9090/gateway/apikeys/<id> -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
+### Rutas ambiguas (409)
+
+Dos rutas con distinta auth (`auth_type` o `auth_scopes`) y algún método en común no pueden coincidir con el mismo path salvo que una esté contenida en la otra (`/users/me` en `/users/{id}`, `/r/{id}.pdf` en `/r/{id}`, `/x/{id}/orders` en `/x/{id}`): ahí gana la contenida. Si no, el alta, la edición o el `register` responden 409 `route is ambiguous with "<patrón>" of service "<nombre>"` y no cambia nada. Ejemplos: `/r/{id}` (`jwt`) y `/r/{a}.{b}` (`none`), que toman los mismos paths, o `/users/me` (`none`) y `/users/{id}/orders` (`jwt`), que se cruzan en `/users/me/orders`. Para corregirlo, igualá la auth de las dos rutas, separá sus métodos o cambiá un patrón para que contenga al otro. El texto entre dos `{…}` acepta cualquier cosa: `/r/{a}.{b}` no exige el punto.
+
 `CORS_ORIGINS` define los orígenes permitidos (`*` = cualquiera, sin credenciales) y `MAX_BODY_BYTES` el tamaño máximo del body.
 
 ## Resiliencia y métricas
