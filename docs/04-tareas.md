@@ -1,9 +1,9 @@
 # Plan de tareas — API Gateway
 
-> Estado: APROBADO | Versión: 1.5 | Fecha: 2026-10-19
+> Estado: APROBADO | Versión: 1.6 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v1.6 · 03-arquitectura.md v1.6
 
-**Progreso:** 90 / 111 tareas (T y B)
+**Progreso:** 90 / 117 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -724,6 +724,8 @@ Bugs `B-xx` registrados por `/arreglar`.
 - [x] **B-26** — `health_path` no se valida: con `@host:puerto/ruta` el poller hace GET a cualquier host interno y manda la URL de la instancia como `Basic` · causa: `RegisterInput.validate` no mira `health_path` y el poller lo concatena a la URL (H-36 de la duodécima verificación) · arreglo: `validate` exige `/` inicial y rechaza `@ ? # \` y caracteres de control → 400 `invalid health_path`; el poller arma la URL con `url.JoinPath`, que deja el host de la instancia por construcción (cubre filas guardadas antes). No hay PATCH de servicios: `health_path` solo entra por `register` · test: `internal/catalog/register_test.go` (`TestCA_16_4_InvalidFields`), `internal/health/poller_test.go` (`TestCA_15_1_HealthPathCannotChangeHost`)
 - [x] **B-27** — Un body de cliente que gotea, o un handshake WebSocket con body cortado o lento, abre el breaker y expulsa la instancia; un body cortado responde 502 con ERROR · causa: el timer del intento (5 s) y el plazo de la request vencen antes que el `ReadTimeout` (10 s), con el transport esperando el próximo byte del cliente, así que `clientBody` no ve ningún error; el camino WebSocket salía antes de envolver el body; el `ErrorHandler` no distinguía el error del cliente (H-48, H-49 y H-52 de la decimotercera verificación, CA-14.5) · arreglo: `clientBody` marca si hay un `Read` en curso, y el timer del intento y el del plazo (ahora `WithCancelCause` + `AfterFunc`) culpan al cliente antes de cancelar si el transport está esperando su body; el body se envuelve antes del camino WebSocket; `errClientBody` → 400 `invalid request body`, o 408 `request timeout` si se estancó o pasó el `ReadTimeout`, con WARN · supuestos: 400 y 408 (la spec no fija el status; 408 como `client_body_timeout` de nginx); un upstream que deja de leer bloquea la escritura, no el `Read`, así que sigue contando como fallo · test: `internal/gateway/breaker_test.go` (`TestCA_14_5_SlowClientBodyIsNotAFailure` con `synctest`: goteo contra el timeout y contra el plazo, WebSocket con goteo y con corte, y los dos controles: upstream que no contesta y que no lee → breaker `Open`; `TestCA_14_5_ClientBodyErrorIsNotAFailure` ahora afirma 400)
 - [x] **B-28** — `X-User-ID` y `X-User-Scopes` declarados como trailers de un body chunked llegan al upstream · causa: `applyFilters` limpia solo `Out.Header` (H-51 de la decimotercera verificación, RN-09, CA-11.1); con un servidor real llegan los nombres sin valor, porque `Request.Clone` copia el mapa antes de leer el body · arreglo: en `Rewrite`, borrar de `Out.Trailer` lo que cumpla `isIdentityHeader` · test: `internal/gateway/filters_test.go` (`TestCA_11_1_IdentityTrailersRemoved`, por TCP contra un gateway real; `X-Other` sigue llegando)
+- [ ] **B-29** — Dos primeros `register` concurrentes del mismo `name` con distinto `upstream_url` se aceptan los dos y el segundo pisa la URL, aun con el token `register` · causa: el `SELECT … FOR UPDATE` del servicio corre antes de `bumpVersion` y no bloquea una fila que todavía no existe; los dos leen `before == nil` y el upsert (`ON CONFLICT DO UPDATE`) del segundo pisa al primero, con `before = null` en la auditoría (H-59 de la decimocuarta verificación, CA-16.10, RN-28) · arreglo propuesto: tomar `bumpVersion` (lock de `config_state`) antes del `SELECT … FOR UPDATE`, o releer la fila después del lock · test: integración en `internal/catalog/register_limits_integration_test.go` con dos goroutines y una barrera, repetido N veces: uno de los dos da `ErrForbidden` y la URL guardada es la del primero
+- [ ] **B-30** — Un cliente anónimo acapara el probe de half-open con un body que gotea: mientras tanto el resto recibe 503 y, al terminar `Abandoned`, el breaker no se cierra · causa: el slot de half-open se toma en `Allow` antes de leer el body, y B-27 hace que el goteo termine `Abandoned` (H-62 de la decimocuarta verificación, CA-14.3, CA-14.5) · arreglo propuesto: que una request con body sin leer no pueda ser el probe (leerlo antes de `Allow`, hasta el tope de reintento) o que el probe `Abandoned` libere el slot sin resultado y lo tome la request siguiente; primero reproducirlo · test: `internal/gateway/breaker_test.go` con `synctest`: breaker `HalfOpen`, un POST que gotea y un GET concurrente → el GET hace de probe y cierra el breaker
 
 ## Fase 8 · Refinamiento
 Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan en la matriz de `docs/05-verificacion.md`.
@@ -733,6 +735,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 - No se cambia el `public_prefix` de un servicio ya registrado hasta T-21 (CA-17.10): las rutas viejas pierden el strip (H-27).
 - Duodécima verificación: las dos condiciones de arriba ya se cumplen (T-21, T-25, T-38, T-47). Se suma una: el gateway no se expone a internet hasta B-23 y B-25 (H-31, H-33). B-23 y B-25 quedaron hechas el 2026-10-18.
 - Decimotercera verificación: B-25 confirmada; B-23 no cerraba el body que gotea ni el WebSocket (H-48, H-49), que cierra B-27 (2026-10-18). Falta que la próxima `/verificar` lo confirme. Se suma otra condición: no declarar rutas con distinto `auth_type`, `auth_scopes` o `rate_limit_rpm` bajo el mismo prefijo estático hasta T-83 (C-05, H-50); T-83 quedó hecha el 2026-10-19, falta que la próxima `/verificar` lo confirme.
+- Decimocuarta verificación: B-27 y T-83 (caso de H-50) confirmadas contra el compose; se levanta la condición de exponer a internet. La condición de C-05 queda así: no declarar bajo el mismo prefijo estático rutas con distinto `auth_type`, `auth_scopes` o `rate_limit_rpm` cuyos patrones solo difieran después de una `}` o en la `/` final, hasta T-84 (H-57, H-61). Se suma otra: no usar `{` a mitad de segmento (`/v{n}`) en rutas protegidas mientras haya clientes con `REGISTER_TOKEN` que no sean de total confianza, hasta T-85 (H-58).
 
 - [ ] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
@@ -793,7 +796,11 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Qué (H-40): un test que mate cada mutación de §5 de la duodécima verificación: `lastFailure` del probe fallido (CA-14.3), `Ceil`→`Round` en `Retry-After` (CA-12.2), la IP como cliente con usuario autenticado (CA-12.4), pesos 0 y 100 (CA-19.1), 500 no sano en el poller (CA-15.1), `ShutdownGrace` 15 s y `HealthCheckTimeout` 5 s, status 400 en el nivel de log (CA-28.3), gauge semiabierto = 2 (CA-29.5), breaker abierto entre reintentos (CA-13.x). Además: CA-05.3 con auth, CORS y rate limit sobre un upgrade; CA-15.1 con el cliente de `defaults()`; `TestCA_14_2` y CA-03.7 de integración sin `Sleep`; CA-15.6, 19.3, 24.3 y 24.4 con su id en el nombre.
   - Cubre: CA-03.7, CA-05.3, CA-12.2, CA-12.4, CA-13.x, CA-14.2, CA-14.3, CA-15.1, CA-15.6, CA-19.1, CA-19.3, CA-24.3, CA-24.4, CA-26.6, CA-28.3, CA-29.5
   - Archivos: `*_test.go` de `resilience`, `gateway`, `health`, `catalog`, `admin`, `app`, `config`
-  - Hecho cuando: las 9 mutaciones dan rojo con `go test -overlay`; suite completa en verde.
+  - Además (H-53 y H-22 de la decimotercera, H-63 de la decimocuarta):
+    - H-53: mutaciones M1 a M3 de B-24/B-25 (§4 de la decimotercera); test de B-25 que falle si la request no llega al upstream; falso positivo de B-23 (upstream que contesta 503 sin leer el body); casos "cut" que afirmen el status; `count` del poller con un `health_path` que `JoinPath` normaliza; reloj inyectable en el test de B-23.
+    - H-22: `TestCA_25_3` sin reloj real (contar ticks o bajar el umbral): falló con la máquina cargada en la decimotercera y en la decimocuarta.
+    - H-63: mutación m3 de `route.go:75` (literal antes de `{` en `matches`); cableado de `RunTouches` y de `pgxpool.NewWithConfig` en `app` (integración: usar una clave, apagar y leer `last_used_at`); re-chequeo de `upstream_url` dentro de la transacción (`register.go:194`); rama 408 por `net.Error` con `Timeout()`; goteo con body guardado para reintentos; 403 con fila `denied` por HTTP para CA-16.11 y CA-16.12; superposición anidada con el token `register`; test de B-28 con timeout y afirmando valores; `touch_test.go` con el intervalo de 10 a 30 s fijo.
+  - Hecho cuando: las 9 mutaciones dan rojo con `go test -overlay`, igual que M1 a M3 de la decimotercera y m3 de la decimocuarta; `TestCA_25_3` pasa 20 de 20 con `-race` y la máquina cargada; suite completa en verde.
   - Depende de: —
 
 - [x] **T-83** — Coincidencia por patrón y método después del patrón · M · C-05
@@ -804,13 +811,46 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Depende de: —
   - Nota: `routing.Route` precalcula `segs` (literal, o `{…}` con el texto previo), `trailing` y `shape` (patrón sin los nombres de los `{…}`). `matches(path)` camina segmentos con `strings.Cut`, sin asignar memoria, y de un `{` en adelante lo que queda del segmento se ignora. `NewTable` ordena con `moreSpecific` (prefijo más largo → más segmentos → barra final → literal antes que `{…}`, y literal más largo → forma) y `groupEnds` agrupa por forma. `Lookup` toma la primera ruta cuyo patrón coincide y `pick` sortea entre las de su forma que aceptan el método; si ninguna lo acepta, devuelve `nil` y es 404. Medido: `BenchmarkLookup1000` 4,3 µs/op, 0 allocs; las 11 mutaciones probadas con `-overlay` (incluidas M1 y M2 de H-53) dan rojo. Contra el compose con 2 instancias: 100 de 100 GET sin token a una ruta `jwt` bajo `/echo/items/{id}/secret` dan 401 y un POST, 404. La condición de entrega de H-50 queda cumplida. Sin atajos `ponytail:` nuevos; sigue el de `Lookup` (búsqueda lineal).
 
+- [!] **T-84** — Patrones que difieren después de `}` o en la `/` final · M · bloqueada hasta `/cambio`
+  - Qué (H-57, H-61): hoy `/r/{id}` y `/r/{id}.pdf` tienen la misma forma y se sortean por peso (contra CA-02.1); por CA-01.10 los dos coinciden con `/r/42` y empatan, y la spec no dice qué hacer. Además `/x/{id}/orders/` no coincide con `/x/1/orders`, que cae en `/x/{id}`. El `/cambio` decide: que el texto después de `}` cuente para coincidir y para la forma, o 400 al dar de alta un `{…}` con texto detrás; y qué pasa con la `/` final (coincidir también sin la barra, 404, o aceptarlo como riesgo en S-36).
+  - Cubre: CA-01.10, CA-02.1, RN-01, RN-02, S-36 (según el `/cambio`)
+  - Archivos: `internal/routing/route.go`, `weight.go`, tests; `internal/catalog` si se valida en el alta
+  - Hecho cuando: test tipo CA-01.9 con `/r/{id}` (`jwt`) y `/r/{id}.pdf` (`none`): 1 000 GET anónimos a `/r/42` → 1 000 × 401, en las dos posiciones de la tabla; la `/` final según el `/cambio`; repetido contra el compose.
+  - Depende de: `/cambio` de CA-01.10, CA-02.1 y S-36
+
+- [!] **T-85** — RN-27 con `{` a mitad de segmento · M · bloqueada hasta `/cambio`
+  - Qué (H-58): desde C-05, `/api/v{n}/orders` coincide con `/api/v1/orders/...`, pero `nested`/`overlapping` comparan el prefijo en límite de segmento y no ven la superposición: con el token `register`, un servicio nuevo con `public_prefix: /api/v1/orders` toma esas requests sin auth. El `/cambio` de RN-27 fija la comparación (propuesta: el prefijo hasta la última `/` antes del `{`, o tratar como anidado un prefijo textual del otro cuando el corto termina dentro de un segmento con `{`).
+  - Cubre: RN-27, RN-28, CA-16.9, CA-16.12, CA-18.10
+  - Archivos: `internal/catalog/conflict.go`, tests de integración de `catalog` y `admin`
+  - Hecho cuando: el caso de §3 de la decimocuarta verificación (`/echo/v{n}/orders` y un servicio nuevo con `public_prefix: /echo/v1/orders`) da 409 con `ADMIN_TOKEN` y 403 o 409 con `register` (según el `/cambio`), en `register` y en `POST`/`PATCH /gateway/routes`; repetido contra el compose.
+  - Depende de: `/cambio` de RN-27
+
+- [!] **T-86** — Límites del rol `register` sobre el resto de los campos · M · bloqueada hasta `/cambio`
+  - Qué (H-60): (a) CA-16.12 compara servicios: con un canary ya abierto, la v2 se suma con `register` a cualquier otro prefijo de la v1; comparar pares (servicio, prefijo). (b) Con el mismo `upstream_url`, `register` cambia `public_prefix`, `health_path`, `health_fail_threshold`, `cb_max_failures` y `cb_cooldown_seconds` de cualquier servicio; `cb_cooldown_seconds` no tiene tope. El `/cambio` de RN-28 decide qué campos necesitan admin y los topes.
+  - Cubre: CA-16.4, CA-16.5, CA-16.12, RN-28 (según el `/cambio`)
+  - Archivos: `internal/catalog/register.go`, `conflict.go`, migración si hay topes nuevos, tests de integración
+  - Hecho cuando: un test por caso del `/cambio` con `register` (403 y sin cambios) y con `ADMIN_TOKEN` (pasa).
+  - Depende de: `/cambio` de RN-28
+
+- [ ] **T-87** — Pulido y medición de las verificaciones 13 y 14 · M · [P]
+  - Qué:
+    - H-54: `validHealthPath` exige `url.PathUnescape` sin error y `path.Clean(s) == s`; anotar en CA-15.1 que el GET usa la URL normalizada.
+    - H-55: `clientBody.Read` sin `err` en el heap; filtro de identidad que descarta por largo y compara sin `ReplaceAll`.
+    - H-64: `context.WithTimeout` corto en el lookup de API key en Postgres; ordenar los `ids` del `UPDATE` en lote de `last_used_at`; exportar `pool.Stat()`. Medir con vegeta contra el compose (claves aleatorias `gw_<hex64>` y Redis detenido). Si cambiar el orden Auth/RateLimit hace falta, va por `/cambio`.
+    - H-65: `BufferPool` con `sync.Pool` en el `ReverseProxy`; benchmark y test de RNF-01 con 1 000 rutas bajo el mismo prefijo; corregir el comentario "worst case" de `BenchmarkLookup1000`.
+    - H-66: test de control de `stall` con un upstream que no contesta durante un upload que gotea; el `ReadAll` con reintento responde 408 y no 504 si se estancó el cliente; borrar todo `Out.Trailer` salvo en gRPC; acotar `MinConns` a `MaxConns`; pasar un `bool` de admin en vez de comparar `adminActor`; normalizar `upstream_url` en `validate`.
+  - Cubre: CA-09.5, CA-11.1, CA-14.5, CA-15.1, CA-16.4, CA-32.3, RNF-01, RNF-04
+  - Archivos: `internal/gateway`, `internal/apikeys`, `internal/auth`, `internal/catalog`, `internal/health`, `internal/app`, `internal/routing/table_bench_test.go`
+  - Hecho cuando: un test por cada punto que cambie comportamiento; mediciones anotadas en la nota; suite completa en verde.
+  - Depende de: —
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |
 |---|---|
 | CA-01.1 – CA-01.8 | T-08 (CA-01.6 también T-11; CA-01.8 también T-72; CA-01.3 y CA-01.5 también T-83) |
-| CA-01.9 – CA-01.11 | T-83 |
-| CA-02.1 – CA-02.5 | T-15 (CA-02.1 también T-83) |
+| CA-01.9 – CA-01.11 | T-83 (CA-01.10 también T-84) |
+| CA-02.1 – CA-02.5 | T-15 (CA-02.1 también T-83 y T-84) |
 | CA-03.1, 03.3, 03.4, 03.5 | T-38 |
 | CA-03.2 | T-37, T-38 |
 | CA-03.6, 03.7 | T-42 |
@@ -915,3 +955,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.3 | 2026-10-18 | Detalle: decimotercera `/verificar` (NO APTO): se agregan B-27 (H-48, H-49, H-52) y B-28 (H-51); se corrige el progreso (H-56); nueva condición de entrega hasta el `/cambio` de H-50. |
 | 1.4 | 2026-10-18 | C-05: se agrega T-83 (Fase 8, H-50); notas en T-08, T-15 y T-50; referencia a spec v1.5 y arquitectura v1.5. |
 | 1.5 | 2026-10-19 | C-06: T-77 se desbloquea y se reescribe (límites del rol `register`, H-29); referencia a spec v1.6 y arquitectura v1.6. |
+| 1.6 | 2026-10-19 | Detalle: decimocuarta `/verificar` (NO APTO): se agregan B-29 (H-59), B-30 (H-62), T-84 (H-57, H-61), T-85 (H-58) y T-86 (H-60), las tres bloqueadas hasta `/cambio`, y T-87 (H-54, H-55, H-64 a H-66); T-82 suma H-22, H-53 y H-63; se actualizan las condiciones de entrega. |

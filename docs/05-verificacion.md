@@ -156,7 +156,7 @@ Compose `--profile multi` levantado con secretos de prueba (`openssl rand -hex 3
 | T-86 | H-60, después de un `/cambio` de RN-28 | Medio |
 | B-30 | H-62 | Medio |
 
-H-63 se suma a T-82; H-64 a H-66 van a una tarea de pulido y de medición.
+H-63 (con H-22 y H-53) se suma a T-82; H-54, H-55 y H-64 a H-66 van a T-87 (pulido y medición). Agregadas a `04-tareas.md` v1.6.
 
 **Condiciones de entrega:**
 - B-27 y B-25 están confirmadas: se levanta la condición "no exponer a internet hasta B-23/B-27".
