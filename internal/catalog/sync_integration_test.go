@@ -211,7 +211,10 @@ func TestCA_17_10_PrefixChangeRecreatesDiscoveredRoutes(t *testing.T) {
 	if _, err := r.SetWeight(ctx, old.ID, 3, "admin", "r"); err != nil {
 		t.Fatal(err)
 	}
-	syncRegister(t, r, catalog.RegisterInput{Name: "orders", UpstreamURL: spec.URL, PublicPrefix: ptr("/v2")})
+	// Moving a service to another prefix needs admin since C-07 (CA-16.13).
+	if _, err := r.Register(ctx, catalog.RegisterInput{Name: "orders", UpstreamURL: spec.URL, PublicPrefix: ptr("/v2")}, "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
 	got := routesByKey(t, pool)
 	n, ok := got["GET /v2/orders"]
 	if len(got) != 1 || !ok || n.ID == old.ID || n.Weight != 100 || len(n.Pinned) != 0 {

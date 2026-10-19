@@ -197,6 +197,7 @@ func TestCA_23_2_RejectedWritesAreAudited(t *testing.T) {
 		{"400 out of range", auditAdminTok, "PATCH", "/gateway/routes/" + routeID + "/weight", `{"weight":500}`, 400, "admin", "route.update_weight", routeID},
 		{"400 bad body", auditRegisterTok, "POST", "/gateway/register", `{`, 400, "register", "service.register", ""},
 		{"403 register: upstream_url change", auditRegisterTok, "POST", "/gateway/register", `{"name":"orders","upstream_url":"http://evil:1","auto_discover":false}`, 403, "register", "service.register", "orders"},
+		{"403 register: health_path change", auditRegisterTok, "POST", "/gateway/register", `{"name":"orders","upstream_url":"http://orders:8000","health_path":"/nope","auto_discover":false}`, 403, "register", "service.register", "orders"},
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

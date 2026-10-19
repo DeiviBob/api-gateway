@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -59,20 +61,23 @@ func conflicting(own map[string]bool, others []servicePrefixes) string {
 	return ""
 }
 
-// overlapping returns, in order, the services that share a static prefix with own: the canaries between
-// services that RN-27 accepts and the register token may not open on its own (RN-28). An accepted nesting
-// needs no case of its own: its shorter side also has the deeper prefix, which both then share.
-func overlapping(own map[string]bool, others []servicePrefixes) []string {
-	var names []string
+// overlap is one prefix key that own shares with another service.
+type overlap struct{ service, prefix string }
+
+// overlapping returns, in order of service, the prefix keys own shares with other services: the canaries
+// between services that RN-27 accepts and the register token may not open on its own, counted by pair
+// (RN-28, CA-16.12). An accepted nesting needs no case of its own: its shorter side also has the deeper
+// prefix, which both then share.
+func overlapping(own map[string]bool, others []servicePrefixes) []overlap {
+	var pairs []overlap
 	for _, o := range others {
-		for p := range own {
+		for _, p := range slices.Sorted(maps.Keys(own)) {
 			if o.prefixes[p] {
-				names = append(names, o.service)
-				break
+				pairs = append(pairs, overlap{o.service, p})
 			}
 		}
 	}
-	return names
+	return pairs
 }
 
 type servicePrefixes struct {

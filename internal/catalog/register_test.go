@@ -27,6 +27,7 @@ func TestCA_16_4_InvalidFields(t *testing.T) {
 		{"initial_weight", func(in *RegisterInput) { in.InitialWeight = ptr(-1) }},
 		{"cb_max_failures", func(in *RegisterInput) { in.CBMaxFailures = ptr(-1) }},
 		{"cb_cooldown_seconds", func(in *RegisterInput) { in.CBCooldownSeconds = ptr(-1) }},
+		{"cb_cooldown_seconds", func(in *RegisterInput) { in.CBCooldownSeconds = ptr(3601) }}, // C-07: at most an hour
 		{"health_fail_threshold", func(in *RegisterInput) { in.HealthFailThreshold = ptr(-1) }},
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "ftp://a" }},
 		{"upstream_url", func(in *RegisterInput) { in.UpstreamURL = "not a url" }},
@@ -81,5 +82,12 @@ func TestCA_16_4_TrailingSlashStripped(t *testing.T) {
 		if got := *r.PublicPrefix; got != want {
 			t.Errorf("%q -> %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestCA_16_4_CooldownUpToAnHour(t *testing.T) {
+	in := RegisterInput{Name: "a", UpstreamURL: "http://a:1", CBCooldownSeconds: ptr(3600)}
+	if err := in.validate(); err != nil {
+		t.Errorf("3600 s: %v", err)
 	}
 }

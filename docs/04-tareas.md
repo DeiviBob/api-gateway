@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.7 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v1.7 · 03-arquitectura.md v1.7
 
-**Progreso:** 93 / 117 tareas (T y B)
+**Progreso:** 94 / 117 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -827,12 +827,13 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Depende de: —
   - Nota: `prefixKey(pattern)` es lo que compara RN-27: prefijo estático sin la `/` final y con una `{` al final si termina dentro de un segmento con `{…}` (`/api/v{n}` → `/api/v{`). `inside(p, q)`: en límite de segmento o, si `p` es abierto, cuando `q` sigue con al menos un carácter en ese segmento (así `/api/v` y `/api/v/{id}` no chocan con `/api/v{n}`). `conflicting` usa `inside` en los dos sentidos en vez de comparar largos. `loadPrefixes` trae `path_pattern` y calcula la clave en Go (antes `split_part` en SQL). `overlapping` (RN-28) usa las mismas claves. De paso: `TestCA_17_5_DownloadFailures` usaba el puerto de un server cerrado, que el kernel podía reasignar a otro server del mismo test (dio `err = nil` una vez); ahora usa `127.0.0.1:1`. Mutaciones (rama abierta, chequeo de `/`, `TrimPatternSlash`, marca `{`) en rojo. Sin atajos `ponytail:`.
 
-- [ ] **T-86** — Límites del rol `register`: pares y campos · M · C-07
+- [x] **T-86** — Límites del rol `register`: pares y campos · M · C-07
   - Qué (H-60): `overlapping` devuelve pares (servicio, prefijo) y CA-16.12 compara pares antes y después. Con el token `register` y un servicio existente, `public_prefix`, `health_path`, `health_fail_threshold`, `cb_max_failures` o `cb_cooldown_seconds` enviados con un valor distinto del guardado → 403 `forbidden: <campo> change needs admin` (antes de descargar el spec, como `upstream_url`, y otra vez con la fila bloqueada). Para todos, `cb_cooldown_seconds` > 3600 → 400 (CA-16.4). README: qué puede cambiar `REGISTER_TOKEN`.
   - Cubre: CA-16.4, CA-16.12, CA-16.13, RN-28
   - Archivos: `internal/catalog/{register.go,conflict.go}`, `register_test.go`, `register_limits_integration_test.go`, `README.md`
   - Hecho cuando: integración: un test por campo con `register` (403, sin cambios, fila `denied`) y con admin (pasa); mismo valor u omitido con `register` → pasa; canary abierto por admin y la v2 sumando otro prefijo de la v1 con `register` → 403; cooldown 3601 → 400.
   - Depende de: B-29 (misma transacción)
+  - Nota: `storedService` (con `storedColumns` y `limitedChange`) junta lo que `register` no puede cambiar. `checkLimits` (antes `checkUpstreamURL`) lo compara antes de descargar el spec, y `Register` lo vuelve a comparar con la fila bloqueada. El orden de los 403 es: `upstream_url`, después los campos en el orden de CA-16.13, después la desactivación `manual` y por último la superposición. `overlapping` devuelve pares `overlap{service, prefix}` ordenados. `maxCooldownSeconds` = 3600 en `validate`. Tests que hacían cosas de admin con `register` (mover `other` a `/echo` y `TestCA_17_10` con prefijo nuevo) pasan a esperar 403 o a usar admin. La fila `denied` por HTTP se prueba con `health_path` en `TestCA_23_1` de admin. README actualizado. Mutaciones (pares, tope, campos) en rojo. `TestCA_25_3` volvió a fallar una vez en integración (H-22, T-82). Sin atajos `ponytail:`.
 
 - [ ] **T-87** — Pulido y medición de las verificaciones 13 y 14 · M · [P]
   - Qué:
