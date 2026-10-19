@@ -2,12 +2,12 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"embed"
 	"fmt"
 	"io/fs"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
 )
@@ -35,10 +35,12 @@ func MigrateDown(ctx context.Context, dsn string) error {
 }
 
 func run(dsn string, fn func(*goose.Provider) error) error {
-	sqlDB, err := sql.Open("pgx", dsn)
+	// pgxpool parses the DSN so its own parameters (pool_max_conns…) do not reach Postgres as settings (B-31).
+	pc, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return fmt.Errorf("db: open for migrations: %w", err)
 	}
+	sqlDB := stdlib.OpenDB(*pc.ConnConfig)
 	defer func() { _ = sqlDB.Close() }()
 
 	fsys, err := fs.Sub(migrationsFS, "migrations")

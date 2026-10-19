@@ -195,3 +195,43 @@ func TestCA_26_2_StartsWithoutRedisAndConnectsLater(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// B-31: pool_max_conns in POSTGRES_DSN is for pgxpool, not a Postgres setting. The start migrates anyway,
+// serves a request with an API key, and the pool keeps its own size (12), not the 1 of the DSN (H-41, H-63).
+func TestB_31_DSNWithPoolParamsStarts(t *testing.T) {
+	pool := dbtest.Start(t)
+	key := apiKeyRoute(t, pool)
+	cfg, public := testConfig(t, pool.Config().ConnString()+"&pool_max_conns=1&pool_min_conns=1")
+	admin := freeAddr(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg, obs.NewLogger(io.Discard), options{adminAddr: admin}) }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for got, _ := get(t, "http://"+public+"/orders?api_key="+key.Key); got != http.StatusOK; got, _ = get(t, "http://"+public+"/orders?api_key="+key.Key) {
+		select {
+		case err := <-done:
+			t.Fatalf("run() = %v, want it serving", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET /orders with an API key = %d, want 200", got)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+admin+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.AdminToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), "\ngateway_db_pool_max_conns 12\n") {
+		t.Errorf("pool size not 12:\n%s", body)
+	}
+}
