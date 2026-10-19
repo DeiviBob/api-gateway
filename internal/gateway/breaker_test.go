@@ -358,33 +358,65 @@ func TestCA_14_5_SlowClientBodyIsNotAFailure(t *testing.T) {
 	}
 }
 
-func TestCA_14_2_TricklingProbeHoldsItsSlotUntilItEnds(t *testing.T) {
-	// B-33: a half-open probe whose client body trickles in is still the single request of CA-14.2: the
-	// others get 503 until it ends, and then the circuit closes with its outcome.
+func TestCA_14_2_SlowClientBodiesDoNotHoldTheProbe(t *testing.T) {
+	// B-35 (H-87): a probe holds its slot until it ends (B-33), so a client that never sent its body kept
+	// the service in 503 for as long as it repeated the POST. Half-open, a body of known length is read
+	// before the probe is taken, and a streaming one never probes: the next GET probes and closes it.
 	synctest.Test(t, func(t *testing.T) {
-		route := cbRoute("a", 0)
-		route.TimeoutMS = 10_000
+		var posts atomic.Int32
+		var body string
+		release := make(chan struct{})
 		opts := Options{
-			Upstream: bodyUpstream{true, true}, RequestDeadline: time.Minute, Metrics: obs.NewMetrics(nil),
+			Upstream: postsUpstream{&posts, &body}, RequestDeadline: time.Minute, Metrics: obs.NewMetrics(nil),
 			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
 		}
-		h, _ := newHandlerOpts(t, opts, route)
+		h, _ := newHandlerOpts(t, opts, cbRoute("a", 0))
 		done, _ := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
 		done(resilience.Failure)
-		time.Sleep(31 * time.Second) // past cb_cooldown_seconds: the next request probes
-		slow := make(chan int)
-		go func() {
-			slow <- do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(&trickleReader{n: 100}), -1 }).Code
-		}()
-		synctest.Wait() // the POST holds the probe, waiting for its body
-		if w := do(h, "GET", "/a"); w.Code != http.StatusServiceUnavailable {
-			t.Fatalf("GET during the trickling probe: %d %q, want 503", w.Code, w.Body.String())
+		time.Sleep(31 * time.Second) // past cb_cooldown_seconds
+		codes := make(chan int, 2)
+		for _, length := range []int64{-1, 10} { // streaming, and of known length but not sent yet
+			go func() {
+				codes <- do(h, "POST", "/a", func(r *http.Request) {
+					r.Body, r.ContentLength = io.NopCloser(&blockedBody{release, "0123456789"}), length
+				}).Code
+			}()
 		}
-		if code := <-slow; code != http.StatusOK {
-			t.Errorf("trickling POST: %d", code)
+		synctest.Wait()
+		if w := do(h, "GET", "/a"); w.Code != http.StatusOK {
+			t.Fatalf("GET while the POSTs wait for their bodies: %d %q, want 200", w.Code, w.Body.String())
 		}
 		if s := opts.Breakers.State("s1"); s != resilience.Closed {
-			t.Errorf("breaker %v after the probe succeeded", s)
+			t.Errorf("breaker %v after the GET probed", s)
+		}
+		close(release)
+		got := map[int]int{<-codes: 1}
+		got[<-codes]++
+		if got[http.StatusServiceUnavailable] != 1 || got[http.StatusOK] != 1 || posts.Load() != 1 || body != "0123456789" {
+			t.Errorf("POSTs: statuses %v, %d at the upstream with body %q; want the streaming one 503 and the other 200", got, posts.Load(), body)
+		}
+	})
+}
+
+func TestCA_14_2_ProbeWithABodyReadFirst(t *testing.T) {
+	// B-35: half-open, a POST whose body is read before it probes reaches the upstream whole and closes the circuit.
+	synctest.Test(t, func(t *testing.T) {
+		var posts atomic.Int32
+		var body string
+		opts := Options{
+			Upstream: postsUpstream{&posts, &body}, RequestDeadline: time.Minute, Metrics: obs.NewMetrics(nil),
+			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+		}
+		h, _ := newHandlerOpts(t, opts, cbRoute("a", 0))
+		done, _ := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+		done(resilience.Failure)
+		time.Sleep(31 * time.Second)
+		w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(&trickleReader{n: 10}), 10 })
+		if w.Code != http.StatusOK || body != "xxxxxxxxxx" {
+			t.Errorf("POST: %d, upstream body %q", w.Code, body)
+		}
+		if s := opts.Breakers.State("s1"); s != resilience.Closed {
+			t.Errorf("breaker %v after the POST probed", s)
 		}
 	})
 }
@@ -404,18 +436,41 @@ func (u upstreamCalls) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: http.Header{}, Request: req}, nil
 }
 
-// blockedBody is a client body that sends nothing until release closes.
-type blockedBody struct{ release chan struct{} }
+// postsUpstream answers 200 to every request; it counts the POSTs and keeps the last one's body.
+type postsUpstream struct {
+	posts *atomic.Int32
+	body  *string
+}
 
-func (b blockedBody) Read([]byte) (int, error) {
+func (u postsUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost {
+		u.posts.Add(1)
+		b, _ := io.ReadAll(req.Body)
+		*u.body = string(b)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: http.Header{}, Request: req}, nil
+}
+
+// blockedBody is a client body that sends nothing until release closes, and then data.
+type blockedBody struct {
+	release chan struct{}
+	data    string
+}
+
+func (b *blockedBody) Read(p []byte) (int, error) {
 	<-b.release
-	return 0, io.EOF
+	if b.data == "" {
+		return 0, io.EOF
+	}
+	n := copy(p, b.data)
+	b.data = b.data[n:]
+	return n, nil
 }
 
 func TestCA_14_2_AbandonedRequestDoesNotFreeAProbeStillInFlight(t *testing.T) {
-	// B-33 (H-79): a GET took over the probe of a POST whose body hung; when the GET's client went away,
-	// Abandoned freed the slot although the POST was still at the upstream, so the next POST probed too.
-	// Repeated, any number of POSTs reached a service that was recovering.
+	// B-33 (H-79): a request that took over the probe and whose client went away freed the slot although
+	// the probe was still at the upstream, so the next one probed too. Now no other request takes the probe
+	// over, its client going away frees nothing, and only the probe's own end frees the slot.
 	synctest.Test(t, func(t *testing.T) {
 		var posts, others atomic.Int32
 		opts := Options{
@@ -428,11 +483,13 @@ func TestCA_14_2_AbandonedRequestDoesNotFreeAProbeStillInFlight(t *testing.T) {
 		done, _ := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
 		done(resilience.Failure)
 		time.Sleep(31 * time.Second) // past cb_cooldown_seconds
-		release := make(chan struct{})
+		probeCtx, endProbe := context.WithCancel(context.Background())
+		go h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(probeCtx, http.MethodGet, "/a", nil))
+		synctest.Wait() // the GET probes and the upstream holds it
 		codes := make(chan int, 40)
 		for range 20 {
 			go func() {
-				codes <- do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(blockedBody{release}), -1 }).Code
+				codes <- do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(strings.NewReader("whole body")), 10 }).Code
 			}()
 			synctest.Wait()
 			ctx, cancel := context.WithCancel(context.Background())
@@ -445,16 +502,17 @@ func TestCA_14_2_AbandonedRequestDoesNotFreeAProbeStillInFlight(t *testing.T) {
 			cancel() // the GET's client goes away
 			synctest.Wait()
 		}
-		if p, o := posts.Load(), others.Load(); p != 1 || o != 0 {
-			t.Errorf("half-open: %d POST and %d GET reached the upstream, want 1 and 0", p, o)
-		}
-		close(release)
 		got := map[int]int{}
 		for range 40 {
 			got[<-codes]++
 		}
-		if got[http.StatusServiceUnavailable] != 39 || got[http.StatusOK] != 1 {
-			t.Errorf("statuses %v, want 1 × 200 and 39 × 503", got)
+		if p, o := posts.Load(), others.Load(); p != 0 || o != 1 || got[http.StatusServiceUnavailable] != 40 {
+			t.Errorf("half-open: %d POST and %d GET at the upstream, statuses %v; want only the probe and 40 × 503", p, o, got)
+		}
+		endProbe() // the probe's client goes away: its slot is free
+		synctest.Wait()
+		if w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(strings.NewReader("whole body")), 10 }); w.Code != http.StatusOK {
+			t.Errorf("POST after the probe ended: %d %q", w.Code, w.Body.String())
 		}
 	})
 }
@@ -491,7 +549,7 @@ func TestCA_14_2_HalfOpenLetsOneRequestWithBodyThrough(t *testing.T) {
 			go func() {
 				codes <- do(h, method, "/a", func(r *http.Request) {
 					if method == "POST" {
-						r.Body, r.ContentLength = io.NopCloser(strings.NewReader("whole body")), -1
+						r.Body, r.ContentLength = io.NopCloser(strings.NewReader("whole body")), 10 // read before probing (B-35)
 					}
 				}).Code
 			}()

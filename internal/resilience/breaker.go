@@ -65,12 +65,25 @@ func NewBreakers(now func() time.Time) *Breakers {
 // opened or closed it) is ignored. Half-open, a probe holds its slot until its own done, whatever its
 // client does meanwhile: no other request takes it over (B-33).
 func (bs *Breakers) Allow(serviceID string, p BreakerParams) (done func(Outcome), err error) {
+	return bs.allow(serviceID, p, true)
+}
+
+// AllowStreaming is Allow for a request whose body still comes from its client: it never probes, since it
+// would hold the slot for as long as its client takes to send the body, so past Closed it gets ErrOpen (B-35).
+func (bs *Breakers) AllowStreaming(serviceID string, p BreakerParams) (done func(Outcome), err error) {
+	return bs.allow(serviceID, p, false)
+}
+
+func (bs *Breakers) allow(serviceID string, p BreakerParams, canProbe bool) (done func(Outcome), err error) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	b := bs.m[serviceID]
 	if b == nil {
 		b = &breaker{}
 		bs.m[serviceID] = b
+	}
+	if b.state != Closed && !canProbe {
+		return nil, ErrOpen
 	}
 	switch b.state {
 	case Open:

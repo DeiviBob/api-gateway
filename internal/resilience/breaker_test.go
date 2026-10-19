@@ -239,3 +239,39 @@ func TestCA_14_3_CooldownRestartsAfterAFailedProbe(t *testing.T) {
 		t.Fatalf("1.1 s after the failed probe the next probe must pass: %v", err)
 	}
 }
+
+func TestCA_14_2_StreamingRequestNeverProbes(t *testing.T) {
+	// B-35 (H-87): a request whose body still comes from its client would hold the probe for as long as
+	// the client takes; it is let through while closed and gets ErrOpen otherwise, without taking the slot.
+	clk := &clock{t: time.Unix(0, 0)}
+	b := NewBreakers(clk.now)
+	params := BreakerParams{MaxFailures: 1, Cooldown: time.Second}
+	done, err := b.AllowStreaming("svc", params)
+	if err != nil {
+		t.Fatalf("closed: %v", err)
+	}
+	done(Failure)
+	if _, err := b.AllowStreaming("svc", params); !errors.Is(err, ErrOpen) {
+		t.Fatalf("open: %v", err)
+	}
+	clk.advance(2 * time.Second) // past the cooldown: still no probe for it
+	if _, err := b.AllowStreaming("svc", params); !errors.Is(err, ErrOpen) {
+		t.Fatalf("past the cooldown: %v", err)
+	}
+	probe, err := b.Allow("svc", params)
+	if err != nil {
+		t.Fatalf("the slot was taken: %v", err)
+	}
+	if _, err := b.AllowStreaming("svc", params); !errors.Is(err, ErrOpen) {
+		t.Fatalf("half-open: %v", err)
+	}
+	probe(Abandoned)
+	if _, err := b.AllowStreaming("svc", params); !errors.Is(err, ErrOpen) {
+		t.Fatalf("half-open with the slot free: %v", err)
+	}
+	probe, _ = b.Allow("svc", params)
+	probe(Success)
+	if _, err := b.AllowStreaming("svc", params); err != nil {
+		t.Fatalf("closed again: %v", err)
+	}
+}
