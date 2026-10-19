@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.5 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v1.6 · 03-arquitectura.md v1.6
 
-**Progreso:** 89 / 111 tareas (T y B)
+**Progreso:** 90 / 111 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -752,12 +752,13 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Hecho cuando: test del caso `"/"` en alta y en re-register; ninguna fila con `public_prefix = ''`.
   - Depende de: —
 
-- [ ] **T-77** — Límites del rol `register` · M · C-06
+- [x] **T-77** — Límites del rol `register` · M · C-06
   - Qué (H-29): `catalog.Register` recibe si el actor es `admin` (el handler de admin ya lo conoce). Con el token `register`, en la transacción y antes de RN-27: `upstream_url` distinto del guardado → 403 `forbidden: upstream_url change needs admin`; servicio con `deactivated_by = manual` → 403 `forbidden: service deactivated by an admin`; servicios con los que se superpone (las superposiciones que acepta RN-27, con la misma comparación) antes y después del registro, y uno nuevo → 403 `forbidden: canary with service "<nombre>" needs admin`. Nuevo `catalog.ErrForbidden`, que admin traduce a 403 y audita (D-15). Con `ADMIN_TOKEN`, sin cambios. Actualizar el README donde explica el canary de fuente §9.5 (el primer registro de la v2 lo hace un admin).
   - Cubre: CA-16.5, CA-16.9, CA-16.10, CA-16.11, CA-16.12, RN-07, RN-27, RN-28
   - Archivos: `internal/catalog/register.go` y su chequeo de RN-27, `internal/admin/register.go` (o donde se llama a `Register`), `README.md`, tests de integración de `catalog` y `admin`
   - Hecho cuando: integración con base real: un test por CA nuevo, con `register` (403, sin cambios en `services`/`routes` y fila `denied` en `audit_log`) y con `ADMIN_TOKEN` (pasa). El intruso de H-29 (`intruder` con el `public_prefix` de `echo`) da 403 con `register`. La v2 de un canary registrada primero por admin se re-registra con `register` sin 403. Un servicio desactivado por `health` se reactiva con `register`.
   - Depende de: —
+  - Nota: `catalog.Register` usa el actor que ya recibía: si no es `admin` (`adminActor`), aplica RN-28. (1) `checkUpstreamURL` compara el `upstream_url` **antes de descargar el spec**, para que una URL que se va a rechazar nunca reciba el GET (lo encontró la prueba manual: con la descarga primero, `register` hacía SSRF a la URL nueva); la transacción lo vuelve a comparar con la fila bloqueada. (2) `deactivated_by = manual` → 403. (3) Superposición: `bumpVersion` pasó a correr justo después del lock del servicio (mismo orden de locks), así que los servicios con prefijo idéntico se leen antes y después del upsert y la sincronización con `config_state` bloqueada; uno nuevo → 403. Alcanza con el prefijo idéntico: un anidado que RN-27 acepta implica uno idéntico. `loadPrefixes` se comparte con RN-27 (`conflictWith`), así que hay una sola lectura después de sincronizar. `catalog.ErrForbidden` → 403 en `admin.written`; el envoltorio audita la fila `denied`. Los tests que con la spec nueva hacen cosas de admin (URL nueva, reactivar `manual`, canary entre servicios, `TestCA_17_6` con URL nueva) registran ahora con `admin`. README: límites de `REGISTER_TOKEN` y cómo abrir un canary. Mutaciones (6) en rojo; contra el compose: intruso 403, URL nueva 403 sin GET, `manual` 403 (y `/echo/hello` 404 hasta que admin lo reactiva), canary abierto por admin y re-registro de la v2 con `register` 201, rechazos en `/gateway/audit` como `denied`. Sin atajos `ponytail:`.
 
 - [ ] **T-78** — Tope de operaciones por spec e inserción en lote · S · [P]
   - Qué (H-30): tope de operaciones por `openapi.json` (supuesto: 1 000, constante con nombre) → 502 `registration failed: too many operations`; `insertDiscovered` con un solo `INSERT … SELECT … unnest($2::text[], $3::text[]) ON CONFLICT DO NOTHING`.

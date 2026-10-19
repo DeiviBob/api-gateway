@@ -54,8 +54,8 @@ func TestCA_16_9_IdenticalPrefixIsAccepted(t *testing.T) {
 	ctx := context.Background()
 	url := openapiServer(t, spec)
 	r := catalog.NewRegistry(pool, 1<<20)
-	for _, name := range []string{"orders", "orders-canary"} {
-		res, err := r.Register(ctx, catalog.RegisterInput{Name: name, UpstreamURL: url, PublicPrefix: ptr("/api/v1/orders")}, "register", "r")
+	for _, name := range []string{"orders", "orders-canary"} { // a canary between services is opened by an admin (RN-28)
+		res, err := r.Register(ctx, catalog.RegisterInput{Name: name, UpstreamURL: url, PublicPrefix: ptr("/api/v1/orders")}, "admin", "r")
 		if err != nil || res.Routes != 3 {
 			t.Fatalf("%s: res = %+v, %v", name, res, err)
 		}
@@ -74,7 +74,7 @@ func TestRN_27_DeleteThatLeavesNestedPrefixChangesNothing(t *testing.T) {
 	url := openapiServer(t, spec)
 	r := catalog.NewRegistry(pool, 1<<20)
 	for _, name := range []string{"orders", "orders-canary"} {
-		if _, err := r.Register(ctx, catalog.RegisterInput{Name: name, UpstreamURL: url, PublicPrefix: ptr("/api/v1/orders")}, "register", "r"); err != nil {
+		if _, err := r.Register(ctx, catalog.RegisterInput{Name: name, UpstreamURL: url, PublicPrefix: ptr("/api/v1/orders")}, "admin", "r"); err != nil {
 			t.Fatal(err)
 		}
 	}
