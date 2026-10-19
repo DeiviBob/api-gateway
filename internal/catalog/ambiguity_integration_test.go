@@ -138,6 +138,32 @@ func TestCA_17_9_OperationWithTheShapeOfAManualRouteIsSkipped(t *testing.T) {
 	}
 }
 
+func TestCA_17_9_HeadAndGetAreDifferentMethods(t *testing.T) {
+	// B-37: HEAD counts as GET only for the auth (RN-29); with the same auth, a manual HEAD does not hide
+	// the spec's get, nor a manual GET the spec's head.
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	r := catalog.NewRegistry(pool, 1<<20)
+	for _, c := range []struct{ name, manual, op string }{{"a", "HEAD", "get"}, {"b", "GET", "head"}} {
+		spec := newSpecServer(t, `{"paths":{"/h":{"`+c.op+`":{}}}}`)
+		registerBy(t, pool, "admin", catalog.RegisterInput{Name: c.name, UpstreamURL: spec.URL, PublicPrefix: ptr("/" + c.name), AutoDiscover: ptr(false)})
+		if _, _, err := r.CreateRoute(ctx, newRoute(c.name, "/"+c.name+"/h", c.manual), "admin", "r"); err != nil {
+			t.Fatal(err)
+		}
+		if res := syncRegister(t, r, catalog.RegisterInput{Name: c.name, UpstreamURL: spec.URL}); len(res.Warnings) != 0 {
+			t.Errorf("%s: warnings = %q", c.name, res.Warnings)
+		}
+	}
+	if got, want := slices.Sorted(maps.Keys(routesByKey(t, pool))), []string{"GET /a/h", "GET /b/h", "HEAD /a/h", "HEAD /b/h"}; !slices.Equal(got, want) {
+		t.Errorf("routes = %v, want %v", got, want)
+	}
+	// With another auth, the head is not skipped as a clash: RN-29 refuses it (CA-16.14).
+	spec := newSpecServer(t, `{"paths":{"/h":{"head":{"x-gateway-auth":"none"}}}}`)
+	before := snapshot(t, pool)
+	err := registerAs(pool, "admin", catalog.RegisterInput{Name: "b", UpstreamURL: spec.URL, AutoDiscover: ptr(true)})
+	wantAmbiguous(t, before, func() string { return snapshot(t, pool) }, err, `"/b/h" of service "b"`)
+}
+
 func TestCA_17_7_RenamedPlaceholderKeepsTheRoute(t *testing.T) {
 	pool := dbtest.Start(t)
 	ctx := context.Background()

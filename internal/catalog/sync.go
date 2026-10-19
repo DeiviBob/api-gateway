@@ -82,7 +82,7 @@ func syncDiscovered(ctx context.Context, tx pgx.Tx, serviceID, prefix string, fo
 		pattern := withPrefix(prefix, d.PathPattern)
 		key := strings.Join(d.AllowedMethods, ",") + " " + PatternShape(pattern)
 		if i := slices.IndexFunc(manual, func(m storedRoute) bool {
-			return PatternShape(m.pattern) == PatternShape(pattern) && shareMethod(m.methods, d.AllowedMethods)
+			return PatternShape(m.pattern) == PatternShape(pattern) && shareMethod(m.methods, d.AllowedMethods, false)
 		}); i >= 0 {
 			warnings = append(warnings, fmt.Sprintf("operation %s %s clashes with manual route %s %s; not created",
 				d.Method, d.PathPattern, strings.Join(manual[i].methods, ","), manual[i].pattern))

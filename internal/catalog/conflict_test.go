@@ -105,8 +105,11 @@ func TestRN_29_HeadCountsAsGet(t *testing.T) {
 		{[]string{"PUT"}, []string{"DELETE"}, false},
 	}
 	for _, c := range cases {
-		if got := shareMethod(c.a, c.b); got != c.want {
+		if got := shareMethod(c.a, c.b, true); got != c.want {
 			t.Errorf("shareMethod(%v, %v) = %v, want %v", c.a, c.b, got, c.want)
 		}
+	}
+	if shareMethod([]string{"GET"}, []string{"HEAD"}, false) { // B-37: only the auth folds HEAD (CA-17.9)
+		t.Error("HEAD and GET share a method outside RN-29")
 	}
 }
