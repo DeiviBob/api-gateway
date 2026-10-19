@@ -345,3 +345,38 @@ func TestCA_17_6_InvalidExtensionChangesNothing(t *testing.T) {
 		t.Errorf("changed: %d → %d, routes %d, upstream %s, %v", before, after, routes, upstream, err)
 	}
 }
+
+func TestCA_16_4_RootPrefixMeansNoPrefix(t *testing.T) {
+	// T-76 (H-28): "/" loses its trailing slash and used to be stored as "", a second way to say "no prefix".
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	r := catalog.NewRegistry(pool, 1<<20)
+	prefix := func(name string) *string {
+		t.Helper()
+		var p *string
+		if err := pool.QueryRow(ctx, `SELECT public_prefix FROM services WHERE name = $1`, name).Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	reg := func(name, p string) {
+		t.Helper()
+		in := catalog.RegisterInput{Name: name, UpstreamURL: "http://" + name + ":1", PublicPrefix: ptr(p), AutoDiscover: ptr(false)}
+		if _, err := r.Register(ctx, in, "admin", "r"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg("root", "/")
+	if p := prefix("root"); p != nil {
+		t.Errorf("new service with \"/\": public_prefix = %q, want NULL", *p)
+	}
+	reg("moved", "/x")
+	reg("moved", "/")
+	if p := prefix("moved"); p != nil {
+		t.Errorf("re-register with \"/\": public_prefix = %q, want NULL", *p)
+	}
+	var empty int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM services WHERE public_prefix = ''`).Scan(&empty); err != nil || empty != 0 {
+		t.Errorf("rows with an empty public_prefix: %d, %v", empty, err)
+	}
+}

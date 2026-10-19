@@ -120,16 +120,17 @@ func validHealthPath(s string) bool {
 }
 
 // The defaults below mirror the column defaults of 00001_init and CA-16.3: they apply only on insert.
+// public_prefix "/" arrives as "" and is stored as NULL, the one way to say "no prefix" (T-76).
 // ON CONFLICT DO UPDATE locks the existing row, so two registers of one service run one after the other.
 const upsertService = `
 INSERT INTO services (name, upstream_url, version, public_prefix, health_path, api_version,
                       cb_max_failures, cb_cooldown_seconds, health_fail_threshold, initial_weight)
-VALUES ($1, $2, COALESCE($3::text, ''), $4::text, COALESCE($5::text, '/health'), COALESCE($6::text, 'v1'),
+VALUES ($1, $2, COALESCE($3::text, ''), NULLIF($4::text, ''), COALESCE($5::text, '/health'), COALESCE($6::text, 'v1'),
         COALESCE($7::int, 5), COALESCE($8::int, 30), COALESCE($9::int, 3), COALESCE($10::int, 100))
 ON CONFLICT (name) DO UPDATE SET
     upstream_url          = excluded.upstream_url,
     version               = COALESCE($3::text, services.version),
-    public_prefix         = COALESCE($4::text, services.public_prefix),
+    public_prefix         = CASE WHEN $4::text IS NULL THEN services.public_prefix ELSE NULLIF($4::text, '') END,
     health_path           = COALESCE($5::text, services.health_path),
     api_version           = COALESCE($6::text, services.api_version),
     cb_max_failures       = COALESCE($7::int, services.cb_max_failures),

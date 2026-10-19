@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.7 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v1.7 · 03-arquitectura.md v1.7
 
-**Progreso:** 95 / 117 tareas (T y B)
+**Progreso:** 96 / 117 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -748,12 +748,13 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Hecho cuando: las mutaciones de §3 de la décima y la undécima verificación ("el re-register no descubre", "usar el prefijo guardado", S-35 antes de `bumpVersion`, `DeleteRoute` sin lock) dan rojo con `go test -overlay`; suite completa en verde.
   - Depende de: B-20
 
-- [ ] **T-76** — `public_prefix: "/"` no borra el prefijo · S · [P]
+- [x] **T-76** — `public_prefix: "/"` no borra el prefijo · S · [P]
   - Qué (H-28): decidir y anotar el supuesto: rechazar `"/"` en `validate` (400 `invalid public_prefix`) o guardarlo como `NULL` (`NULLIF($4, '')`), para que "sin prefijo" tenga una sola representación.
   - Cubre: CA-16.4, CA-16.5
   - Archivos: `internal/catalog/register.go`, `register_test.go`
   - Hecho cuando: test del caso `"/"` en alta y en re-register; ninguna fila con `public_prefix = ''`.
   - Depende de: —
+  - Nota: supuesto elegido: `"/"` se guarda como `NULL` (`NULLIF` en el alta; `CASE WHEN $4 IS NULL THEN guardado ELSE NULLIF($4, '') END` en el re-registro), así que mandar `"/"` también quita un prefijo guardado; omitirlo lo conserva. Sin migración: no hay datos reales y las filas viejas con `''` ya se leen como "sin prefijo" (`COALESCE`). Test: `TestCA_16_4_RootPrefixMeansNoPrefix` (alta, re-registro y ninguna fila con `''`). Sin atajos `ponytail:`.
 
 - [x] **T-77** — Límites del rol `register` · M · C-06
   - Qué (H-29): `catalog.Register` recibe si el actor es `admin` (el handler de admin ya lo conoce). Con el token `register`, en la transacción y antes de RN-27: `upstream_url` distinto del guardado → 403 `forbidden: upstream_url change needs admin`; servicio con `deactivated_by = manual` → 403 `forbidden: service deactivated by an admin`; servicios con los que se superpone (las superposiciones que acepta RN-27, con la misma comparación) antes y después del registro, y uno nuevo → 403 `forbidden: canary with service "<nombre>" needs admin`. Nuevo `catalog.ErrForbidden`, que admin traduce a 403 y audita (D-15). Con `ADMIN_TOKEN`, sin cambios. Actualizar el README donde explica el canary de fuente §9.5 (el primer registro de la v2 lo hace un admin).
