@@ -155,7 +155,7 @@ Origen: Pipeline (fuente §4.3) · Prioridad: Debe
 - **CA-07.2** — Dado un body chunked que supera el límite, cuando se lee, entonces la lectura falla y el upstream no recibe la request completa.
 - **CA-07.3** — Dado un body exactamente igual al límite, cuando llega, entonces pasa.
 - **CA-07.4** — *Seguridad.* Dado un path (sin la query, tal como llega, antes de normalizar) de más de 8 192 bytes, cuando llega al puerto público, entonces 414 `uri too long`, sin buscar ruta ni llamar al upstream; con 8 192 bytes pasa (H-71, S-38, C-08).
-- **CA-07.5** — Dado headers de request (línea de request incluida) de más de 64 KiB en el puerto público, entonces 431 y no se llama al upstream (lo responde `net/http`, S-38, C-08).
+- **CA-07.5** — Dado headers de request (línea de request incluida) de más de 64 KiB en el puerto público, entonces 431 y no se llama al upstream (lo responde `net/http`, que lee hasta unos 8 KiB más antes de cortar; S-38, C-08).
 
 ### Autenticación y autorización
 
@@ -746,3 +746,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 1.7 | 2026-10-19 | C-07 (H-57, H-58, H-60, H-61 de la decimocuarta verificación): el texto después de `}` cuenta para coincidir y para la forma; la `/` final del patrón no cuenta; RN-27 ve el `{` a mitad de segmento; con `register`, superposiciones por par (servicio, prefijo) y sin cambiar los campos de salud y breaker; tope de 3600 s para `cb_cooldown_seconds`. Cambian CA-01.10, CA-02.1, CA-16.4, CA-16.9, CA-16.12, CA-17.5, CA-18.2, CA-18.3, CA-18.10, RN-01, RN-27, RN-28 y S-36; se agregan CA-01.12, CA-01.13, CA-16.13 y S-37. |
 | 1.7 | 2026-10-19 | Detalle desde T-87 (H-54, H-66): CA-15.1 aclara que `health_path` se guarda limpio y bien escapado (400 si no) y que el GET usa esa misma URL; `upstream_url` se guarda sin `/` final. |
 | 1.8 | 2026-10-19 | C-08 (H-68, H-70, H-71, H-72 de la decimoquinta verificación): dos rutas ambiguas (RN-29) con distinta auth y métodos en común dan 409 en vez de decidirse por prioridad; el discovery compara por patrón; topes de 8 KiB de path (414) y 64 KiB de headers (431); 400 para `//`, `.` y `..` en patrones y prefijos. Se agregan RN-29, CA-07.4, CA-07.5, CA-16.14, CA-18.11 y S-38; cambian CA-01.10, CA-02.1, CA-16.4, CA-17.5, CA-17.7, CA-17.9, CA-18.2, RN-01, RNF-01 y S-37. |
+| 1.8 | 2026-10-19 | Detalle desde T-89: CA-07.5 aclara que `net/http` lee hasta unos 8 KiB más que `MaxHeaderBytes` antes de responder 431. |

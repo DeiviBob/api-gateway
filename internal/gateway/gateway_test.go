@@ -278,6 +278,31 @@ func TestRouteMatchErrors(t *testing.T) {
 	}
 }
 
+func TestCA_07_4_LongPathIs414(t *testing.T) {
+	url, got := upstream(t)
+	h, _ := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})
+	fill := func(n int) string { return "/" + strings.Repeat("a", n-1) }
+	cases := []struct {
+		path string
+		code int
+	}{
+		{fill(config.MaxPathBytes), http.StatusTeapot},
+		{fill(config.MaxPathBytes) + "?q=" + strings.Repeat("b", 100), http.StatusTeapot}, // the query does not count
+		{fill(config.MaxPathBytes + 1), http.StatusRequestURITooLong},
+		{"/" + strings.Repeat("%61", config.MaxPathBytes/3+1), http.StatusRequestURITooLong}, // measured as sent, before decoding
+	}
+	for _, c := range cases {
+		got.URI = ""
+		w := do(h, "GET", c.path)
+		if w.Code != c.code {
+			t.Errorf("path of %d bytes: %d %q", len(c.path), w.Code, w.Body.String())
+		}
+		if c.code == http.StatusRequestURITooLong && (w.Body.String() != "uri too long\n" || got.URI != "") {
+			t.Errorf("414: body %q, upstream %q", w.Body.String(), got.URI)
+		}
+	}
+}
+
 func TestUpstreamDownIs502(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()

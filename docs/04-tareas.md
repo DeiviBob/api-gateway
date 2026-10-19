@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.8 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v1.8 · 03-arquitectura.md v1.8
 
-**Progreso:** 101 / 120 tareas (T y B)
+**Progreso:** 102 / 120 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -888,12 +888,13 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
     - Las mutaciones de `contains` (prefijo, sufijo, cantidad de segmentos) y de "algún método en común" dan rojo.
   - Depende de: —
 
-- [ ] **T-89** — Topes de path y headers en el puerto público · S · [P] · C-08
+- [x] **T-89** — Topes de path y headers en el puerto público · S · [P] · C-08
   - Qué (H-71): constantes `MaxPathBytes` = 8 192 y `PublicMaxHeaderBytes` = 64 KiB en `config`, junto a `PublicReadTimeout`. Si el path crudo (sin la query) supera 8 192 bytes → 414 `uri too long` antes de `Normalize`, sin lookup ni upstream, con log y métrica como cualquier respuesta (CA-07.4). `http.Server.MaxHeaderBytes` del puerto público (CA-07.5, 431 de `net/http`).
   - Cubre: CA-07.4, CA-07.5, RNF-01
   - Archivos: `internal/config/config.go`, `internal/gateway/server.go` (o donde corre `Normalize`), `internal/app/shutdown.go`, tests, `internal/routing/table_bench_test.go`
   - Hecho cuando: test de 8 192 bytes → pasa y de 8 193 → 414 sin llamar al upstream; test de integración del servidor real con 65 KiB de headers → 431; `BenchmarkLookup1000SharedPrefix` con un path de 8 KiB < 1 ms; la mutación del `>` por `>=` da rojo.
   - Depende de: —
+  - Nota: `config.MaxPathBytes` (8 192) y `config.PublicMaxHeaderBytes` (64 KiB). `routeMatch` mide el path tal como llegó (`RawPath` o `EscapedPath`, sin query) antes de `Normalize` y responde 414 `uri too long`; el log de acceso y `requests_total` lo cuentan como cualquier respuesta. `publicServer` fija `MaxHeaderBytes`. Medido: `net/http` lee hasta unos 8 KiB más antes del 431 (4 KiB de margen propio más el buffer de `bufio`; con 61 440 cortó en 69 408 bytes de valor), así que el corte no es exacto al byte: se aclaró en CA-07.5 y el test usa 60 KiB → 200 y 80 KiB → 431. `BenchmarkLookup1000SharedPrefixLongPath` (8 KiB que no coinciden con ninguna ruta): 361 µs/op y 0 allocs; `TestRNF_01` suma ese caso. Mutaciones (`>=` y sin `MaxHeaderBytes`) en rojo. Sin atajos `ponytail:`.
 
 ## Cobertura de criterios de aceptación
 

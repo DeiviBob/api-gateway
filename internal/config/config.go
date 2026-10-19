@@ -34,6 +34,8 @@ const (
 	PublicReadTimeout           = 10 * time.Second // CA-26.7
 	PublicWriteTimeout          = 60 * time.Second
 	PublicIdleTimeout           = 120 * time.Second
+	MaxPathBytes                = 8192     // longer raw paths are 414 before the lookup (CA-07.4, S-38)
+	PublicMaxHeaderBytes        = 64 << 10 // request line and headers of the public port; net/http reads up to ~8 KiB more before its 431 (CA-07.5)
 	AdminReadTimeout            = 5 * time.Second
 	UpstreamMaxIdleConns        = 200
 	UpstreamMaxIdleConnsPerHost = 20
