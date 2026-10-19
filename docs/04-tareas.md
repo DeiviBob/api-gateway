@@ -1,7 +1,7 @@
 # Plan de tareas — API Gateway
 
-> Estado: APROBADO | Versión: 1.6 | Fecha: 2026-10-19
-> Basado en: 02-spec.md v1.6 · 03-arquitectura.md v1.6
+> Estado: APROBADO | Versión: 1.7 | Fecha: 2026-10-19
+> Basado en: 02-spec.md v1.7 · 03-arquitectura.md v1.7
 
 **Progreso:** 90 / 117 tareas (T y B)
 
@@ -811,26 +811,26 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Depende de: —
   - Nota: `routing.Route` precalcula `segs` (literal, o `{…}` con el texto previo), `trailing` y `shape` (patrón sin los nombres de los `{…}`). `matches(path)` camina segmentos con `strings.Cut`, sin asignar memoria, y de un `{` en adelante lo que queda del segmento se ignora. `NewTable` ordena con `moreSpecific` (prefijo más largo → más segmentos → barra final → literal antes que `{…}`, y literal más largo → forma) y `groupEnds` agrupa por forma. `Lookup` toma la primera ruta cuyo patrón coincide y `pick` sortea entre las de su forma que aceptan el método; si ninguna lo acepta, devuelve `nil` y es 404. Medido: `BenchmarkLookup1000` 4,3 µs/op, 0 allocs; las 11 mutaciones probadas con `-overlay` (incluidas M1 y M2 de H-53) dan rojo. Contra el compose con 2 instancias: 100 de 100 GET sin token a una ruta `jwt` bajo `/echo/items/{id}/secret` dan 401 y un POST, 404. La condición de entrega de H-50 queda cumplida. Sin atajos `ponytail:` nuevos; sigue el de `Lookup` (búsqueda lineal).
 
-- [!] **T-84** — Patrones que difieren después de `}` o en la `/` final · M · bloqueada hasta `/cambio`
-  - Qué (H-57, H-61): hoy `/r/{id}` y `/r/{id}.pdf` tienen la misma forma y se sortean por peso (contra CA-02.1); por CA-01.10 los dos coinciden con `/r/42` y empatan, y la spec no dice qué hacer. Además `/x/{id}/orders/` no coincide con `/x/1/orders`, que cae en `/x/{id}`. El `/cambio` decide: que el texto después de `}` cuente para coincidir y para la forma, o 400 al dar de alta un `{…}` con texto detrás; y qué pasa con la `/` final (coincidir también sin la barra, 404, o aceptarlo como riesgo en S-36).
-  - Cubre: CA-01.10, CA-02.1, RN-01, RN-02, S-36 (según el `/cambio`)
-  - Archivos: `internal/routing/route.go`, `weight.go`, tests; `internal/catalog` si se valida en el alta
-  - Hecho cuando: test tipo CA-01.9 con `/r/{id}` (`jwt`) y `/r/{id}.pdf` (`none`): 1 000 GET anónimos a `/r/42` → 1 000 × 401, en las dos posiciones de la tabla; la `/` final según el `/cambio`; repetido contra el compose.
-  - Depende de: `/cambio` de CA-01.10, CA-02.1 y S-36
+- [ ] **T-84** — Literal después de `}`, `/` final y desempate · M · C-07
+  - Qué (H-57, H-61): en `routing`, cada segmento con `{…}` guarda el literal antes de la primera `{` y el posterior a la última `}`; coincide si el segmento del path empieza con uno, termina con el otro y tiene al menos un carácter entre los dos (`HasPrefix` + `HasSuffix` + largo, sin asignar memoria). La forma incluye ese texto. La `/` final del `path_pattern` (salvo `/`) no cuenta para el prefijo estático, la coincidencia ni la forma. Orden de la tabla: prefijo más largo → más segmentos → literal sobre `{…}` → entre dos `{…}`, más caracteres literales → forma en orden de bytes (S-37). En `catalog`, `path_pattern` con llaves sin cerrar o sin abrir → 400 `invalid path_pattern` (alta y PATCH) y 502 en el discovery (CA-17.5); CA-18.3 compara sin la `/` final ni los nombres de `{…}`. T-83 queda `[x]`: esta tarea rehace parte de `route.go`.
+  - Cubre: CA-01.10, CA-01.12, CA-01.13, CA-02.1, CA-17.5, CA-18.2, CA-18.3, RN-01, S-36, S-37
+  - Archivos: `internal/routing/{route.go,table.go,weight.go}` y tests, `internal/gateway/auth_test.go`, `internal/catalog/{routes.go,discovery.go}` y tests
+  - Hecho cuando: CA-01.12 (1 000 GET anónimos a `/r/42` → 1 000 × 401, en las dos posiciones de la tabla; `/r/42.pdf` usa `/r/{id}.pdf`) y CA-01.13 (con y sin barra → 401) de punta a punta en `gateway`; casos de tabla de CA-01.10 con sufijo, varias `{…}` en un segmento, el desempate por literales y S-37; `BenchmarkLookup1000` sigue con 0 allocs; la mutación m3 de la decimocuarta en rojo.
+  - Depende de: —
 
-- [!] **T-85** — RN-27 con `{` a mitad de segmento · M · bloqueada hasta `/cambio`
-  - Qué (H-58): desde C-05, `/api/v{n}/orders` coincide con `/api/v1/orders/...`, pero `nested`/`overlapping` comparan el prefijo en límite de segmento y no ven la superposición: con el token `register`, un servicio nuevo con `public_prefix: /api/v1/orders` toma esas requests sin auth. El `/cambio` de RN-27 fija la comparación (propuesta: el prefijo hasta la última `/` antes del `{`, o tratar como anidado un prefijo textual del otro cuando el corto termina dentro de un segmento con `{`).
-  - Cubre: RN-27, RN-28, CA-16.9, CA-16.12, CA-18.10
-  - Archivos: `internal/catalog/conflict.go`, tests de integración de `catalog` y `admin`
-  - Hecho cuando: el caso de §3 de la decimocuarta verificación (`/echo/v{n}/orders` y un servicio nuevo con `public_prefix: /echo/v1/orders`) da 409 con `ADMIN_TOKEN` y 403 o 409 con `register` (según el `/cambio`), en `register` y en `POST`/`PATCH /gateway/routes`; repetido contra el compose.
-  - Depende de: `/cambio` de RN-27
+- [ ] **T-85** — RN-27 con `{` a mitad de segmento · S · C-07
+  - Qué (H-58): en `catalog/conflict.go`, `nested` también da anidado cuando el prefijo más corto termina dentro de un segmento con `{` (no termina en `/`) y es prefijo textual del otro; la `/` final del patrón se quita antes de comparar. Las excepciones de RN-27 (idéntico, anidado del mismo spec) siguen igual y la misma comparación vale para `overlapping` (RN-28).
+  - Cubre: RN-27, CA-16.9, CA-18.10
+  - Archivos: `internal/catalog/conflict.go`, `conflict_test.go`, `conflict_integration_test.go`
+  - Hecho cuando: test de tabla de `nested` (`/api/v` contra `/api/v1/orders` anidado; `/api/v` contra `/api/users` no; `/x/` contra `/x`); integración: con `/echo/v{n}/orders` en un servicio, `register` de otro con `public_prefix: /echo/v1/orders` → 409 con admin y con `register`; lo mismo en `POST /gateway/routes`.
+  - Depende de: —
 
-- [!] **T-86** — Límites del rol `register` sobre el resto de los campos · M · bloqueada hasta `/cambio`
-  - Qué (H-60): (a) CA-16.12 compara servicios: con un canary ya abierto, la v2 se suma con `register` a cualquier otro prefijo de la v1; comparar pares (servicio, prefijo). (b) Con el mismo `upstream_url`, `register` cambia `public_prefix`, `health_path`, `health_fail_threshold`, `cb_max_failures` y `cb_cooldown_seconds` de cualquier servicio; `cb_cooldown_seconds` no tiene tope. El `/cambio` de RN-28 decide qué campos necesitan admin y los topes.
-  - Cubre: CA-16.4, CA-16.5, CA-16.12, RN-28 (según el `/cambio`)
-  - Archivos: `internal/catalog/register.go`, `conflict.go`, migración si hay topes nuevos, tests de integración
-  - Hecho cuando: un test por caso del `/cambio` con `register` (403 y sin cambios) y con `ADMIN_TOKEN` (pasa).
-  - Depende de: `/cambio` de RN-28
+- [ ] **T-86** — Límites del rol `register`: pares y campos · M · C-07
+  - Qué (H-60): `overlapping` devuelve pares (servicio, prefijo) y CA-16.12 compara pares antes y después. Con el token `register` y un servicio existente, `public_prefix`, `health_path`, `health_fail_threshold`, `cb_max_failures` o `cb_cooldown_seconds` enviados con un valor distinto del guardado → 403 `forbidden: <campo> change needs admin` (antes de descargar el spec, como `upstream_url`, y otra vez con la fila bloqueada). Para todos, `cb_cooldown_seconds` > 3600 → 400 (CA-16.4). README: qué puede cambiar `REGISTER_TOKEN`.
+  - Cubre: CA-16.4, CA-16.12, CA-16.13, RN-28
+  - Archivos: `internal/catalog/{register.go,conflict.go}`, `register_test.go`, `register_limits_integration_test.go`, `README.md`
+  - Hecho cuando: integración: un test por campo con `register` (403, sin cambios, fila `denied`) y con admin (pasa); mismo valor u omitido con `register` → pasa; canary abierto por admin y la v2 sumando otro prefijo de la v1 con `register` → 403; cooldown 3601 → 400.
+  - Depende de: B-29 (misma transacción)
 
 - [ ] **T-87** — Pulido y medición de las verificaciones 13 y 14 · M · [P]
   - Qué:
@@ -850,6 +850,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 |---|---|
 | CA-01.1 – CA-01.8 | T-08 (CA-01.6 también T-11; CA-01.8 también T-72; CA-01.3 y CA-01.5 también T-83) |
 | CA-01.9 – CA-01.11 | T-83 (CA-01.10 también T-84) |
+| CA-01.12, CA-01.13 | T-84 |
 | CA-02.1 – CA-02.5 | T-15 (CA-02.1 también T-83 y T-84) |
 | CA-03.1, 03.3, 03.4, 03.5 | T-38 |
 | CA-03.2 | T-37, T-38 |
@@ -877,7 +878,9 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-16.1 – CA-16.6 | T-09 |
 | CA-16.7 | T-10 |
 | CA-16.8 | T-13 |
-| CA-16.9 | T-73 |
+| CA-16.9 | T-73 (también T-85) |
+| CA-16.10 – CA-16.12 | T-77 (CA-16.12 también T-86) |
+| CA-16.13 | T-86 |
 | CA-17.1, 17.4, 17.5 | T-10 |
 | CA-17.2, 17.3, 17.6 | T-20 |
 | CA-17.7 – CA-17.11 | T-21 |
@@ -956,3 +959,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.4 | 2026-10-18 | C-05: se agrega T-83 (Fase 8, H-50); notas en T-08, T-15 y T-50; referencia a spec v1.5 y arquitectura v1.5. |
 | 1.5 | 2026-10-19 | C-06: T-77 se desbloquea y se reescribe (límites del rol `register`, H-29); referencia a spec v1.6 y arquitectura v1.6. |
 | 1.6 | 2026-10-19 | Detalle: decimocuarta `/verificar` (NO APTO): se agregan B-29 (H-59), B-30 (H-62), T-84 (H-57, H-61), T-85 (H-58) y T-86 (H-60), las tres bloqueadas hasta `/cambio`, y T-87 (H-54, H-55, H-64 a H-66); T-82 suma H-22, H-53 y H-63; se actualizan las condiciones de entrega. |
+| 1.7 | 2026-10-19 | C-07: T-84, T-85 y T-86 se desbloquean y se reescriben (H-57, H-61, H-58, H-60); T-86 depende de B-29; referencia a spec v1.7 y arquitectura v1.7. |
