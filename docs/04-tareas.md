@@ -1,9 +1,9 @@
 # Plan de tareas — API Gateway
 
-> Estado: APROBADO | Versión: 2.0 | Fecha: 2026-10-19
-> Basado en: 02-spec.md v2.0 · 03-arquitectura.md v2.0
+> Estado: APROBADO | Versión: 2.1 | Fecha: 2026-10-19
+> Basado en: 02-spec.md v2.1 · 03-arquitectura.md v2.1
 
-**Progreso:** 111 / 129 tareas (T y B)
+**Progreso:** 111 / 130 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -940,6 +940,12 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Archivos: `internal/gateway/transport.go` (o `clientBody`), tests
   - Hecho cuando: con `synctest`, un probe que gotea por debajo de la tasa libera el lugar antes del plazo y la request siguiente es probe; uno que llega a la tasa no se corta.
   - Depende de: T-91
+- [ ] **T-93** — 400 ante `X-Original-URL` y `X-Rewrite-URL` · S · C-11
+  - Qué (H-94 c): el chequeo de CA-07.6 en `gateway/routematch.go` también rechaza `X-Original-URL` y `X-Rewrite-URL` (nombre con `equalFoldDash`, cualquier valor) con 400 `url override not allowed`; el override de método sigue con su mensaje. Puede devolver qué mensaje corresponde en vez de un `bool`.
+  - Cubre: CA-07.7
+  - Archivos: `internal/gateway/routematch.go`, `internal/gateway/gateway_test.go`
+  - Hecho cuando: `TestCA_07_7_…` con los dos nombres, en mayúsculas, en minúsculas, con `_` y con valor vacío → 400 `url override not allowed`, sin llamar al upstream y con `requests_total{status="400"}`; `/a%2Fb` con `X-Original-URL` → 400 de override, no `invalid path`; una request sin esos headers pasa; los tests de CA-07.6 siguen en verde con su mensaje.
+  - Depende de: —
 
 ## Cobertura de criterios de aceptación
 
@@ -958,6 +964,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-07.1 – CA-07.3 | T-24 |
 | CA-07.4, CA-07.5 | T-89 |
 | CA-07.6 | T-90 |
+| CA-07.7 | T-93 (C-11) |
 | CA-08.1, 08.4, 08.5, 08.6 | T-27 |
 | CA-08.2, 08.3, 08.7 | T-28 (CA-08.5 con JWKS también T-28) |
 | CA-09.1 – CA-09.9 | T-31 |
@@ -1071,3 +1078,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.9 | 2026-10-19 | Detalle: decimoséptima `/verificar` (NO APTO): se agregan B-35 (H-87), B-36 (H-88) y B-37 (H-90) para la v1.0; nueva condición de entrega; se corrige el progreso. |
 | 1.9 | 2026-10-19 | Detalle: decimoctava `/verificar` (NO APTO por H-95): H-95 y H-96 van a un `/cambio` de CA-14.2 en vez de una tarea B-xx; H-89 queda como riesgo en S-39; H-97 a H-99 van a la v1.1; nueva condición de entrega. |
 | 2.0 | 2026-10-19 | C-10: referencias a spec y arquitectura v2.0; se agregan T-91 (tabla de estados del breaker, v1.0) y T-92 (tasa mínima de body para los probes, v1.1); nota en B-35; cobertura de CA-13.6 y CA-14.x; la condición de H-95 queda hasta T-91; se corrige el progreso. |
+| 2.1 | 2026-10-19 | C-11: referencias a spec y arquitectura v2.1; se agrega T-93 (400 ante `X-Original-URL` y `X-Rewrite-URL`, v1.0); cobertura de CA-07.7; se corrige el progreso. |
