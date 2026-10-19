@@ -1,7 +1,7 @@
 # Arquitectura — API Gateway
 
-> Estado: APROBADO | Versión: 1.9 | Fecha: 2026-10-19
-> Basada en: 02-spec.md v1.9 · Fuente: `docs/fuente/especificacion-api-gateway.md`
+> Estado: APROBADO | Versión: 2.0 | Fecha: 2026-10-19
+> Basada en: 02-spec.md v2.0 · Fuente: `docs/fuente/especificacion-api-gateway.md`
 
 ## 1. Resumen de la solución
 
@@ -99,7 +99,7 @@ flowchart LR
 2. CORS, después el límite de tamaño (`http.MaxBytesReader`) y el tope de path: más de 8 192 bytes en el path crudo → 414 antes de normalizar (CA-07.4). El servidor público usa `MaxHeaderBytes` de 64 KiB (431, CA-07.5); las dos constantes van con `PublicReadTimeout` en `config` (S-38, C-08). Después del 414 y antes de normalizar, un header de override de método (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, en minúsculas y con `_` → `-`, como `isIdentityHeader`) o un `POST` con `_method` en la query → 400 `method override not allowed` (CA-07.6, D-25, C-09).
 3. Normalización (RN-25), después `table.Lookup(method, host, path)`. La tabla está ordenada por largo de prefijo y se recorre en forma lineal. Cada ruta precalcula su prefijo estático y la forma de su patrón (los `{…}` sin nombre, con el texto antes y después de ellos, sin la `/` final; C-07); `Lookup` compara el resto del patrón por segmentos sin asignar memoria, elige el patrón más específico entre los de prefijo más largo y recién ahí filtra por método y sortea por peso entre las rutas de esa misma forma (RN-01, RN-02, C-05). Un segmento con `{…}` guarda el literal anterior a la primera `{` y el posterior a la última `}`, y se compara con `HasPrefix` + `HasSuffix` y largo mínimo, sin asignar memoria. El orden de la tabla agrega, entre dos `{…}`, más caracteres literales antes de la primera `{` y después de la última `}` primero (el texto del medio no cuenta; C-08); el desempate final por forma es en orden de bytes (S-37). Con 1 000 rutas son microsegundos; se optimiza solo si el benchmark de RNF-01 falla (D-09). Desde C-08, la prioridad ya no decide la auth entre rutas ambiguas: `catalog` no deja guardarlas (RN-29, D-24). `routing` usa los segmentos de `catalog.Segments`, los mismos que compara RN-29, y su orden pone siempre la ruta contenida antes que la que la contiene.
 4. Auth → RateLimit (un `EVALSHA` con las 1–2 claves) → Filters.
-5. Proxy: `ReverseProxy` con `Rewrite` (path, `X-Forwarded-*`, `traceparent`, `X-Request-ID`) y un `Transport` propio que, en cada intento, consulta el breaker, elige la instancia (round-robin sobre las sanas según health ∧ no expulsada) y aplica timeout, backoff, presupuesto y plazo total. `ModifyResponse` descarta `Access-Control-*`. `ErrorHandler` traduce a 502, 503 o 504.
+5. Proxy: `ReverseProxy` con `Rewrite` (path, `X-Forwarded-*`, `traceparent`, `X-Request-ID`) y un `Transport` propio que, antes de tocar el body, pide permiso al breaker (D-26) y, en cada intento, elige la instancia (round-robin sobre las sanas según health ∧ no expulsada) y aplica timeout, backoff, presupuesto y plazo total. `ModifyResponse` descarta `Access-Control-*`. `ErrorHandler` traduce a 502, 503 o 504.
 
 ### 4.2 Camino frío (una escritura)
 
@@ -303,7 +303,7 @@ type Limit struct{ Key string; RPM int }
 func (l *Limiter) Allow(ctx context.Context, now time.Time, reqID string, limits ...Limit) (Decision, error)
 
 // resilience (local, sin Redis)
-func (b *Breakers) Allow(serviceID string, p BreakerParams) (done func(Outcome), err error) // Success, Failure, Abandoned
+func (b *Breakers) Allow(serviceID string, p BreakerParams) (probe bool, done func(Outcome), err error) // Success, Failure, Abandoned; tabla de HU-14 (C-10)
 func (e *Ejector) Report(instance string, ok bool); func (e *Ejector) Ejected(instance string) bool
 func (bu *Budgets) Request(serviceID string); func (bu *Budgets) TryRetry(serviceID string) bool
 ```
@@ -495,8 +495,14 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
   - Alternativas: guardar hasta `MAX_BODY_BYTES`; volcar a disco los bodies grandes.
   - Motivo: limita la memoria a concurrencia × 1 MB sin agregar código. Los bodies grandes suelen ser subidas, donde reintentar es caro y poco útil.
   - Consecuencias: la spec lo refleja desde C-01 (CA-13.1, 13.3, 13.4, RN-10). CA-13.9 (1 MB + 1 byte) y CA-13.10 (chunked) verifican que haya un solo intento.
+  - Desde C-10, un probe del semiabierto tiene un solo intento y nunca guarda su body, sea cual sea su tamaño.
 - **D-24** — Rechazar en la escritura las rutas ambiguas con distinta auth, en vez de sumar reglas de prioridad (C-08). Contexto: H-50, H-57, H-61 y H-68 fueron combinaciones de patrones donde la prioridad mandaba un request anónimo a la ruta pública. Alternativas: rechazar todo solapamiento con distinta auth (rompe `/x/{id}` + `/x/{id}/orders`, que es común en OpenAPI), rechazar todo par ambiguo aunque tenga la misma auth (rechaza specs válidos) y seguir parchando el desempate. Motivo: la prioridad solo es segura cuando un patrón contiene al otro; lo demás se decide en la escritura, que es donde el admin puede corregirlo. Consecuencias: el camino caliente no cambia; `catalog` compara O(n·m) patrones dentro de la transacción (1 000 × 1 000 comparaciones baratas como máximo); las rutas guardadas antes de C-08 se revisan en la próxima escritura del servicio; un canary cuya v2 cambia la auth necesita pasos manuales.
 - **D-25** — Rechazar el override de método con 400 en vez de quitar el header o respetarlo (C-09). Contexto: H-81, una ruta `none` `[POST]` frente a una `jwt` `[DELETE]` deja pasar un DELETE anónimo con `X-HTTP-Method-Override`. Alternativas: quitar el header (el upstream ejecuta en silencio un POST que nadie pidió) y enrutar por el método pedido (más lógica en el camino caliente y otra vía para esquivar la auth). Motivo: falla visible y antes de buscar ruta, como CA-01.8. Consecuencias: el `_method` del body no se ve; los upstreams tienen que tener el override desactivado (S-39). En RN-29, `shareMethod` trata `HEAD` como `GET`.
+- **D-26** — El breaker decide al llegar la request, antes de leer el body, y `REQUEST_DEADLINE_MS` corre desde la llegada (C-10). Contexto: H-95 (B-35 dejaba sin probe a un servicio que solo recibe bodies en streaming) y H-96 (se leía el body para después responder 503). Alternativas: leer antes el body de los probes (B-35, descartada por H-95 y H-96), un plazo fijo y corto para el body del probe (agrega una regla; queda la tasa mínima de body para la v1.1, T-92). Motivo: una sola decisión, sin I/O antes del permiso, y la máquina de estados de HU-14 se prueba fila por fila. Consecuencias:
+  - `Breakers.Allow` aplica la tabla de HU-14 (T1 a T13) y devuelve si la request es probe; sale `AllowStreaming`. `maxProbes = 1` sigue siendo constante.
+  - El `transport` pide permiso antes de envolver o leer el body; un probe hace un solo intento con el body en streaming (D-23).
+  - La hora de llegada se toma al entrar al pipeline público con el `now` inyectable y viaja en el contexto; el timer del plazo usa el tiempo restante. Al vencer, `stall` distingue el body del cliente sin terminar (408, `Abandoned`) del upstream lento (504, `Failure`), como hasta ahora. WebSocket y gRPC siguen exentos (RN-26).
+  - Riesgo aceptado S-40: un probe con body lento ocupa el lugar hasta el plazo.
 - **D-22** — Deseables: `kin-openapi` solo para HU-40; `andybalholm/brotli` para HU-37; perfiles TLS como archivos en `TLS_PROFILES_DIR` (cierra la pregunta abierta 1 de la spec); h2c con `http.Protocols` (cierra la pregunta abierta 2).
 
 ## 17. Riesgos técnicos
@@ -579,3 +585,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.8 | 2026-10-19 | C-08: referencia a la spec v1.8; §4.1 suma el 414 y `MaxHeaderBytes`; §7.1 suma el 409 por ambigüedad; §9 suma RN-29 y la validación de `//`, `.` y `..`; §14 acota RNF-01 a paths de hasta 8 KiB; D-24. |
 | 1.8 | 2026-10-19 | Detalle (T-88): `catalog.Segments`/`Segment` los comparten `routing` (coincidencia) y RN-29 (`contains`, `ambiguous`, `checkAmbiguity`); el desempate entre `{…}` cuenta solo el texto antes de la primera `{` y después de la última `}`; `syncDiscovered` identifica las rutas por forma y métodos y actualiza el `path_pattern` al renombrar un `{…}`. |
 | 1.9 | 2026-10-19 | C-09: referencia a la spec v1.9; §4.1 suma el 400 por override de método; se agrega D-25 (HEAD = GET en RN-29). |
+| 2.0 | 2026-10-19 | C-10: referencia a la spec v2.0; `Breakers.Allow` aplica la tabla de HU-14 y devuelve si la request es probe (sale `AllowStreaming`); D-23 suma que los probes no guardan el body; se agrega D-26 (decidir antes del body y plazo desde la llegada). |
