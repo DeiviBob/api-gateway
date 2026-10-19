@@ -1,7 +1,7 @@
 # Arquitectura — API Gateway
 
-> Estado: APROBADO | Versión: 1.7 | Fecha: 2026-10-19
-> Basada en: 02-spec.md v1.7 · Fuente: `docs/fuente/especificacion-api-gateway.md`
+> Estado: APROBADO | Versión: 1.8 | Fecha: 2026-10-19
+> Basada en: 02-spec.md v1.8 · Fuente: `docs/fuente/especificacion-api-gateway.md`
 
 ## 1. Resumen de la solución
 
@@ -96,8 +96,8 @@ flowchart LR
 ### 4.1 Camino caliente (una request)
 
 1. `logging` crea el `request_id`, el span raíz y un writer que conserva `Hijacker`, `Flusher` y `Unwrap`.
-2. CORS, después el límite de tamaño (`http.MaxBytesReader`).
-3. Normalización (RN-25), después `table.Lookup(method, host, path)`. La tabla está ordenada por largo de prefijo y se recorre en forma lineal. Cada ruta precalcula su prefijo estático y la forma de su patrón (los `{…}` sin nombre, con el texto antes y después de ellos, sin la `/` final; C-07); `Lookup` compara el resto del patrón por segmentos sin asignar memoria, elige el patrón más específico entre los de prefijo más largo y recién ahí filtra por método y sortea por peso entre las rutas de esa misma forma (RN-01, RN-02, C-05). Un segmento con `{…}` guarda el literal anterior a la primera `{` y el posterior a la última `}`, y se compara con `HasPrefix` + `HasSuffix` y largo mínimo, sin asignar memoria. El orden de la tabla agrega, entre dos `{…}`, más caracteres literales primero; el desempate final por forma es en orden de bytes (S-37). Con 1 000 rutas son microsegundos; se optimiza solo si el benchmark de RNF-01 falla (D-09).
+2. CORS, después el límite de tamaño (`http.MaxBytesReader`) y el tope de path: más de 8 192 bytes en el path crudo → 414 antes de normalizar (CA-07.4). El servidor público usa `MaxHeaderBytes` de 64 KiB (431, CA-07.5); las dos constantes van con `PublicReadTimeout` en `config` (S-38, C-08).
+3. Normalización (RN-25), después `table.Lookup(method, host, path)`. La tabla está ordenada por largo de prefijo y se recorre en forma lineal. Cada ruta precalcula su prefijo estático y la forma de su patrón (los `{…}` sin nombre, con el texto antes y después de ellos, sin la `/` final; C-07); `Lookup` compara el resto del patrón por segmentos sin asignar memoria, elige el patrón más específico entre los de prefijo más largo y recién ahí filtra por método y sortea por peso entre las rutas de esa misma forma (RN-01, RN-02, C-05). Un segmento con `{…}` guarda el literal anterior a la primera `{` y el posterior a la última `}`, y se compara con `HasPrefix` + `HasSuffix` y largo mínimo, sin asignar memoria. El orden de la tabla agrega, entre dos `{…}`, más caracteres literales primero; el desempate final por forma es en orden de bytes (S-37). Con 1 000 rutas son microsegundos; se optimiza solo si el benchmark de RNF-01 falla (D-09). Desde C-08, la prioridad ya no decide la auth entre rutas ambiguas: `catalog` no deja guardarlas (RN-29, D-24), así que `routing` no cambia.
 4. Auth → RateLimit (un `EVALSHA` con las 1–2 claves) → Filters.
 5. Proxy: `ReverseProxy` con `Rewrite` (path, `X-Forwarded-*`, `traceparent`, `X-Request-ID`) y un `Transport` propio que, en cada intento, consulta el breaker, elige la instancia (round-robin sobre las sanas según health ∧ no expulsada) y aplica timeout, backoff, presupuesto y plazo total. `ModifyResponse` descarta `Access-Control-*`. `ErrorHandler` traduce a 502, 503 o 504.
 
@@ -255,9 +255,9 @@ Las respuestas de error son texto plano (RN-21). Errores comunes: 401 (CA-24.1),
 
 | Método | Ruta | Entrada | Salida | Errores propios | HU |
 |---|---|---|---|---|---|
-| POST | `/gateway/register` | `name`, `upstream_url` + opcionales de CA-16.3 | 201 `{status, routes}` | 400 campos; 403 por los límites de `register` (RN-28); 409 `route conflicts with service "<nombre>"` (RN-27); 502 `registration failed: …` | 16, 17 |
+| POST | `/gateway/register` | `name`, `upstream_url` + opcionales de CA-16.3 | 201 `{status, routes}` | 400 campos; 403 por los límites de `register` (RN-28); 409 `route conflicts with service "<nombre>"` (RN-27); 409 `route is ambiguous with "<patrón>" of service "<nombre>"` (RN-29); 502 `registration failed: …` | 16, 17 |
 | GET | `/gateway/routes` | — | 200 `[ruta]` (desde la tabla en memoria) | — | 18 |
-| POST | `/gateway/routes` | `service_name`, `path_pattern` + campos de ruta | 201 ruta | 400 campo; 409 `route already exists`; 409 `route conflicts with service "<nombre>"` (RN-27); 404 `service "<nombre>" not found` | 18 |
+| POST | `/gateway/routes` | `service_name`, `path_pattern` + campos de ruta | 201 ruta | 400 campo; 409 `route already exists`; 409 `route conflicts with service "<nombre>"` (RN-27); 409 `route is ambiguous with "<patrón>" of service "<nombre>"` (RN-29); 404 `service "<nombre>" not found` | 18 |
 | PATCH | `/gateway/routes/{id}` | subconjunto de campos | 200 ruta | 400 `field "<campo>" is not editable`; 404; 409 | 18 |
 | DELETE | `/gateway/routes/{id}` | — | 200 `{status:"deleted"}` | 404 | 18 |
 | PATCH | `/gateway/routes/{id}/weight` | `{weight}` | 200 `{status, weight}` | 400 rango; 404 | 19 |
@@ -338,6 +338,7 @@ El listener usa una conexión dedicada del pool. Al reconectar, recarga ambas co
 - **Suplantación:** se borran `X-User-ID` y `X-User-Scopes` del cliente (RN-09). `X-Forwarded-For` y `-Proto` solo se toman en cuenta si la conexión viene de `TRUSTED_PROXIES`.
 - **Smuggling:** el servidor de Go rechaza requests con CL/TE ambiguos y el proxy quita los headers hop-by-hop.
 - **Prefijos entre servicios (RN-27, C-04):** `catalog` rechaza con `ErrConflict` (409) una ruta cuyo prefijo estático queda anidado con el de otro servicio (también cuando el más corto termina dentro de un segmento con `{` y es prefijo textual del otro; la `/` final no cuenta; C-07), en `Register` y en el alta y edición de rutas, con un solo chequeo compartido dentro de la transacción y después del `UPDATE config_state` (S-35). Riesgo aceptado: otro servicio con el mismo prefijo exacto entra al reparto por peso con su `initial_weight`; el rol `register` es de confianza, como en el SSRF.
+- **Ambigüedad entre patrones (RN-29, C-08):** `catalog/pattern.go` suma `contains(a, b)` y `overlaps(a, b)` sobre los segmentos ya parseados (literal, o `{…}` con texto anterior y posterior), sin regex. Un chequeo `checkAmbiguity`, junto a `checkPrefixConflicts` (misma transacción, después de `bumpVersion`), compara las rutas del servicio que se escribe contra las de todos los servicios y devuelve `ErrConflict` (409) si dos ambiguas, o con la misma forma, comparten algún método y difieren en `auth_type` o `auth_scopes`. Corre en POST y PATCH de rutas y en `Register`; DELETE no puede crear ambigüedad. El discovery identifica cada operación por forma y métodos (CA-17.7, CA-17.9) y rechaza con 502 dos operaciones de la misma forma con métodos en común (CA-17.5). `path_pattern`, `public_prefix` y `health_path` con `//`, `.` o `..` dan 400 (502 en el discovery).
 - **Límites del rol `register` (RN-28, C-06):** el token `register` es uno solo para todos los servicios, así que no se confía en él para tocar lo ajeno. `catalog.Register` recibe si el actor es `admin`; si no, en la misma transacción y antes del chequeo de RN-27: rechaza un `upstream_url` distinto del guardado, no reactiva un `deactivated_by = manual` y compara los pares (servicio, prefijo) con los que el servicio se superpone (las superposiciones que acepta RN-27) antes y después: uno nuevo da 403; y si se envía `public_prefix`, `health_path`, `health_fail_threshold`, `cb_max_failures` o `cb_cooldown_seconds` distinto del guardado, 403 `forbidden: <campo> change needs admin` (C-07). Cada caso es un `catalog.ErrForbidden` con su texto, que admin responde con 403 y audita (D-15).
 - **SSRF en `register`:** el gateway hace GET a la `upstream_url` que le mandan. Se acepta porque solo lo pueden llamar los roles `register`/`admin`, y con `register` el `upstream_url` de un servicio existente ya no cambia (RN-28). Queda anotado como riesgo.
 - **TLS a upstreams (HU-38):** los perfiles se leen como archivos de `TLS_PROFILES_DIR/<perfil>/{ca.pem,cert.pem,key.pem}`. La clave privada nunca llega a la base, a los logs ni a la auditoría. No existe opción para saltar la verificación.
@@ -420,7 +421,7 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 
 | Métrica | Objetivo | Cómo se mide |
 |---|---|---|
-| Resolución de ruta | p99 < 1 ms con 1 000 rutas, sin SQL | Benchmark + test p99 + QueryTracer (RNF-01) |
+| Resolución de ruta | p99 < 1 ms con 1 000 rutas y paths de hasta 8 KiB, sin SQL | Benchmark + test p99 + QueryTracer (RNF-01) |
 | Propagación de configuración | < 5 s entre instancias; en la misma instancia, la request siguiente | Test de integración con 2 instancias (RNF-02/03) |
 | Latencia agregada por el gateway | p99 < 5 ms a 1 000 req/s por instancia (2 vCPU), con rate limit y Redis local | Prueba de carga con k6 contra `echo`. **Supuesto:** cierra la pregunta abierta 3 de la spec; es informativa y no bloquea CI |
 | Redis caído | 0 respuestas 5xx causadas por Redis | Test de integración (RNF-04) |
@@ -494,6 +495,7 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
   - Alternativas: guardar hasta `MAX_BODY_BYTES`; volcar a disco los bodies grandes.
   - Motivo: limita la memoria a concurrencia × 1 MB sin agregar código. Los bodies grandes suelen ser subidas, donde reintentar es caro y poco útil.
   - Consecuencias: la spec lo refleja desde C-01 (CA-13.1, 13.3, 13.4, RN-10). CA-13.9 (1 MB + 1 byte) y CA-13.10 (chunked) verifican que haya un solo intento.
+- **D-24** — Rechazar en la escritura las rutas ambiguas con distinta auth, en vez de sumar reglas de prioridad (C-08). Contexto: H-50, H-57, H-61 y H-68 fueron combinaciones de patrones donde la prioridad mandaba un request anónimo a la ruta pública. Alternativas: rechazar todo solapamiento con distinta auth (rompe `/x/{id}` + `/x/{id}/orders`, que es común en OpenAPI), rechazar todo par ambiguo aunque tenga la misma auth (rechaza specs válidos) y seguir parchando el desempate. Motivo: la prioridad solo es segura cuando un patrón contiene al otro; lo demás se decide en la escritura, que es donde el admin puede corregirlo. Consecuencias: el camino caliente no cambia; `catalog` compara O(n·m) patrones dentro de la transacción (1 000 × 1 000 comparaciones baratas como máximo); las rutas guardadas antes de C-08 se revisan en la próxima escritura del servicio; un canary cuya v2 cambia la auth necesita pasos manuales.
 - **D-22** — Deseables: `kin-openapi` solo para HU-40; `andybalholm/brotli` para HU-37; perfiles TLS como archivos en `TLS_PROFILES_DIR` (cierra la pregunta abierta 1 de la spec); h2c con `http.Protocols` (cierra la pregunta abierta 2).
 
 ## 17. Riesgos técnicos
@@ -573,3 +575,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.7 | 2026-10-19 | Detalle (T-84 a T-86, B-29): `catalog/pattern.go` (`TrimPatternSlash`, `PatternShape`, `validBraces`) compartido por `routing` y `catalog`; `routing.Route` ya no guarda `trailing`; RN-27 compara `prefixKey` (prefijo sin la `/` final, con `{` si termina dentro de un segmento con `{…}`); `Register` relee el servicio después de `bumpVersion` si no existía (B-29) y `checkLimits`/`storedService` aplican RN-28. |
 | 1.7 | 2026-10-19 | Detalle (T-79): `catalog.DecodeRoute` decodifica las rutas campo por campo y rechaza con 400 `field "<campo>" is not supported yet` los campos de HU-34 a HU-39 hasta T-49+; topes `timeout_ms` ≤ 300 000 y `retry_count` ≤ 10; los enteros de columnas `int4` ≤ `MaxInt32` y sin NUL en los textos; `admin.decode` nombra el campo en un error de tipo. |
 | 1.7 | 2026-10-19 | Detalle (T-87): métricas del pool de Postgres; timeout de 1 s en el lookup de API key en Postgres; `ReverseProxy` con `BufferPool`; los trailers de request solo pasan en gRPC (sin los de identidad); `upstream_url` sin `/` final; `health_path` limpio y bien escapado; `MinConns` ≤ `MaxConns`; `admin` nombra su rol con `catalog.AdminActor`. |
+| 1.8 | 2026-10-19 | C-08: referencia a la spec v1.8; §4.1 suma el 414 y `MaxHeaderBytes`; §7.1 suma el 409 por ambigüedad; §9 suma RN-29 y la validación de `//`, `.` y `..`; §14 acota RNF-01 a paths de hasta 8 KiB; D-24. |

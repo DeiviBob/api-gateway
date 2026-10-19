@@ -1,9 +1,9 @@
 # Plan de tareas — API Gateway
 
-> Estado: APROBADO | Versión: 1.7 | Fecha: 2026-10-19
-> Basado en: 02-spec.md v1.7 · 03-arquitectura.md v1.7
+> Estado: APROBADO | Versión: 1.8 | Fecha: 2026-10-19
+> Basado en: 02-spec.md v1.8 · 03-arquitectura.md v1.8
 
-**Progreso:** 101 / 118 tareas (T y B)
+**Progreso:** 101 / 120 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -737,6 +737,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 - Duodécima verificación: las dos condiciones de arriba ya se cumplen (T-21, T-25, T-38, T-47). Se suma una: el gateway no se expone a internet hasta B-23 y B-25 (H-31, H-33). B-23 y B-25 quedaron hechas el 2026-10-18.
 - Decimotercera verificación: B-25 confirmada; B-23 no cerraba el body que gotea ni el WebSocket (H-48, H-49), que cierra B-27 (2026-10-18). Falta que la próxima `/verificar` lo confirme. Se suma otra condición: no declarar rutas con distinto `auth_type`, `auth_scopes` o `rate_limit_rpm` bajo el mismo prefijo estático hasta T-83 (C-05, H-50); T-83 quedó hecha el 2026-10-19, falta que la próxima `/verificar` lo confirme.
 - Decimocuarta verificación: B-27 y T-83 (caso de H-50) confirmadas contra el compose; se levanta la condición de exponer a internet. La condición de C-05 queda así: no declarar bajo el mismo prefijo estático rutas con distinto `auth_type`, `auth_scopes` o `rate_limit_rpm` cuyos patrones solo difieran después de una `}` o en la `/` final, hasta T-84 (H-57, H-61). Se suma otra: no usar `{` a mitad de segmento (`/v{n}`) en rutas protegidas mientras haya clientes con `REGISTER_TOKEN` que no sean de total confianza, hasta T-85 (H-58).
+- Decimoquinta verificación: T-84 y T-85 confirmadas contra el compose; se levantan las dos condiciones de la decimocuarta. Se suman dos, hasta T-88 y T-89 (C-08): no declarar, bajo el mismo prefijo estático, una ruta con texto entre dos `{…}` (`{a}.{b}`) o con `//` en el `path_pattern` junto a otra con distinto `auth_type` o `auth_scopes` (H-68, H-72); y no exponer a internet servicios con muchas rutas bajo un mismo prefijo sin un tope de largo de request delante, como el proxy o el balanceador (H-71).
 
 - [x] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
@@ -869,6 +870,31 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
     - De paso: `TestCA_26_5_ShutdownLetsA10sRequestFinish` miraba el puerto público una sola vez, justo cuando `/readyz` ya daba 503 pero el listener todavía no cerraba (falló una vez). Ahora espera hasta 2 s.
     - Sin atajos `ponytail:`.
 
+- [ ] **T-88** — Rutas ambiguas con distinta auth y patrones limpios · L · C-08
+  - Qué (H-68, H-70, H-72, H-75 b):
+    - `catalog/pattern.go`: `contains(a, b)` y `overlaps(a, b)` por segmentos (RN-29), sobre los segmentos ya parseados de `routing`/`PatternShape`, sin regex.
+    - `checkAmbiguity` junto a `checkPrefixConflicts` (misma transacción, después de `bumpVersion`, S-35): compara las rutas del servicio que se escribe con las de todos los servicios, activos o no; dos ambiguas o de la misma forma, con algún método en común y distinto `auth_type` o `auth_scopes` (como conjunto) → `ErrConflict` 409 `route is ambiguous with "<patrón>" of service "<nombre>"`. En POST/PATCH de rutas (CA-18.11) y en `Register` (CA-16.14), con cualquier token. DELETE no.
+    - Discovery: cada operación se identifica por forma y métodos (CA-17.7: renombrar un `{…}` conserva `id` y `pinned_fields`); la que coincide con una manual por forma y algún método no se crea y deja WARN (CA-17.9); dos operaciones de la misma forma con métodos en común → 502 (CA-17.5).
+    - 400 en `path_pattern` (CA-18.2), `public_prefix` (CA-16.4) y `health_path` (CA-15.1) con segmentos vacíos (`//`), `.` o `..`; `public_prefix` también con llaves. 502 en el discovery (CA-17.5).
+    - README: qué es una ruta ambigua y cómo corregir un 409.
+  - Cubre: RN-29, CA-01.10, CA-02.1, CA-15.1, CA-16.4, CA-16.14, CA-17.5, CA-17.7, CA-17.9, CA-18.2, CA-18.11
+  - Archivos: `internal/catalog/{pattern.go,conflict.go,routes.go,register.go,sync.go,discovery.go}` y tests, `README.md`
+  - Hecho cuando:
+    - Tabla de `contains`/`overlaps`: `/users/me` en `/users/{id}`; `/r/{id}.pdf` en `/r/{id}`; `/x/{id}/orders` en `/x/{id}`; `/r/{a}.{b}` y `/r/{id}` ambiguos; `/users/me` y `/users/{id}/orders` ambiguos; `/v1{n}` en `/v{n}`; `/a.{x}` y `/{x}.b` se solapan; `/a{x}` y `/b{x}` no.
+    - Integración: `/r/{id}` (`jwt`, GET) y crear `/r/{a}.{b}` (`none`, GET) → 409 sin cambios; con POST en vez de GET → 201; con la misma auth → 201; `/r/{id}.pdf` (`none`) → 201; el mismo caso por `register` con admin y con `register` → 409; entre dos servicios con prefijo idéntico → 409.
+    - Integración del caso de H-70 (manual `/svc/r/{id}` `jwt` + spec `/r/{x}/` `none`): no se crea, WARN; renombrar `{id}` → `{x}` en el spec conserva `id` y `pinned_fields`; spec con `/x/{id}` y `/x/{oid}/` (GET los dos) → 502.
+    - 400 por `//`, `.` y `..` en los tres campos.
+    - Los tests de T-83/T-84 siguen en verde (sus ejemplos son contenidos) y los que armaban rutas ambiguas con distinta auth se ajustan.
+    - Las mutaciones de `contains` (prefijo, sufijo, cantidad de segmentos) y de "algún método en común" dan rojo.
+  - Depende de: —
+
+- [ ] **T-89** — Topes de path y headers en el puerto público · S · [P] · C-08
+  - Qué (H-71): constantes `MaxPathBytes` = 8 192 y `PublicMaxHeaderBytes` = 64 KiB en `config`, junto a `PublicReadTimeout`. Si el path crudo (sin la query) supera 8 192 bytes → 414 `uri too long` antes de `Normalize`, sin lookup ni upstream, con log y métrica como cualquier respuesta (CA-07.4). `http.Server.MaxHeaderBytes` del puerto público (CA-07.5, 431 de `net/http`).
+  - Cubre: CA-07.4, CA-07.5, RNF-01
+  - Archivos: `internal/config/config.go`, `internal/gateway/server.go` (o donde corre `Normalize`), `internal/app/shutdown.go`, tests, `internal/routing/table_bench_test.go`
+  - Hecho cuando: test de 8 192 bytes → pasa y de 8 193 → 414 sin llamar al upstream; test de integración del servidor real con 65 KiB de headers → 431; `BenchmarkLookup1000SharedPrefix` con un path de 8 KiB < 1 ms; la mutación del `>` por `>=` da rojo.
+  - Depende de: —
+
 ## Cobertura de criterios de aceptación
 
 | CA | Tareas |
@@ -884,6 +910,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-05.1 – CA-05.6 | T-43 |
 | CA-06.1 – CA-06.6 | T-24 |
 | CA-07.1 – CA-07.3 | T-24 |
+| CA-07.4, CA-07.5 | T-89 |
 | CA-08.1, 08.4, 08.5, 08.6 | T-27 |
 | CA-08.2, 08.3, 08.7 | T-28 (CA-08.5 con JWKS también T-28) |
 | CA-09.1 – CA-09.9 | T-31 |
@@ -906,13 +933,15 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-16.9 | T-73 (también T-85) |
 | CA-16.10 – CA-16.12 | T-77 (CA-16.12 también T-86) |
 | CA-16.13 | T-86 |
+| CA-16.14 | T-88 |
 | CA-17.1, 17.4, 17.5 | T-10 |
 | CA-17.2, 17.3, 17.6 | T-20 |
-| CA-17.7 – CA-17.11 | T-21 |
+| CA-17.7 – CA-17.11 | T-21 (CA-17.7 y CA-17.9 también T-88) |
 | CA-18.1, 18.2, 18.6, 18.7, 18.8, 18.9 | T-16 (CA-18.1/18.2 también T-79; CA-18.6 también T-75) |
 | CA-18.3 | T-16, T-17 |
 | CA-18.4, 18.5 | T-17 |
 | CA-18.10 | T-16, T-17 |
+| CA-18.11 | T-88 |
 | CA-19.1 – CA-19.4 | T-18 |
 | CA-19.5 | T-22 |
 | CA-20.1 – CA-20.4 | T-19 |
@@ -986,3 +1015,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 1.6 | 2026-10-19 | Detalle: decimocuarta `/verificar` (NO APTO): se agregan B-29 (H-59), B-30 (H-62), T-84 (H-57, H-61), T-85 (H-58) y T-86 (H-60), las tres bloqueadas hasta `/cambio`, y T-87 (H-54, H-55, H-64 a H-66); T-82 suma H-22, H-53 y H-63; se actualizan las condiciones de entrega. |
 | 1.7 | 2026-10-19 | C-07: T-84, T-85 y T-86 se desbloquean y se reescriben (H-57, H-61, H-58, H-60); T-86 depende de B-29; referencia a spec v1.7 y arquitectura v1.7. |
 | 1.7 | 2026-10-19 | Detalle: se agrega B-31 (DSN con parámetros de pgxpool rompe las migraciones), encontrado en T-82. |
+| 1.8 | 2026-10-19 | C-08 (decimoquinta verificación, NO APTO): se agregan T-88 (rutas ambiguas, discovery por forma y patrones limpios: H-68, H-70, H-72, H-75 b) y T-89 (414 y 431: H-71); la B-33 propuesta queda dentro de T-88; condición de entrega de la decimoquinta; referencia a spec v1.8 y arquitectura v1.8. |
