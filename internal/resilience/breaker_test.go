@@ -177,6 +177,31 @@ func TestLateOutcomeIgnoredAndZeroMaxDisables(t *testing.T) {
 	}
 }
 
+func TestCA_14_2_OnlyARequestWithoutBodyTakesThePendingProbeOver(t *testing.T) {
+	// B-32 (H-69): every request with a body took the slot over in turn, so all of them reached the upstream.
+	clk := &clock{t: time.Unix(0, 0)}
+	b := NewBreakers(clk.now)
+	params := BreakerParams{MaxFailures: 1, Cooldown: time.Second}
+	done, _ := b.Allow("svc", params)
+	done(Failure)
+	clk.advance(2 * time.Second)
+	waiting := func() bool { return true }
+	if _, err := b.AllowPending("svc", params, waiting); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 50 {
+		if _, err := b.AllowPending("svc", params, waiting); !errors.Is(err, ErrOpen) {
+			t.Fatalf("request %d with a body took the probe over: %v", i, err)
+		}
+	}
+	if _, err := b.Allow("svc", params); err != nil {
+		t.Fatalf("a request without body must take the waiting probe over: %v", err)
+	}
+	if _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
+		t.Fatalf("a second take over: %v", err)
+	}
+}
+
 func TestCA_14_3_ProbeWithAPendingBodyCanBeTakenOver(t *testing.T) {
 	// B-30: while the probe still waits for its client's body, it says nothing yet; another request probes.
 	clk := &clock{t: time.Unix(0, 0)}

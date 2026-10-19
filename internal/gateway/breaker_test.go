@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -383,6 +384,57 @@ func TestCA_14_3_TricklingBodyDoesNotHoldTheProbe(t *testing.T) {
 		}
 		if code := <-slow; code != http.StatusOK {
 			t.Errorf("trickling POST: %d", code)
+		}
+	})
+}
+
+// hungUpstream never reads the body nor answers until the attempt ends, like a host that does not accept
+// the connection; calls counts the requests that reached it.
+type hungUpstream struct{ calls *atomic.Int32 }
+
+func (u hungUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	u.calls.Add(1)
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+func TestCA_14_2_HalfOpenLetsOneRequestWithBodyThrough(t *testing.T) {
+	// B-32 (H-69): a probe whose body the transport has not read yet (dial, upstream that does not read)
+	// counted as waiting for its client, so every concurrent POST took over and reached the upstream.
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		opts := Options{
+			Upstream: hungUpstream{&calls}, RequestDeadline: time.Minute, Metrics: obs.NewMetrics(nil),
+			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+		}
+		h, _ := newHandlerOpts(t, opts, cbRoute("a", 0))
+		done, _ := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+		done(resilience.Failure)
+		time.Sleep(31 * time.Second) // past cb_cooldown_seconds
+		codes := make(chan int, 50)
+		for i := range 50 {
+			method := "POST"
+			if i == 49 {
+				method = "GET" // a request without body may only take over a probe that waits for its client
+			}
+			go func() {
+				codes <- do(h, method, "/a", func(r *http.Request) {
+					if method == "POST" {
+						r.Body, r.ContentLength = io.NopCloser(strings.NewReader("whole body")), -1
+					}
+				}).Code
+			}()
+			synctest.Wait()
+		}
+		if n := calls.Load(); n != 1 {
+			t.Errorf("%d requests reached the upstream while half-open, want 1", n)
+		}
+		got := map[int]int{}
+		for range 50 {
+			got[<-codes]++
+		}
+		if got[http.StatusServiceUnavailable] != 49 {
+			t.Errorf("statuses %v, want 49 × 503", got)
 		}
 	})
 }

@@ -63,7 +63,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	var pending func() bool
 	if req.Body != nil && req.Body != http.NoBody {
 		cb := &clientBody{ReadCloser: req.Body}
-		req.Body, pending = cb, cb.pending
+		req.Body, pending = cb, cb.waiting
 	}
 	done, err := t.breakers.AllowPending(r.ServiceID, resilience.BreakerParams{
 		MaxFailures: r.CBMaxFailures, Cooldown: time.Duration(r.CBCooldownSeconds) * time.Second,
@@ -320,9 +320,6 @@ func (b *clientBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// pending reports whether the client may still be sending the body, for the half-open probe (B-30).
-func (b *clientBody) pending() bool { return !b.ended.Load() }
-
 // stall blames the client when time runs out while the upstream transport waits for its body: a body
 // that trickles in stays under the server's ReadTimeout and never fails a read (B-27). An upstream that
 // stops reading blocks the transport on the write instead, so it still fails.
@@ -333,7 +330,8 @@ func stall(req *http.Request) {
 }
 
 // waiting reports whether the transport is waiting for the client's body: in a read, or between two reads
-// of a body that has not ended. An upstream that stops reading leaves the last read far behind.
+// of a body that has not ended. An upstream that stops reading leaves the last read far behind, and one
+// not yet connected has not read at all; neither holds a half-open probe open for others (B-30, B-32).
 func (b *clientBody) waiting() bool {
 	return b.reading.Load() || !b.ended.Load() && time.Since(time.Unix(0, b.lastRead.Load())) < readGap
 }
