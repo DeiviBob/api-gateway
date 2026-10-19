@@ -201,3 +201,21 @@ func TestCA_17_6_InvalidExtension(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestCA_17_5_TooManyOperations(t *testing.T) {
+	// T-78 (H-30): a huge spec would hold the register transaction and the config_state lock.
+	spec := func(n int) string {
+		paths := make([]string, n)
+		for i := range paths {
+			paths[i] = fmt.Sprintf(`"/p%d":{"get":{}}`, i)
+		}
+		return `{"paths":{` + strings.Join(paths, ",") + `}}`
+	}
+	if _, _, err := discover(context.Background(), http.DefaultClient, serve(t, 200, spec(maxOperations)), 1<<30); err != nil {
+		t.Fatalf("%d operations: %v", maxOperations, err)
+	}
+	_, _, err := discover(context.Background(), http.DefaultClient, serve(t, 200, spec(maxOperations+1)), 1<<30)
+	if err == nil || err.Error() != "registration failed: too many operations" {
+		t.Errorf("%d operations: err = %v", maxOperations+1, err)
+	}
+}

@@ -5,6 +5,7 @@ package catalog_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -378,5 +379,43 @@ func TestCA_16_4_RootPrefixMeansNoPrefix(t *testing.T) {
 	var empty int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM services WHERE public_prefix = ''`).Scan(&empty); err != nil || empty != 0 {
 		t.Errorf("rows with an empty public_prefix: %d, %v", empty, err)
+	}
+}
+
+func TestCA_17_5_TooManyOperationsChangesNothing(t *testing.T) {
+	pool := dbtest.Start(t)
+	paths := make([]string, 1001)
+	for i := range paths {
+		paths[i] = fmt.Sprintf(`"/p%d":{"get":{}}`, i)
+	}
+	url := openapiServer(t, `{"paths":{`+strings.Join(paths, ",")+`}}`)
+	r := catalog.NewRegistry(pool, 1<<30)
+	before := counts(t, pool)
+	_, err := r.Register(context.Background(), catalog.RegisterInput{Name: "big", UpstreamURL: url}, "admin", "r")
+	if !errors.Is(err, catalog.ErrDiscovery) || err.Error() != "registration failed: too many operations" {
+		t.Fatalf("err = %v", err)
+	}
+	if after := counts(t, pool); after != before {
+		t.Errorf("changed: %v → %v", before, after)
+	}
+}
+
+func TestCA_17_1_ManyOperationsInOneRegister(t *testing.T) {
+	// T-78: the discovered routes go in one batch; all of them, with their fields, must land.
+	pool := dbtest.Start(t)
+	paths := make([]string, 300)
+	for i := range paths {
+		paths[i] = fmt.Sprintf(`"/p%d/{id}":{"get":{"x-gateway-auth":"none","x-gateway-scopes":["s%d"]},"post":{}}`, i, i)
+	}
+	url := openapiServer(t, `{"paths":{`+strings.Join(paths, ",")+`}}`)
+	res, err := catalog.NewRegistry(pool, 1<<30).Register(context.Background(), catalog.RegisterInput{Name: "big", UpstreamURL: url}, "admin", "r")
+	if err != nil || res.Routes != 600 {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	var n int
+	err = pool.QueryRow(context.Background(), `SELECT count(*) FROM routes
+		WHERE path_pattern = '/p7/{id}' AND allowed_methods = '{GET}' AND auth_type = 'none' AND auth_scopes = '{s7}'`).Scan(&n)
+	if err != nil || n != 1 {
+		t.Errorf("route /p7/{id} GET: %d, %v", n, err)
 	}
 }

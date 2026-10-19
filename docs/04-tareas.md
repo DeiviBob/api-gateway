@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.7 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v1.7 · 03-arquitectura.md v1.7
 
-**Progreso:** 96 / 117 tareas (T y B)
+**Progreso:** 97 / 117 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -764,12 +764,13 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Depende de: —
   - Nota: `catalog.Register` usa el actor que ya recibía: si no es `admin` (`adminActor`), aplica RN-28. (1) `checkUpstreamURL` compara el `upstream_url` **antes de descargar el spec**, para que una URL que se va a rechazar nunca reciba el GET (lo encontró la prueba manual: con la descarga primero, `register` hacía SSRF a la URL nueva); la transacción lo vuelve a comparar con la fila bloqueada. (2) `deactivated_by = manual` → 403. (3) Superposición: `bumpVersion` pasó a correr justo después del lock del servicio (mismo orden de locks), así que los servicios con prefijo idéntico se leen antes y después del upsert y la sincronización con `config_state` bloqueada; uno nuevo → 403. Alcanza con el prefijo idéntico: un anidado que RN-27 acepta implica uno idéntico. `loadPrefixes` se comparte con RN-27 (`conflictWith`), así que hay una sola lectura después de sincronizar. `catalog.ErrForbidden` → 403 en `admin.written`; el envoltorio audita la fila `denied`. Los tests que con la spec nueva hacen cosas de admin (URL nueva, reactivar `manual`, canary entre servicios, `TestCA_17_6` con URL nueva) registran ahora con `admin`. README: límites de `REGISTER_TOKEN` y cómo abrir un canary. Mutaciones (6) en rojo; contra el compose: intruso 403, URL nueva 403 sin GET, `manual` 403 (y `/echo/hello` 404 hasta que admin lo reactiva), canary abierto por admin y re-registro de la v2 con `register` 201, rechazos en `/gateway/audit` como `denied`. Sin atajos `ponytail:`.
 
-- [ ] **T-78** — Tope de operaciones por spec e inserción en lote · S · [P]
+- [x] **T-78** — Tope de operaciones por spec e inserción en lote · S · [P]
   - Qué (H-30): tope de operaciones por `openapi.json` (supuesto: 1 000, constante con nombre) → 502 `registration failed: too many operations`; `insertDiscovered` con un solo `INSERT … SELECT … unnest($2::text[], $3::text[]) ON CONFLICT DO NOTHING`.
   - Cubre: CA-17.1, CA-17.5
   - Archivos: `internal/catalog/discovery.go`, `register.go`, `discovery_test.go`, `register_integration_test.go`
   - Hecho cuando: test del spec con 1 001 operaciones → 502 sin cambios en la base; los tests de discovery e integración de T-09/T-10 siguen en verde.
   - Depende de: —
+  - Nota: `maxOperations` = 1000 en `discover`; corta apenas se pasa. En vez de un `INSERT … unnest(…)` se usa un `pgx.Batch` con los updates, los inserts y un solo `DELETE … = ANY($1)`: es un solo viaje a la base y cada insert conserva su `RETURNING` para detectar el choque con una ruta manual (CA-17.9). `unnest` pedía arrays 2D rectangulares para `auth_scopes` y `allowed_methods`. Tests: `TestCA_17_5_TooManyOperations` (1 000 pasa, 1 001 da 502), `TestCA_17_5_TooManyOperationsChangesNothing` y `TestCA_17_1_ManyOperationsInOneRegister` (600 rutas con sus campos). Sin atajos `ponytail:`.
 
 - [ ] **T-79** — Partes propias de CA-18.1 y CA-18.2 · S · [P]
   - Qué (H-02, H-03, H-17): enteros fuera de `int4` y `\x00` → 400 en vez de 500, con tope de `retry_count` y `timeout_ms`; `host`, `canary_match`, `ip_*` y `cache_enabled` → 400 `field "<campo>" is not supported yet` hasta T-49; el 400 por tipo nombra el campo (`*json.UnmarshalTypeError`).
