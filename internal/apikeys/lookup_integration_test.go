@@ -121,40 +121,32 @@ func TestCA_09_4_RedisDownFallsBackToTheDatabase(t *testing.T) {
 	}
 }
 
-func TestCA_09_5_LastUsedInTheBackground(t *testing.T) {
+func TestCA_09_5_LastUsedWrittenInOneBatch(t *testing.T) {
+	// H-41: the uses of a window go out in one UPDATE … FROM unnest; an older use never overwrites a newer one.
 	e := newEnv(t)
-	c := e.create(t, apikeys.CreateInput{Name: "partner"})
+	used, newer, idle := e.create(t, apikeys.CreateInput{Name: "used"}), e.create(t, apikeys.CreateInput{Name: "newer"}), e.create(t, apikeys.CreateInput{Name: "idle"})
 	ctx := context.Background()
-	// Another transaction holds the row, so the UPDATE waits: Touch must not.
-	tx, err := e.pool.Begin(ctx)
-	if err != nil {
+	later := e.clock().Add(time.Hour)
+	if _, err := e.pool.Exec(ctx, `UPDATE api_keys SET last_used_at = $2 WHERE id = $1`, newer.ID, later); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM api_keys WHERE id = $1 FOR UPDATE`, c.ID); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	e.store.Touch(ctx, c.ID)
-	if d := time.Since(start); d > 100*time.Millisecond {
-		t.Errorf("Touch blocked %v", d)
-	}
-	time.Sleep(300 * time.Millisecond)
-	_ = tx.Rollback(ctx)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		var used *time.Time
-		if err := e.pool.QueryRow(ctx, `SELECT last_used_at FROM api_keys WHERE id = $1`, c.ID).Scan(&used); err != nil {
+	e.store.Touch(ctx, used.ID)
+	e.store.Touch(ctx, newer.ID)
+	stopped, stop := context.WithCancel(ctx)
+	stop() // RunTouches writes what it has on the way out, then returns
+	e.store.RunTouches(stopped)
+	for id, want := range map[string]*time.Time{used.ID: ptr(e.clock()), newer.ID: &later, idle.ID: nil} {
+		var got *time.Time
+		if err := e.pool.QueryRow(ctx, `SELECT last_used_at FROM api_keys WHERE id = $1`, id).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
-		if used != nil && used.Equal(e.clock()) {
-			break
+		if (got == nil) != (want == nil) || got != nil && !got.Equal(*want) {
+			t.Errorf("%s: last_used_at = %v, want %v", id, got, want)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("last_used_at = %v", used)
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func ptr[T any](v T) *T { return &v }
 
 // Through the real provider: a revoked key fails on the next call, without waiting for the cache (CA-09.7),
 // and a rotation-free key past expires_at is expired.

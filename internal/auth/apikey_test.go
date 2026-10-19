@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,9 +18,14 @@ type fakeKeys struct {
 	records map[string]apikeys.Record // by hash
 	err     error
 	touched []string
+	lookups int
 }
 
+// key is a well-formed key of RN-12 (gw_ + 64 hex) named after name.
+func key(name string) string { return "gw_" + apikeys.Hash(name) }
+
 func (f *fakeKeys) Lookup(_ context.Context, hash string) (apikeys.Record, error) {
+	f.lookups++
 	if f.err != nil {
 		return apikeys.Record{}, f.err
 	}
@@ -38,12 +44,12 @@ func keysFixture() *fakeKeys {
 		return r
 	}
 	return &fakeKeys{records: map[string]apikeys.Record{
-		apikeys.Hash("gw_ok"):       rec("ok", nil),
-		apikeys.Hash("gw_future"):   rec("future", func(r *apikeys.Record) { r.ExpiresAt = &future }),
-		apikeys.Hash("gw_revoked"):  rec("revoked", func(r *apikeys.Record) { r.IsActive = false; r.ExpiresAt = &past }),
-		apikeys.Hash("gw_expired"):  rec("expired", func(r *apikeys.Record) { r.ExpiresAt = &past }),
-		apikeys.Hash("gw_orders"):   rec("orders", func(r *apikeys.Record) { r.ServiceID = "svc-orders" }),
-		apikeys.Hash("gw_nowscope"): rec("nowscope", func(r *apikeys.Record) { r.Scopes = nil }),
+		apikeys.Hash(key("ok")):       rec("ok", nil),
+		apikeys.Hash(key("future")):   rec("future", func(r *apikeys.Record) { r.ExpiresAt = &future }),
+		apikeys.Hash(key("revoked")):  rec("revoked", func(r *apikeys.Record) { r.IsActive = false; r.ExpiresAt = &past }),
+		apikeys.Hash(key("expired")):  rec("expired", func(r *apikeys.Record) { r.ExpiresAt = &past }),
+		apikeys.Hash(key("orders")):   rec("orders", func(r *apikeys.Record) { r.ServiceID = "svc-orders" }),
+		apikeys.Hash(key("nowscope")): rec("nowscope", func(r *apikeys.Record) { r.Scopes = nil }),
 	}}
 }
 
@@ -70,19 +76,19 @@ func TestCA_09_1_HeaderOrQuery(t *testing.T) {
 	keys := keysFixture()
 	p := newKeyProvider(keys)
 	for name, r := range map[string]*http.Request{
-		"header":         keyReq(t, "gw_ok", ""),
-		"query":          keyReq(t, "", "gw_ok"),
-		"header wins":    keyReq(t, "gw_ok", "gw_revoked"),
-		"future expiry":  keyReq(t, "gw_future", ""),
-		"own service":    keyReq(t, "gw_orders", ""),
-		"scopes allowed": keyReq(t, "gw_ok", ""),
+		"header":         keyReq(t, key("ok"), ""),
+		"query":          keyReq(t, "", key("ok")),
+		"header wins":    keyReq(t, key("ok"), key("revoked")),
+		"future expiry":  keyReq(t, key("future"), ""),
+		"own service":    keyReq(t, key("orders"), ""),
+		"scopes allowed": keyReq(t, key("ok"), ""),
 	} {
 		id, err := p.Authenticate(r, keyRoute("svc-orders"))
 		if err != nil || id.UserID[:len("apikey:partner-")] != "apikey:partner-" || id.APIKeyID == "" || id.KeyRPM != 7 {
 			t.Errorf("%s: %+v %v", name, id, err)
 		}
 	}
-	id, _ := p.Authenticate(keyReq(t, "gw_ok", ""), keyRoute("s", "read"))
+	id, _ := p.Authenticate(keyReq(t, key("ok"), ""), keyRoute("s", "read"))
 	if id.UserID != "apikey:partner-ok" || len(id.Scopes) != 1 || id.Scopes[0] != "read" || id.APIKeyID != "ok" {
 		t.Errorf("identity = %+v", id)
 	}
@@ -91,10 +97,10 @@ func TestCA_09_1_HeaderOrQuery(t *testing.T) {
 func TestCA_09_2_RejectionReasons(t *testing.T) {
 	p := newKeyProvider(keysFixture())
 	for key, want := range map[string]string{
-		"":           "unauthorized: missing API key",
-		"gw_nope":    "unauthorized: invalid API key",
-		"gw_revoked": "unauthorized: API key is revoked",
-		"gw_expired": "unauthorized: API key is expired",
+		"":             "unauthorized: missing API key",
+		key("nope"):    "unauthorized: invalid API key",
+		key("revoked"): "unauthorized: API key is revoked",
+		key("expired"): "unauthorized: API key is expired",
 	} {
 		_, err := p.Authenticate(keyReq(t, key, ""), keyRoute("s"))
 		var ae *Error
@@ -107,8 +113,8 @@ func TestCA_09_2_RejectionReasons(t *testing.T) {
 func TestCA_09_2_ExpiresExactlyNow(t *testing.T) {
 	keys := keysFixture()
 	exp := t0
-	keys.records[apikeys.Hash("gw_edge")] = apikeys.Record{Found: true, ID: "edge", Name: "edge", IsActive: true, ExpiresAt: &exp}
-	if _, err := newKeyProvider(keys).Authenticate(keyReq(t, "gw_edge", ""), keyRoute("s")); err == nil || err.Error() != "unauthorized: API key is expired" {
+	keys.records[apikeys.Hash(key("edge"))] = apikeys.Record{Found: true, ID: "edge", Name: "edge", IsActive: true, ExpiresAt: &exp}
+	if _, err := newKeyProvider(keys).Authenticate(keyReq(t, key("edge"), ""), keyRoute("s")); err == nil || err.Error() != "unauthorized: API key is expired" {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -116,11 +122,11 @@ func TestCA_09_2_ExpiresExactlyNow(t *testing.T) {
 func TestCA_09_5_TouchOnlyOnSuccess(t *testing.T) {
 	keys := keysFixture()
 	p := newKeyProvider(keys)
-	_, _ = p.Authenticate(keyReq(t, "gw_ok", ""), keyRoute("s"))
-	for _, k := range []string{"gw_revoked", "gw_expired", "gw_nope", "gw_orders"} {
+	_, _ = p.Authenticate(keyReq(t, key("ok"), ""), keyRoute("s"))
+	for _, k := range []string{key("revoked"), key("expired"), key("nope"), key("orders")} {
 		_, _ = p.Authenticate(keyReq(t, k, ""), keyRoute("other"))
 	}
-	_, _ = p.Authenticate(keyReq(t, "gw_ok", ""), keyRoute("s", "admin")) // insufficient scopes is no success
+	_, _ = p.Authenticate(keyReq(t, key("ok"), ""), keyRoute("s", "admin")) // insufficient scopes is no success
 	if len(keys.touched) != 1 || keys.touched[0] != "ok" {
 		t.Errorf("touched = %v", keys.touched)
 	}
@@ -132,13 +138,13 @@ func TestCA_09_8_ServiceBoundKeyBeforeScopes(t *testing.T) {
 	reg.Register("apikey", p)
 	// Another service, even with the scopes missing too: 403 for the service, checked first.
 	for _, scopes := range [][]string{nil, {"read"}, {"admin"}} {
-		_, _, err := reg.Authenticate(keyReq(t, "gw_orders", ""), keyRoute("svc-billing", scopes...))
+		_, _, err := reg.Authenticate(keyReq(t, key("orders"), ""), keyRoute("svc-billing", scopes...))
 		var ae *Error
 		if !errors.As(err, &ae) || ae.Status != http.StatusForbidden || err.Error() != "unauthorized: API key not allowed for this service" {
 			t.Errorf("scopes %v: %v", scopes, err)
 		}
 	}
-	if _, ok, err := reg.Authenticate(keyReq(t, "gw_orders", ""), keyRoute("svc-orders", "read")); !ok || err != nil {
+	if _, ok, err := reg.Authenticate(keyReq(t, key("orders"), ""), keyRoute("svc-orders", "read")); !ok || err != nil {
 		t.Errorf("own service: %v %v", ok, err)
 	}
 }
@@ -147,11 +153,11 @@ func TestCA_09_9_UnboundKeyOnlyByScopes(t *testing.T) {
 	reg := NewRegistry()
 	reg.Register("apikey", newKeyProvider(keysFixture()))
 	for _, svc := range []string{"svc-orders", "svc-billing"} {
-		if _, ok, err := reg.Authenticate(keyReq(t, "gw_ok", ""), keyRoute(svc, "read")); !ok || err != nil {
+		if _, ok, err := reg.Authenticate(keyReq(t, key("ok"), ""), keyRoute(svc, "read")); !ok || err != nil {
 			t.Errorf("%s: %v %v", svc, ok, err)
 		}
 	}
-	_, _, err := reg.Authenticate(keyReq(t, "gw_nowscope", ""), keyRoute("svc-orders", "read"))
+	_, _, err := reg.Authenticate(keyReq(t, key("nowscope"), ""), keyRoute("svc-orders", "read"))
 	if err == nil || err.Error() != "unauthorized: insufficient scopes" {
 		t.Errorf("without scopes: %v", err)
 	}
@@ -160,9 +166,29 @@ func TestCA_09_9_UnboundKeyOnlyByScopes(t *testing.T) {
 func TestAPIKeyStoreFailureIsInternal(t *testing.T) {
 	keys := keysFixture()
 	keys.err = errors.New("db down")
-	_, err := newKeyProvider(keys).Authenticate(keyReq(t, "gw_ok", ""), keyRoute("s"))
+	_, err := newKeyProvider(keys).Authenticate(keyReq(t, key("ok"), ""), keyRoute("s"))
 	var ae *Error
 	if err == nil || errors.As(err, &ae) {
 		t.Errorf("err = %v, want an internal error", err)
+	}
+}
+
+func TestCA_09_1_MalformedKeyNeverReachesTheStore(t *testing.T) {
+	// H-41: a key that cannot exist (RN-12) is refused without Redis or the database.
+	hex := apikeys.Hash("x")
+	keys := keysFixture()
+	p := newKeyProvider(keys)
+	for _, k := range []string{"gw_ok", "gw_" + hex[:63], "gw_" + hex + "0", "GW_" + hex, "gw_" + strings.ToUpper(hex), "xx_" + hex, hex, "gw_" + hex[:63] + "g"} {
+		_, err := p.Authenticate(keyReq(t, k, ""), keyRoute("s"))
+		var ae *Error
+		if !errors.As(err, &ae) || ae.Status != http.StatusUnauthorized || err.Error() != "unauthorized: invalid API key" {
+			t.Errorf("%q: %v", k, err)
+		}
+	}
+	if keys.lookups != 0 {
+		t.Errorf("%d malformed keys reached the store", keys.lookups)
+	}
+	if _, err := p.Authenticate(keyReq(t, key("ok"), ""), keyRoute("s")); err != nil || keys.lookups != 1 {
+		t.Errorf("well-formed key: %v, %d lookups", err, keys.lookups)
 	}
 }

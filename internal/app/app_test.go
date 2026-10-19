@@ -154,3 +154,17 @@ func TestAuthProvidersRegistersJWTAndAPIKey(t *testing.T) {
 		}
 	}
 }
+
+func TestCA_32_3_PoolSizedForQueriesAndListeners(t *testing.T) {
+	// H-41: the two LISTEN connections (tables and health) never eat into the query connections.
+	pc, err := poolConfig("postgres://u:p@db:5432/gw?sslmode=disable&pool_max_conns=3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int32(config.PostgresQueryConns + config.PostgresListenConns); pc.MaxConns != want {
+		t.Errorf("MaxConns = %d, want %d", pc.MaxConns, want)
+	}
+	if _, err := poolConfig("postgres://%zz"); err == nil {
+		t.Error("an unparsable DSN must fail")
+	}
+}

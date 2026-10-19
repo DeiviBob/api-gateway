@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.4 | Fecha: 2026-10-18
 > Basado en: 02-spec.md v1.5 · 03-arquitectura.md v1.5
 
-**Progreso:** 88 / 111 tareas (T y B)
+**Progreso:** 89 / 111 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -780,12 +780,13 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Hecho cuando: una `/verificar` sin ⚠️ propios en esos CA.
   - Depende de: T-75, T-79, B-21 y las tareas dueñas nombradas
 
-- [ ] **T-81** — Pool de Postgres y `last_used_at` en lote · M
+- [x] **T-81** — Pool de Postgres y `last_used_at` en lote · M
   - Qué (H-41): `MaxConns` explícito (constante en `config`, sumando las 2 conexiones de `LISTEN`); `Touch` deja de lanzar un `UPDATE` por request: los usos se juntan en memoria y se escriben cada 10 a 30 s con un solo `UPDATE … FROM unnest(…)` (como decía la arquitectura); `Lookup` rechaza sin ir a la base las claves que no cumplen `^gw_[0-9a-f]{64}$`.
   - Cubre: CA-09.5, CA-32.3, RNF-04
   - Archivos: `internal/app/app.go`, `internal/apikeys/lookup.go`, `internal/auth/apikey.go`, `internal/config/config.go`, tests
   - Hecho cuando: test con reloj inyectable de que N usos dan un solo `UPDATE` por ventana; test de que una clave mal formada no llega al store; prueba de carga contra `--profile multi` (k6 o vegeta, rutas `apikey`) con `/readyz` en 200 y `pool.Stat()` sin esperas, anotada en la nota de la tarea.
   - Depende de: —
+  - Nota: `config.PostgresQueryConns` (10) + `PostgresListenConns` (2) → `MaxConns` 12 con `app.poolConfig`, que pisa el `pool_max_conns` del DSN; supuesto: con `max_connections` 100 entran 8 réplicas. `Touch` guarda el último uso por clave en un mapa; `Store.RunTouches` (goroutine de `app`, se detiene después del drenaje y antes de cerrar el pool) escribe cada `config.LastUsedFlushInterval` (15 s) con un `UPDATE … FROM unnest($1::uuid[], $2::timestamptz[])` que no pisa un uso más nuevo, con timeout de 2 s, y una vez más al apagar; si falla, se loguea y se pierde (es informativo). `apikeys.WellFormed` (`gw_` + 64 hex en minúscula) hace que el provider responda 401 `invalid API key` sin ir a Redis ni a la base; los tests de `auth` y `gateway` usan ahora claves con ese formato. Carga con k6 1.3.0 contra `--profile multi`: 1 500 req/s durante 40 s a una ruta `apikey` (3 de cada 4 con clave válida, alternando instancias): 60 001 requests, 0 fallas, p99 29,6 ms; 8 `UPDATE` en `api_keys` (`n_tup_upd`) para unos 45 000 usos; `/readyz` 45 de 45 en 200 en las dos; como máximo 11 conexiones por instancia, todas `idle`. `pool.Stat()` no está expuesto, así que "sin esperas" se midió por esas señales. Sin atajos `ponytail:`.
 
 - [ ] **T-82** — Tests que dejan pasar mutaciones de las Fases 2 a 5 · M · [P]
   - Qué (H-40): un test que mate cada mutación de §5 de la duodécima verificación: `lastFailure` del probe fallido (CA-14.3), `Ceil`→`Round` en `Retry-After` (CA-12.2), la IP como cliente con usuario autenticado (CA-12.4), pesos 0 y 100 (CA-19.1), 500 no sano en el poller (CA-15.1), `ShutdownGrace` 15 s y `HealthCheckTimeout` 5 s, status 400 en el nivel de log (CA-28.3), gauge semiabierto = 2 (CA-29.5), breaker abierto entre reintentos (CA-13.x). Además: CA-05.3 con auth, CORS y rate limit sobre un upgrade; CA-15.1 con el cliente de `defaults()`; `TestCA_14_2` y CA-03.7 de integración sin `Sleep`; CA-15.6, 19.3, 24.3 y 24.4 con su id en el nombre.

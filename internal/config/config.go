@@ -38,6 +38,11 @@ const (
 	UpstreamMaxIdleConns        = 200
 	UpstreamMaxIdleConnsPerHost = 20
 	UpstreamIdleConnTimeout     = 90 * time.Second
+	// The Postgres pool: query connections plus one each for the LISTEN of tables and health, which
+	// hold theirs for good (H-41). With 12 per instance, max_connections 100 fits 8 replicas.
+	PostgresQueryConns    = 10
+	PostgresListenConns   = 2
+	LastUsedFlushInterval = 15 * time.Second // API key uses are written in one UPDATE per interval (CA-09.5)
 )
 
 const (

@@ -68,7 +68,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o options) (e
 	}()
 	// pgxpool connects lazily, so the admin server can hold the pool before the database answers;
 	// nothing uses it until the table loads (/readyz and the API answer 503 before that).
-	pool, err := pgxpool.New(ctx, cfg.PostgresDSN)
+	pc, err := poolConfig(cfg.PostgresDSN)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errDatabase, err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, pc)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errDatabase, err)
 	}
@@ -123,6 +127,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o options) (e
 	pollerDone := make(chan struct{})
 	go func() { defer close(pollerDone); newPoller(pool, rdb, registry, log).Run(bg) }()
 	defer func() { stopBG(); <-pollerDone }()
+	// API key uses are written in batches; the last batch goes out after the public drain, before the pool closes.
+	touchesDone := make(chan struct{})
+	go func() { defer close(touchesDone); keys.RunTouches(bg) }()
+	defer func() { stopBG(); <-touchesDone }()
 	if err := tables.Reload(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errTable, err)
 	}
@@ -164,6 +172,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o options) (e
 	case err := <-errc:
 		return err
 	}
+}
+
+// poolConfig sizes the pool explicitly (H-41): the query connections plus the two that LISTEN keeps,
+// whatever pool_max_conns the DSN brings.
+func poolConfig(dsn string) (*pgxpool.Config, error) {
+	pc, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	pc.MaxConns = config.PostgresQueryConns + config.PostgresListenConns
+	return pc, nil
 }
 
 // newPoller checks the services of the catalog and shares what it finds through Redis and a notice.
