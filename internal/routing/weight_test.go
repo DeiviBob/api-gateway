@@ -56,6 +56,15 @@ func TestCA_02_1_OnlyTheSamePatternCompetes(t *testing.T) {
 	if got := draws(tbl, "GET", "/u/1", 1000); got["a"] < 400 || got["b"] < 400 {
 		t.Errorf("same pattern must split: %v", got)
 	}
+	// C-07: the trailing slash does not count, the text after a placeholder does.
+	tbl = seeded(NewTable(1, []catalog.Route{weighted("a", "/u/{id}", 50), weighted("b", "/u/{id}/", 50)}))
+	if got := draws(tbl, "GET", "/u/1", 1000); got["a"] < 400 || got["b"] < 400 {
+		t.Errorf("a trailing slash is the same pattern: %v", got)
+	}
+	tbl = seeded(NewTable(1, []catalog.Route{weighted("a", "/u/{id}", 50), weighted("b", "/u/{id}.pdf", 50)}))
+	if got := draws(tbl, "GET", "/u/1.pdf", 1000); got["b"] != 1000 {
+		t.Errorf("/u/{id}.pdf is another pattern: %v", got)
+	}
 	// Same static prefix, different pattern: the more specific one takes everything it matches (H-50).
 	tbl = seeded(NewTable(1, []catalog.Route{weighted("a", "/u/{id}", 50), weighted("b", "/u/{x}/y", 50)}))
 	if got := draws(tbl, "GET", "/u/1/y", 1000); got["b"] != 1000 {

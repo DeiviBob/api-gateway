@@ -119,7 +119,7 @@ func discover(ctx context.Context, client *http.Client, upstreamURL string, maxB
 	for _, path := range slices.Sorted(maps.Keys(spec.Paths)) {
 		item := spec.Paths[path]
 		// OpenAPI paths start with "/"; without it the key would extend the prefix (/api + x = /apix).
-		if !strings.HasPrefix(path, "/") {
+		if !strings.HasPrefix(path, "/") || !validBraces(path) { // C-07
 			return nil, "", discoveryError(fmt.Sprintf("invalid path %q", path))
 		}
 		for _, key := range slices.Sorted(maps.Keys(item)) {

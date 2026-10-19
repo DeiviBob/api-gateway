@@ -19,9 +19,9 @@ func NewTable(version int64, routes []catalog.Route) *Table {
 	t := &Table{Version: version, routes: make([]Route, 0, len(routes)), intn: rand.IntN}
 	for _, r := range routes {
 		if r.ServiceActive {
-			segs, trailing, shape := parsePattern(r.PathPattern)
+			prefix, segs := parsePattern(r.PathPattern)
 			t.routes = append(t.routes, Route{
-				Route: r, prefix: staticPrefix(r.PathPattern), segs: segs, trailing: trailing, shape: shape, filters: decodeFilters(r.Filters),
+				Route: r, prefix: prefix, segs: segs, shape: catalog.PatternShape(r.PathPattern), filters: decodeFilters(r.Filters),
 			})
 		}
 	}

@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -112,6 +113,16 @@ func TestCA_17_5_PathWithoutSlash(t *testing.T) {
 	_, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20)
 	if err == nil || err.Error() != `registration failed: invalid path "x"` {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestCA_17_5_PathWithUnbalancedBraces(t *testing.T) {
+	for _, path := range []string{"/x/{id", "/x/id}"} {
+		url := serve(t, 200, `{"paths":{"`+path+`":{"get":{}}}}`)
+		_, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20)
+		if want := fmt.Sprintf("registration failed: invalid path %q", path); err == nil || err.Error() != want {
+			t.Errorf("%s: err = %v, want %s", path, err, want)
+		}
 	}
 }
 

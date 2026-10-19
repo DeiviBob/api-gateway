@@ -60,7 +60,7 @@ func (in *RouteInput) validate() error {
 	if in.ServiceName == "" || in.PathPattern == "" {
 		return validationError("invalid request body") // CA-18.8
 	}
-	if !strings.HasPrefix(in.PathPattern, "/") {
+	if !strings.HasPrefix(in.PathPattern, "/") || !validBraces(in.PathPattern) {
 		return validationError("invalid path_pattern")
 	}
 	// ponytail: the core set mirrors what app registers in auth.Registry (catalog cannot import auth, which
@@ -140,6 +140,9 @@ func (r *Registry) CreateRoute(ctx context.Context, in RouteInput, actor, reques
 		if _, err := bumpVersion(ctx, tx); err != nil {
 			return err
 		}
+		if err := checkSamePattern(ctx, tx, serviceID, id, in); err != nil {
+			return err
+		}
 		if err := checkPrefixConflicts(ctx, tx, serviceID); err != nil {
 			return err
 		}
@@ -155,6 +158,26 @@ func (r *Registry) CreateRoute(ctx context.Context, in RouteInput, actor, reques
 		return Route{}, "", err
 	}
 	return route, auditID, nil
+}
+
+// checkSamePattern refuses a route of the service with the same methods whose pattern differs from in's only in
+// the trailing "/" or the names of its placeholders (CA-18.3, C-07); the unique index already sees the rest.
+// It runs after bumpVersion, so concurrent writers are serialized (S-35).
+func checkSamePattern(ctx context.Context, tx pgx.Tx, serviceID, id string, in RouteInput) error {
+	rows, err := tx.Query(ctx, `SELECT path_pattern FROM routes WHERE service_id = $1 AND id <> $2 AND allowed_methods = $3`,
+		serviceID, id, in.AllowedMethods)
+	if err != nil {
+		return fmt.Errorf("catalog: load patterns of service %s: %w", serviceID, err)
+	}
+	patterns, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("catalog: load patterns of service %s: %w", serviceID, err)
+	}
+	shape := PatternShape(in.PathPattern)
+	if slices.ContainsFunc(patterns, func(p string) bool { return PatternShape(p) == shape }) {
+		return conflictError("route already exists")
+	}
+	return nil
 }
 
 // editableRouteFields are the columns PATCH /gateway/routes/{id} may change (CA-18.4); anything else is
@@ -226,6 +249,9 @@ func (r *Registry) UpdateRoute(ctx context.Context, id string, patch map[string]
 			return fmt.Errorf("catalog: update route: %w", err)
 		}
 		if _, err := bumpVersion(ctx, tx); err != nil {
+			return err
+		}
+		if err := checkSamePattern(ctx, tx, serviceID, id, in); err != nil {
 			return err
 		}
 		if err := checkPrefixConflicts(ctx, tx, serviceID); err != nil {

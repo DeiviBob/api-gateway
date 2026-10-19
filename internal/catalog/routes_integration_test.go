@@ -94,6 +94,33 @@ func TestCA_18_3_DuplicateRouteChangesNothing(t *testing.T) {
 	}
 }
 
+func TestCA_18_3_SamePatternWithoutSlashOrNamesIsADuplicate(t *testing.T) {
+	// C-07: the trailing slash and the names of the placeholders do not count.
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
+	r := catalog.NewRegistry(pool, 1<<20)
+	if _, _, err := r.CreateRoute(ctx, newRoute("orders", "/orders/{id}", "GET"), "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := r.CreateRoute(ctx, newRoute("orders", "/orders/{id}.pdf", "GET"), "admin", "r")
+	if err != nil {
+		t.Fatal(err) // the text after "}" makes it another pattern
+	}
+	before := counts(t, pool)
+	for _, pattern := range []string{"/orders/{oid}/", "/orders/{orderId}"} {
+		if _, _, err := r.CreateRoute(ctx, newRoute("orders", pattern, "get"), "admin", "r"); !errors.Is(err, catalog.ErrConflict) || err.Error() != "route already exists" {
+			t.Errorf("create %s: err = %v", pattern, err)
+		}
+	}
+	if _, err := patch(t, r, other.ID, `{"path_pattern":"/orders/{x}/"}`); !errors.Is(err, catalog.ErrConflict) || err.Error() != "route already exists" {
+		t.Errorf("patch: err = %v", err)
+	}
+	if after := counts(t, pool); after != before {
+		t.Errorf("changed: %v → %v", before, after)
+	}
+}
+
 func TestCA_18_10_CreateNestedInAnotherServiceChangesNothing(t *testing.T) {
 	pool := dbtest.Start(t)
 	ctx := context.Background()

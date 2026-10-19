@@ -40,6 +40,10 @@ func TestCA_18_2_InvalidFields(t *testing.T) {
 		mutate func(*RouteInput)
 	}{
 		{"path_pattern", func(in *RouteInput) { in.PathPattern = "orders" }},
+		{"path_pattern", func(in *RouteInput) { in.PathPattern = "/orders/{id" }}, // C-07: unbalanced braces
+		{"path_pattern", func(in *RouteInput) { in.PathPattern = "/orders/id}" }},
+		{"path_pattern", func(in *RouteInput) { in.PathPattern = "/orders/{a{b}}" }},
+		{"path_pattern", func(in *RouteInput) { in.PathPattern = "/orders/{a/b}" }},
 		{"auth_type", func(in *RouteInput) { in.AuthType = "basic" }},
 		{"auth_type", func(in *RouteInput) { in.AuthType = "JWT" }},
 		{"weight", func(in *RouteInput) { in.Weight = 101 }},
@@ -75,5 +79,21 @@ func TestCA_18_3_MethodsAreNormalized(t *testing.T) {
 	}
 	if !slices.Equal(in.AllowedMethods, []string{"GET", "POST"}) {
 		t.Errorf("methods = %q", in.AllowedMethods)
+	}
+}
+
+func TestCA_02_1_PatternShape(t *testing.T) {
+	for pattern, want := range map[string]string{
+		"/x/{id}":          "/x/{}",
+		"/x/{userId}/":     "/x/{}", // C-07: the trailing slash does not count
+		"/r/{id}.pdf":      "/r/{}.pdf",
+		"/r/a{x}-{y}b":     "/r/a{}-{}b",
+		"/":                "/",
+		"/api/v1/orders/":  "/api/v1/orders",
+		"/api/v1/orders//": "/api/v1/orders/",
+	} {
+		if got := PatternShape(pattern); got != want {
+			t.Errorf("PatternShape(%q) = %q, want %q", pattern, got, want)
+		}
 	}
 }
