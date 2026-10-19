@@ -1,29 +1,31 @@
 # Verificación — API Gateway
 
 > Resultado: NO APTO | Fecha: 2026-10-19
-> Alcance: todo lo implementado: Fases 0 a 5 y Fase 8 (T-01 a T-48, T-64 a T-79, T-81 a T-90, B-01 a B-37): HU-01 a HU-33, RN y RNF que aplican · Spec v1.9 · Última tarea incluida: T-90 (con B-37)
+> Alcance: todo lo implementado: Fases 0 a 5 y Fase 8 (T-01 a T-48, T-64 a T-79, T-81 a T-91, T-93, B-01 a B-37): HU-01 a HU-33, RN y RNF que aplican · Spec v2.1 · Última tarea incluida: T-93
 
-Decimoctava verificación. Lo nuevo desde la decimoséptima (`2adbe1a`) son B-34 (H-80), B-35 (H-87), B-36 (H-88) y B-37 (H-90, H-94 b). La decimoséptima (NO APTO) quedó en git.
+Decimonovena verificación. Lo nuevo desde la decimoctava (`f252fc3`) son T-91 (C-10: tabla de estados del breaker y plazo desde la llegada) y T-93 (C-11: 400 ante `X-Original-URL` y `X-Rewrite-URL`). La decimoctava (NO APTO) quedó en git.
 
 ## 1. Chequeos automáticos
 | Chequeo | Comando | Resultado |
 |---|---|---|
-| Tests | `go test -race -count=1 ./...` | 316 tests de primer nivel pasan / 0 fallan (435 con subtests) |
-| Integración | `go test -race -count=1 -tags integration ./...` | 432 pasan / 0 fallan (581 con subtests) |
+| Tests | `go test -race -count=1 ./...` | 341 tests de primer nivel pasan / 0 fallan (473 con subtests) |
+| Integración | `go test -race -count=1 -tags integration ./...` | 456 pasan / 1 falla (618 con subtests). Falla `TestCA_15_5_TwoPollersOneLock` (`health`, sin cambios desde T-82): "A 0, B 6". Repetido solo, 5 de 5 en verde: depende de un `Sleep(50ms)` y falló con los revisores corriendo en paralelo (H-106) |
 | E2E | `go test -count=1 -tags e2e ./test/e2e/...` | 3 pasan / 1 falla: `TestCA_33_1_ProxiesToPublicHTTPSUpstream` necesita internet y el sandbox no tiene (H-10) |
-| Alertas | `make rules` | SUCCESS |
+| Alertas | `make rules` | SUCCESS (10 reglas) |
 | Lint | `golangci-lint run ./...` | 0 issues |
 | Tipos | `go vet -tags integration ./...` y `-tags e2e` | OK |
 | Build | `make build` | OK: imagen de 18 498 560 bytes (límite 20 MB) |
-| Benchmark RNF-01 | `go test -bench Lookup -benchmem -count 3 ./internal/routing` | `Lookup1000` de 3,8 a 4,2 µs, `SharedPrefix` de 61 a 71 µs y path de 8 KiB de 271 a 297 µs, todos con 0 allocs. `internal/routing` no cambió. `TestRNF_01` pasa |
+| Benchmark RNF-01 | `go test -bench Lookup -benchmem ./internal/routing` (lo corrió el auditor de rendimiento) | `Lookup1000` de 2,6 a 2,9 µs, `SharedPrefix` de 52 a 61 µs, path de 8 KiB de 224 a 248 µs; 0 allocs. `internal/routing` no cambió |
 
-`make build` sigue fallando en el sandbox en `go mod download` (H-47). Se construyó como en las anteriores, sobre una copia `git archive HEAD` con `go mod vendor` y `GOFLAGS=-mod=vendor`; la imagen final no cambia. El e2e y el compose usaron esa copia.
+Notas del entorno:
+- `make build` sigue fallando en el sandbox en `go mod download` (H-47). Se construyó como antes, sobre una copia `git archive HEAD` con `go mod vendor` y `GOFLAGS=-mod=vendor`; la imagen final no cambia. El e2e y el compose usaron esa copia.
+- Docker Hub respondió 429 a `prom/prometheus:v3.15.0`. Se bajó la misma imagen de `mirror.gcr.io` y se re-etiquetó; con eso pasaron `make rules` y el e2e.
 
 ## 2. Criterios de aceptación
 | CA | Cómo se verifica | Estado | Notas |
 |---|---|---|---|
 | CA-01.1 a 01.9, 01.11, RN-25 | `TestCA_01_*`, `TestRN_25_*` | ✅ | |
-| CA-01.10, CA-01.12, RN-29, CA-18.11 | `TestRN_29_*`, `ambiguity_integration_test.go`, manual §3 | ✅ | Siguen los pares de antes de C-09 (H-94 a) |
+| CA-01.10, CA-01.12, RN-29, CA-18.11 | `TestRN_29_*`, `ambiguity_integration_test.go` | ✅ | Siguen los pares de antes de C-09 (H-94 a) |
 | CA-01.13 | `TestCA_01_13_*` | ✅ | |
 | CA-02.1 a 02.5 | `weight_test.go`, `TestCA_02_*`, discovery | ✅ | |
 | CA-03.1 a 03.7 | `balancer_test.go`, `ejector_test.go`, `health_test.go`, integración | ✅ | |
@@ -31,22 +33,27 @@ Decimoctava verificación. Lo nuevo desde la decimoséptima (`2adbe1a`) son B-34
 | CA-05.1 a 05.6 | `websocket_test.go` | ✅ | |
 | CA-06.1 a 06.6, 07.1 a 07.3 | `cors_test.go` | ✅ | |
 | CA-07.4, CA-07.5 | `TestCA_07_4_*`, `TestCA_07_5_*` | ✅ | Siguen H-84 y H-85 |
-| CA-07.6 | `TestCA_07_6_MethodOverrideIs400` (con `post` y `Post`), manual §3 | ✅ | H-88 cerrado por B-36: `post`, `Post` y `POST` con `?_method=DELETE` dan 400 contra el compose. Sigue H-89 (pendiente de decisión) |
+| CA-07.6 | `TestCA_07_6_MethodOverrideIs400`, manual §3 | ✅ | Sigue H-89 (riesgo aceptado, S-39). Por trailers gRPC llega el nombre, sin valor (H-104) |
+| CA-07.7 | `TestCA_07_7_UrlOverrideIs400`, manual §3 | ✅ | Nuevo (T-93). 400 con los dos nombres, `x_original_url`, valor vacío y `/echo/a%2Fb` (gana el override sobre `invalid path`); `X-Original-URI` pasa |
 | CA-08.1 a 08.7 | `jwt_test.go`, `jwks_test.go` | ✅ | Sigue H-37 |
 | CA-09.1 a 09.9 | `apikey_test.go`, `touch_test.go`, `touch_integration_test.go` | ✅ | Siguen H-34, H-35 y el resto de H-64 |
 | CA-10.1 a 10.5 | `registry_test.go`, `auth_test.go` | ✅ | |
 | CA-11.1 a 11.4, RN-09 | `filters_test.go` | ✅ | Sigue H-77 |
 | CA-12.1 a 12.8 | `limiter_test.go`, `ratelimit_test.go`, integración | ✅ | |
-| CA-13.1 a 13.10 | `retry_test.go`, `balancer_test.go` | ✅ | |
-| CA-14.1 | `TestCA_14_1_*`, test temporal, manual §3 | ✅ | Con un body completo, 503 sin llamar al upstream. Pero desde B-35, con el circuito abierto un POST de largo conocido ≤ 1 MB se lee antes de rechazarlo: un cliente lento recibe 408 a los 10 s en vez del 503 (H-96) |
-| CA-14.3 a 14.7 | `breaker_test.go` (gateway y resilience) | ✅ | |
-| CA-14.2 | `TestCA_14_2_*`, tests temporales, manual §3 | ❌ | H-87 cerrado: un POST lento ya no retiene el probe. Pero `AllowStreaming` nunca da el probe: pasado el cooldown, una request chunked o de más de 1 MB recibe 503 aunque no haya probe en vuelo, y un servicio que solo recibe esos bodies no sale nunca de Open con el upstream sano (H-95). El cambio de CA-14.2 no está en la spec |
-| CA-15.1 a 15.8 | `poller_test.go`, integración | ✅ | |
+| CA-13.1 a 13.5, 13.7 a 13.10, RN-10 | `retry_test.go`, `TestC10_T11_ProbeFailureReopens` | ✅ | El probe hace un solo intento sin `gateway_retries_total`. Que no guarde un body ≤ 1 MB (D-23) no lo prueba ningún test (H-105) |
+| CA-13.6 | `TestCA_13_6_DeadlineRunsFromTheArrival`, `TestC10_T12_*`, test temporal | ❌ | El plazo corre desde la llegada y el 408/504 siguen la regla. Pero "si el tiempo restante es 0, no empieza un intento nuevo" no se cumple: con el pipeline más lento que el plazo, 200 de 200 requests llegan al upstream y 196 reciben 200. Si el upstream tarda 1 ms, el 504 cuenta como falla y 5 requests abren el circuito de un servicio sano (H-101) |
+| CA-14.1 | `TestC10_T04_*`, `TestC10_T06_*`, manual §3 | ✅ | 503 al instante, sin leer el body ni llamar al upstream. Pero el handler queda bloqueado hasta el `ReadTimeout` (log con `latency_ms` 10000, H-102) |
+| CA-14.2 | `TestC10_T07_*` a `TestC10_T09_*`, manual §3 | ✅ | H-95 cerrado: un POST chunked hace de probe y cierra. Con un probe esperando su body, el GET recibe 503 en 1 ms |
+| CA-14.3 | `TestC10_T10_*` a `TestC10_T12_*`, manual §3 | ✅ | T12 contra el compose: el probe sale con 408 a los 10 s, queda semiabierto y el GET siguiente cierra. T13 con el circuito Open no tiene test (H-105) |
+| CA-14.4 | `TestC10_T02_*` | ✅ | |
+| CA-14.5, RN-11 | `TestCA_14_5_*`, T11, T12 | ✅ | Cumple la letra de la spec, pero esa definición de falla le permite a un cliente anónimo mantener abierto un servicio sano (H-100) |
+| CA-14.6, CA-14.7 | `breaker_test.go` (gateway y resilience) | ✅ | |
+| CA-15.1 a 15.8 | `poller_test.go`, integración | ✅ | `TestCA_15_5_*` es frágil (H-106) |
 | CA-16.1 a 16.13 | `TestCA_16_*`, `register_limits_integration_test.go`, `conflict_*` | ✅ | Siguen H-73, H-75 a y H-84 |
-| CA-16.14 | `TestCA_16_14_*`, `TestCA_17_9_HeadAndGetAreDifferentMethods` | ✅ | H-94 b cerrado por B-37: `head` `none` junto a una GET manual `jwt` da 409 |
+| CA-16.14 | `TestCA_16_14_*`, `TestCA_17_9_HeadAndGetAreDifferentMethods` | ✅ | |
 | CA-17.1 a 17.6, 17.8 | `discovery_test.go`, `sync_integration_test.go` | ✅ | |
-| CA-17.7 | `TestCA_17_7_*`, test de integración temporal | ✅ | H-80 cerrado por B-34: ya no hay 23505. Pero si las duplicadas tienen el mismo `created_at` (las de un mismo registro), "la más vieja" la decide el UUID y se pierden los `pinned_fields` de la otra (H-97) |
-| CA-17.9 | `TestCA_17_9_HeadAndGetAreDifferentMethods`, manual §3 | ✅ | H-90 cerrado por B-37: una HEAD manual y la `get` del spec conviven, sin WARN |
+| CA-17.7 | `TestCA_17_7_*` | ✅ | Sigue H-97 |
+| CA-17.9 | `TestCA_17_9_HeadAndGetAreDifferentMethods` | ✅ | |
 | CA-18.1 a 18.10 | `TestCA_18_*`, `routes_integration_test.go` | ✅ | |
 | CA-19.1 a 19.5 | `hot_test.go`, integración, e2e | ✅ | |
 | CA-20.1 a 20.4 | `services_integration_test.go` | ✅ | |
@@ -57,80 +64,92 @@ Decimoctava verificación. Lo nuevo desde la decimoséptima (`2adbe1a`) son B-34
 | CA-25.1 a 25.6 | `reloader_test.go`, `poll_test.go`, e2e | ✅ | |
 | CA-26.1 a 26.7 | `TestCA_26_*`, `shutdown_test.go` | ✅ | |
 | CA-27.1 a 27.9 | `config_test.go`, `TestB_31_*` | ✅ | |
-| CA-28.1 a 28.6 | `logging_test.go`, `websocket_test.go`, `admin_test.go` | ✅ | |
-| CA-29.1 a 29.6 | `metrics_test.go`, `breaker_test.go` | ✅ | |
+| CA-28.1 a 28.6 | `logging_test.go`, `websocket_test.go`, `admin_test.go` | ✅ | La latencia de un 503 de circuito abierto con body sin terminar sale en 10 s (H-102) |
+| CA-29.1 a 29.6 | `metrics_test.go`, `breaker_test.go`, manual §3 | ✅ | |
 | CA-30.1 a 30.4 | `make rules`, `TestCA_30_4_*` (e2e) | ✅ | Sigue H-39 |
 | CA-31.1 a 31.4 | `trace_test.go` | ✅ | Sigue H-43 |
 | CA-32.1 a 32.4 | `TestCA_32_*`, `redisx/client_test.go` | ✅ | |
 | CA-33.1 | `make build`, `TestCA_33_1_*` | ⚠️ | La imagen está ✅; el e2e necesita internet (H-10) |
 | CA-33.2 a 33.4 | `TestCA_33_2_*`, `TestCA_25_4_*` (e2e) | ✅ | |
-| RNF-01 | `TestRNF_01_LookupP99`, benchmarks, depguard | ✅ | Siguen H-74 y H-91; se suma H-99 (sospecha, sin medir) |
+| RNF-01 | `TestRNF_01_LookupP99`, benchmarks, depguard | ✅ | Siguen H-74 y H-91. T-91 baja `Allow` en paralelo entre 12 y 19 % (un lock menos); T-93 suma unos 160 ns por request, sin allocs |
 | RNF-04 | T-87 | ✅ | Sigue el resto de H-64 |
 | RNF-07, RNF-10 | `TestConfig_*`, `TestRNF_10_UpstreamPool` | ✅ | |
 
-**Resumen:** 46 ✅ · 1 ❌ · 2 ⚠️.
-- El ❌ es CA-14.2 (H-95).
+**Resumen:** 47 ✅ · 1 ❌ · 2 ⚠️.
+- El ❌ es CA-13.6 (H-101).
 - Los ⚠️ son CA-23.1/RN-14 (decisión del usuario) y CA-33.1 (por el entorno).
 
 ## 3. Prueba manual
-Compose (`gateway` y `echo`) con secretos de prueba (`openssl rand -hex 32`). Rutas creadas con `ADMIN_TOKEN`. Para el breaker: servicio `flaky` con `cb_max_failures 2`, `cb_cooldown_seconds 5` y la ruta `/flaky/u` (`none`, todos los métodos, `retry_count 0`); el upstream se "rompe" y se "arregla" con `PUT /gateway/routes/{id}/upstreams` (`http://echo:9` ↔ `http://echo:8080`). Al final, `down -v`.
+Compose (`gateway`, `echo`, `postgres`, `redis` y `prometheus`) con secretos de prueba (`openssl rand -hex 32`). Rutas creadas con `ADMIN_TOKEN`. Para el breaker: servicio `f2` con `cb_max_failures 2`, `cb_cooldown_seconds 5` y `health_fail_threshold 1000`, ruta `/f2/u` (`none`, GET/POST/HEAD, `retry_count 0`). El upstream se "rompe" y se "arregla" con `PUT /gateway/routes/{id}/upstreams` (`http://echo:9` ↔ `http://echo:8080`). Las requests a mano se mandaron con un socket crudo (`scratchpad/v19/manual/raw.py`). Al final, `down -v`.
+
+Un primer intento con el servicio `flaky` (umbral de salud 3) se cortó porque el health poller lo desactivó a los 90 s (comportamiento esperado, CA-15.2), y se repitió con `f2`.
 
 | Paso | Resultado esperado | Resultado obtenido |
 |---|---|---|
-| `/readyz` (9090) | 200 | ✅ |
-| Upstream roto: `GET /flaky/u` ×3 (CA-14.1) | 502, 502, 503 | ✅ |
-| Circuito abierto, dentro del cooldown: POST con `Content-Length: 10` que manda 5 bytes y se queda (CA-14.1) | 503 sin demora | ⚠️ `408 Request Timeout` a los 10,0 s: lee el body antes de rechazar (H-96) |
-| Upstream arreglado, pasado el cooldown: `POST` chunked cada 5 s durante 30 s (CA-14.2) | El primero hace de probe: 200 y cierra | ❌ 503 ×6; `gateway_circuit_breaker_state{service="flaky"} 1`, `circuit_open` 7 (H-95) |
-| Después, un `GET /flaky/u` y otro POST chunked | 200; 200 | ✅ el GET cierra el circuito |
-| `/echo/m/{id}` `jwt` `[DELETE]` y `none` `[POST]`; `post`, `Post` y `POST /echo/m/1?_method=DELETE` (CA-07.6) | 400 ×3 | ✅ |
-| `post /echo/m/1` sin override; `GET` y `get /echo/hello?_method=DELETE`; `DELETE /echo/m/1` sin token | 200; 200; 200; 401 | ✅ |
-| `/echo/r/{id}` `jwt` `[GET]` y después `none` `[HEAD]` (RN-29) | 201; 409 | ✅ |
-| Servicio `d2` sin discovery, ruta manual `/d2/hello` `[HEAD]`; re-registro con el spec del `echo` (`get /hello`) (CA-17.9) | Se crea la GET sin WARN; `GET` y `HEAD /d2/hello` 200 | ✅ 5 rutas, sin WARN `clashes`; 200 y 200 |
+| `/readyz` (9090); `GET /echo/hello` | 200; 200 | ✅ |
+| Upstream roto: `GET /f2/u` ×3 (T4, CA-14.1) | 502, 502, 503; estado 1 | ✅ |
+| Circuito abierto, dentro del cooldown: POST con `Content-Length: 10` que manda 5 bytes y deja la conexión abierta 12 s (T6) | 503 al instante, sin leer el body | ✅ 503 en 0,00 s con `Connection: close`. ⚠️ La línea `request` aparece recién a los 10 s, con `latency_ms` 10000: el handler sigue leyendo el body (H-102) |
+| Pasado el cooldown, upstream todavía roto: POST chunked sin terminar (T7 → T11) | Probe que falla enseguida (error de red); estado 1 | ⚠️ 502 a los 10,0 s; queda semiabierto (estado 2), sin resultado en vez de falla (H-102) |
+| Upstream arreglado, pasado el cooldown: POST chunked completo (T7 → T10) | 200 y cierra | ✅ 200; estado 0 |
+| Abrir otra vez y, pasado el cooldown, un POST chunked sin terminar (T7) y 1 s después un `GET` (T9) | GET 503 al instante; el probe sale con 408 y queda semiabierto (T12) | ✅ GET 503 en 1,2 ms; probe 408 a los 10,0 s; estado 2 |
+| `GET /f2/u` después de T12 (T8 → T10) | 200 y cierra | ✅ 200; estado 0 |
+| `GET /echo/hello` con `X-Original-URL`, `X-Rewrite-URL`, `x_original_url`, `X-Original-URL` vacío y `X-Rewrite-Url` (CA-07.7) | 400 ×5 | ✅ |
+| `GET /echo/a%2Fb` con `X-Original-URL` | 400 `url override not allowed` | ✅ |
+| `X-Original-URI: /admin`; `POST /echo/hello` con `X-HTTP-Method-Override` | 200; 400 `method override not allowed` | ✅ |
 
-Además, en proceso (`scratchpad/v18/rev/v18_test.go`, con `synctest`): 120 POST chunked y 120 de 1 MB + 1 a lo largo de una hora simulada, todos pasado el cooldown, dan 503 ×120, 0 llamadas al upstream y el circuito sigue Open; con Open y dentro del cooldown, un POST de largo conocido espera su body 9 s antes del 503.
+Además, en proceso (con `synctest`, vía `-overlay` en `scratchpad/v19/conf/`):
+- `TestV19_NoAttemptWhenNothingIsLeft`: pipeline de 1,1 s y plazo de 1 s, en 200 corridas: 200 intentos al upstream y 196 respuestas 200 (H-101).
+- `TestRevisorDeadlineSpentInPipelineReopens`: mismo pipeline con un upstream sano que tarda 1 ms: 504, y un probe reabre el circuito; en cerrado, 5 requests lo abren (H-101).
+- `TestRevisorT06HandlerBlocksAfter503` (servidor real): el cliente recibe el 503, pero el handler sigue bloqueado 3 s después (H-102).
+- `TestPoC_AnonymousKeepsHealthyServiceOpen`: upstream sano (20 ms) y un body chunked que termina 5 ms antes de `timeout_ms`. 5 requests abren el circuito y, en 3 ciclos de 30 s, el probe del atacante da 502 y reabre, y el GET legítimo recibe 503 (H-100).
 
 ## 4. Revisión de código
-Ningún revisor ejecutó comandos; confirmé yo cada hallazgo con tests temporales (`scratchpad/v18/rev/`), mutaciones vía `-overlay` (`scratchpad/v18/mut/`) o el compose.
+Ningún revisor modificó el repo. Confirmé yo cada hallazgo con las pruebas de §3, mutaciones vía `-overlay` (`scratchpad/v19/mut/`) o el compose.
 - **General (`revisor`):**
-  - B-36 y B-37 están bien, sin regresiones.
-  - Alto: con B-35 un servicio que solo recibe bodies en streaming no vuelve a cerrar, y CA-14.2 cambió sin `/cambio` (reglas 2 y 5). Confirmado (H-95).
-  - Medio: el body se lee antes de saber si la request va a pasar. Confirmado (H-96).
-  - Bajo: `REQUEST_DEADLINE_MS` no cubre esa lectura (el timer arranca después). Va en H-96.
-  - Bajo: "la más vieja" de B-34 casi nunca decide, porque las duplicadas de un mismo registro comparten `created_at`. Confirmado (H-97).
+  - La máquina de estados (T1 a T13) y CA-07.7 cumplen la spec.
+  - Medio: si el pipeline agota el plazo, sale un intento igual y el 504 cuenta como falla con el upstream sano. Confirmado (H-101).
+  - Medio: después del 503 de T6/T9, `ReverseProxy` cierra el body y net/http lo drena hasta el `ReadTimeout`. Confirmado en proceso y contra el compose (H-102).
+  - Bajo: una request admitida en Closed sigue reintentando en semiabierto, porque `transport.go:133` solo corta con `Open`. Por lectura de código, sin reproducir (H-103).
+  - Bajo: los overrides por trailers gRPC (H-104); doble recorrido de headers y `03-arquitectura.md:514` desactualizado (H-107).
 - **Tests (`revisor-tests`):**
-  - Los tests de B-36 y B-37 dan rojo si se revierte el arreglo; los de B-35 también.
-  - Confirmado por mutación: el `<=` → `<` del tope de 1 MB sobrevive. Sin test: error de lectura del body antes de pedir permiso, Open dentro del cooldown con body lento, `Content-Length: 0` en semiabierto, `get` en minúsculas con `_method`, casos simétricos de `shareMethod(…, false)`. En B-34, el caso "la más vieja" usa la de id mayor (un mutante de orden sobrevive) y el `DELETE` primero no lo ejercita ningún test. El final de `TestCA_17_9_HeadAndGetAreDifferentMethods` depende del estado del loop. Todo va en H-98.
-  - Refutados con mutaciones: `TestCA_14_2_ProbeWithABodyReadFirst` **sí** da rojo sin el pre-read (el POST cae en `AllowStreaming` y recibe 503); quitar `State(...) != Closed` **sí** lo detecta `TestCA_14_5_TrickleWhileBufferingForARetryIs408` (200 en vez de 408), aunque de forma indirecta.
-- **Seguridad (`auditor-seguridad`):** sin Críticos ni Altos.
-  - B-36 y B-37 cierran lo suyo sin abrir bypass de auth por método o path.
-  - Bajo: el body leído antes de rechazar (H-96) y el servicio que no se recupera (H-95; lo subí a Alto con la reproducción).
-  - Bajo: B-34 puede perder un `auth_type` fijado en la duplicada que se borra y dejar la ruta con la auth del spec (va en H-97).
-  - Siguen H-89 y H-94 c. `govulncheck`: ninguna vulnerabilidad; sin secretos en el diff ni en el historial.
-- **Rendimiento (`auditor-rendimiento`):** no corrió benchmarks.
-  - RNF-01 sin regresión (el lookup no cambió; lo confirmé con los benchmarks de §1).
-  - Lo mismo que H-96, con propuesta de benchmark `RoundTripOpenCircuit`.
-  - Sospechas sin medir: el body se copia dos veces fuera de Closed con reintentos; `State()` suma un tercer lock del mutex global por request con body; `PatternShape` se recalcula en un bucle O(operaciones × manuales) en el registro (H-99).
-- **Ponytail:** `/ponytail:ponytail-review` no está disponible en la nube. Queda para correrlo en local sobre `2adbe1a..HEAD`.
+  - T1 a T12 y CA-07.7 tienen test y matan las mutaciones obvias.
+  - Mutaciones que corrí: sobreviven **M1** (`to` no invalida al abrir, T13 con Open), **M2** (`if probe { total = 1 }` después del `switch`: el probe guarda el body) y **M3** (`Connection: close` también sin body). Muere **M5** (sin `Flush`, control), por `TestC10_T06_RealServer…`.
+  - Refutado: **M4** (`now: time.Now` en `server.go`) muere por los tests de CA-12. El reloj inyectable del plazo sí está cableado; lo que no hay es un test de CA-13.6 con `Options.Now`.
+  - Faltan: "restante = 0, ningún intento" (CA-13.6); T8 en el gateway con 1 MB + 1 y sin body; T13 en el gateway; que el handler vuelva después del 503. La métrica de CA-07.7 se comprueba débil, y `open()` depende de que el cooldown coincida con el de `cbRoute`. Todo va en H-105.
+  - No pudo comprobar las simulaciones de la decimoctava (`scratchpad/v18/` no existe en esta sesión). Las reemplazan el paso manual de T7 con POST chunked y los T07/T09 con body bloqueado.
+- **Seguridad (`auditor-seguridad`):**
+  - Alto: falla del breaker provocada por el cliente: un body que termina justo antes de `timeout_ms` (o del plazo) cuenta como falla del upstream. Confirmado con su PoC (H-100). No lo cubre S-40, porque ahí el probe sale sin resultado; acá falla, reabre y reinicia el cooldown.
+  - Bajo: overrides como trailers gRPC: llegan los nombres, sin valor (H-104).
+  - T-93 bien: no encontró nombres alternativos que Go acepte y lo esquiven. `govulncheck`: ninguna vulnerabilidad; sin secretos en el código ni en el historial.
+- **Rendimiento (`auditor-rendimiento`):** benchmarks de handler, override y breaker contra `f252fc3`, con `-count 6`.
+  - Sin allocs nuevos. `Allow` en paralelo de 192 a 157 ns (un lock menos): se cierran las partes de H-99 sobre `State()` y la doble copia de `readBody`.
+  - T-93: el chequeo de override pasa de unos 350 a unos 530 ns por request, menos del 0,3 % del handler (H-107).
+  - Sospechas sin medir: `Connection: close` en cada 503 con body durante un incidente obliga a reconectar (y a un handshake TLS si lo hay); cada 503 por circuito abierto escribe además una línea `upstream error`; el mutex global de `Breakers` a más de 4 CPU (H-108).
+- **Ponytail:** `/ponytail:ponytail-review` no está disponible en la nube. Queda para correrlo en local sobre `f252fc3..HEAD`.
 
 ## 5. Hallazgos
 ### 5.1 Nuevos
 | ID | Severidad | Descripción | Evidencia | Propuesta |
 |---|---|---|---|---|
-| H-95 | Alto | B-35: `AllowStreaming` nunca da el probe. Fuera de Closed, una request chunked o de más de 1 MB recibe 503 aunque no haya ningún probe en vuelo, y el breaker ni siquiera pasa a semiabierto. Un servicio cuyo tráfico es solo de esos bodies (subidas) queda en 503 para siempre después de abrir, aunque el upstream ya esté sano; quien provoque 5 fallos lo deja caído. Contradice CA-14.2 ("pasa a semiabierto y deja pasar una sola request") y el cambio no pasó por `/cambio` | Manual §3 (6 POST chunked en 30 s con el upstream sano: 503 ×6, estado 1); `scratchpad/v18/rev/v18_test.go` (240 POST en una hora: 503 ×240, 0 al upstream); `breaker.go:85-87`, `transport.go:75-78` | B-xx: que una request en streaming pueda tomar el probe si no hay otro en vuelo, con un plazo propio para su body (si no llega a EOF en ese plazo, se libera `Abandoned` sin esperar el `ReadTimeout`); o un probe sintético del breaker o del health check. Si se prefiere dejarlo así, `/cambio` de CA-14.2 con el riesgo en S-xx. Test con un servicio que solo recibe chunked |
-| H-96 | Medio | B-35: con el circuito Open dentro del cooldown, o en semiabierto con el probe ocupado, un POST de largo conocido ≤ 1 MB se lee entero antes de pedir permiso, aunque igual va a recibir 503. Un cliente lento espera hasta el `ReadTimeout` (10 s) y recibe 408 en vez del 503 inmediato de CA-14.1; cada conexión retiene una goroutine y hasta 1 MB justo cuando el upstream está caído. Además, esa lectura queda fuera de `REQUEST_DEADLINE_MS`, porque el timer arranca después | Manual §3 (`408` a los 10,0 s con el circuito abierto); `scratchpad/v18/rev/v18_test.go` (espera 9 s el body antes del 503); `transport.go:69-74`, `:92` | Dentro de B-xx de H-95: preguntar antes al breaker si la request podría ser el probe (un `CanProbe` o un resultado de `allow` que distinga "rechazado" de "podría pasar con el body leído") y responder 503 sin leer si no. Armar el timer del plazo antes de leer. Test con Open, cooldown y body bloqueado |
-| H-97 | Bajo | B-34: "la más vieja" se decide por `created_at`, pero `now()` es la hora de inicio de la transacción y las duplicadas de un mismo registro lo comparten: desempata el UUID, como antes. Se borra la otra con sus `pinned_fields` (por ejemplo, un `rate_limit_rpm` o un `auth_type` fijado por la API, que vuelve al del spec). Solo afecta datos de antes de C-08 | `scratchpad/v18/rev/zz_tie_integration_test.go` (mismo `created_at`: queda la de id `0000…` y se pierde el `rate_limit_rpm` 77 fijado en la `ffff…`); `sync.go:51`, `:93` | Preferir la que tenga `pinned_fields`, o WARN si las dos tienen fijados distintos. Sumar el caso al test. Si no, anotarlo en la nota de B-34 y en la entrega |
-| H-98 | Medio | Huecos de test de B-34 a B-37: tope `<= retryBodyMaxBytes` (el mutante `<` sobrevive); error de lectura del body antes de pedir permiso; Open dentro del cooldown con body lento; `Content-Length: 0` en semiabierto; B-34 con "la más vieja" de id menor y con empate de `created_at`, y el `DELETE` primero sin ejercitar (o corregir la nota si el choque ya es inalcanzable); final de `TestCA_17_9_…` dependiente del loop; `get` en minúsculas con `_method` y la métrica en ese caso; `shareMethod(…, false)` en los dos sentidos | Revisor de tests; mutación en `scratchpad/v18/mut/m3.go` | Tarea de tests en la v1.1, junto con H-93 |
-| H-99 | Bajo | Sospechas de rendimiento sin medir: fuera de Closed con reintentos el body se copia dos veces (`readBody` y `attempts`); `State()` suma un tercer lock del mutex global de `Breakers` por request con body; `PatternShape` se recalcula en un bucle O(operaciones × manuales) en el registro | Auditor de rendimiento (lectura de código); `transport.go:69`, `:111-113`, `:183`; `breaker.go:141`; `sync.go:83-85` | Medir con `BenchmarkRoundTripOpenCircuit` y `BenchmarkBreakersAllowParallel -cpu=1,4,16`; el lock extra desaparece con la propuesta de H-96. v1.1, con H-91 |
+| H-100 | Alto | Un cliente puede provocar una falla del breaker con el upstream sano. El timer de `timeout_ms` cubre el body (D-08) y, si el body termina justo antes de que venza, el upstream no llega a responder: es "`timeout_ms` vencido en el último intento" y cuenta como falla (RN-11). Lo mismo con `REQUEST_DEADLINE_MS` (504). Con 5 requests así (en paralelo) el circuito abre. Después, la primera request pasado el cooldown es el probe (C-10), falla y reinicia el cooldown (T11): con 1 request cada `cb_cooldown_seconds`, todo el servicio queda en 503, incluso sus rutas con auth. Si el body llega tarde, el atacante recibe 408, que no le cuesta nada (sin resultado), y así puede calibrar el momento. Alcanza con una ruta `none` o con cualquier credencial válida. Es más eficiente que S-40 (1 request cada 30 s contra 4 por minuto) y también abre desde Closed | `TestPoC_AnonymousKeepsHealthyServiceOpen` (§3); `transport.go:186-191` (`outcome`), `breaker.go:110` (T11); spec HU-14, "Falla" | `/cambio` de RN-11 y de la definición de falla de HU-14: un timeout cuenta como falla solo si el upstream tuvo un tiempo mínimo desde que terminó el body (por ejemplo, `timeout_ms` contado desde el EOF del body, o falla solo si pasó una fracción de `timeout_ms` desde el EOF; si no, sin resultado). T-92 (tasa mínima) no lo resuelve: el body puede llegar a buen ritmo y terminar justo a tiempo. Test con synctest como el PoC |
+| H-101 | Medio | CA-13.6, "si el tiempo restante es 0, no empieza un intento nuevo": si el pipeline (auth, rate limit) tarda más que `REQUEST_DEADLINE_MS`, `remaining` da ≤ 0 y `time.AfterFunc` dispara en otra goroutine, así que `deadlineHit` todavía da `false` y el intento sale igual. Con un upstream instantáneo, el cliente recibe 200 con el plazo vencido. Si tarda 1 ms, 504, y `outcome` lo cuenta como falla: un Redis o un JWKS lentos abren circuitos de servicios sanos, y en semiabierto reabren. Bajar `REQUEST_DEADLINE_MS`, que S-40 recomienda como mitigación, lo hace más probable | `TestV19_NoAttemptWhenNothingIsLeft` (200 de 200 intentos, 196 con 200); `TestRevisorDeadlineSpentInPipelineReopens`; `transport.go:82`, `:96-101`, `:129` | B-xx: guarda sincrónica antes del primer intento (`remaining ≤ 0` → 504 sin llamar al upstream, con `done(Abandoned)` para liberar el lugar del probe) y comparar con `t.now()` en `deadlineHit`. Decidir en la spec si el plazo vencido antes de llamar al upstream es falla o sin resultado (propuesta: sin resultado; puede ir en el mismo `/cambio` de H-100). Test `TestCA_13_6_NoAttemptWhenNothingIsLeft` |
+| H-102 | Medio | El body sin leer se drena después de responder. Después del 503 de T6/T9, el `Close` del body de `ReverseProxy` hace que net/http lea el body sin leer (hasta 256 KiB) hasta el EOF o el `ReadTimeout` (10 s), aunque la respuesta lleve `Connection: close`. El cliente ya recibió el 503, pero la goroutine y la conexión quedan retenidas, la línea `request` y `gateway_request_duration` registran 10 s, y el apagado ordenado las espera. Es la misma causa en un probe chunked con el upstream caído: el error de conexión llega a los 10 s (502) y el probe queda sin resultado en vez de fallar (T11) | Compose: 503 en 0,00 s y `latency_ms` 10000; probe chunked con `echo:9`: 502 a los 10,0 s y estado 2. `TestRevisorT06HandlerBlocksAfter503`; `proxy.go:100-108` | B-xx: después del `Flush`, tomar la conexión con `http.NewResponseController(w).Hijack()` en HTTP/1.1 y cerrarla, para que el `Close` del body falle al instante. Revisar el camino del error de conexión con body pendiente. Sumar al test de servidor real cuándo vuelve el handler. Si se acepta, documentarlo en D-26 |
+| H-103 | Bajo | Una request admitida en Closed sigue reintentando en semiabierto mientras hay un probe en vuelo: `transport.go:133` solo corta los reintentos con `Open`. El resultado se ignora (T13), pero el upstream recibe más de N = 1 requests en semiabierto | Lectura de código (`revisor`); sin reproducir | Reintentar solo si `State == Closed` (o si la generación no cambió). Test: un reintento con un probe en vuelo → 503 sin llamar al upstream |
+| H-104 | Bajo | CA-07.6 y CA-07.7 solo miran `r.Header`. En una request `application/grpc`, un trailer `X-Original-URL` o `X-HTTP-Method-Override` llega al upstream, por ahora solo el nombre y sin valor | `zz_poc2_test.go` del auditor (el upstream ve `X-Original-Url: []`); `proxy.go:59-66` | En la rama gRPC de `Rewrite`, borrar de `pr.Out.Trailer` los nombres que rechaza `override`. v1.1 |
+| H-105 | Medio | Huecos de test de T-91. Sobreviven las mutaciones M1 (T13 con Open: un `Failure` viejo reinicia el cooldown), M2 (el probe con `retry_count > 0` guarda un body ≤ 1 MB, D-23) y M3 (`Connection: close` también sin body). Faltan: CA-13.6 con restante 0; T8 en el gateway con 1 MB + 1 y sin body; T13 en el gateway; que el handler vuelva después del 503; un test de CA-13.6 con `Options.Now`. Además, la métrica de CA-07.7 se comprueba débil, `open()` depende del cooldown de `cbRoute` y `TestC10_T13` toca `b.m["svc"].probes` | Revisor de tests; mutaciones en `scratchpad/v19/mut/` (m1 a m3 en verde, m5 en rojo) | Sumar los tests con H-101 y H-102 (los de M1 y M2 entran en la v1.0 porque cubren filas de la tabla y D-23); el resto, en la v1.1 con H-98 |
+| H-106 | Bajo | `TestCA_15_5_TwoPollersOneLock` es frágil: espera con `Sleep(50ms)` que A tome el lock primero. Con la máquina cargada, B lo tomó primero ("A 0, B 6") | Corrida de integración de §1; 5 de 5 en verde repetido solo | Sincronizar con la toma del lock (esperar a que A haga su primer chequeo) en vez de dormir. v1.1 |
+| H-107 | Bajo | `override` y `methodOverride` recorren `r.Header` dos veces (+160 ns por request, 0 allocs). `03-arquitectura.md:514` (riesgos) dice "únicamente si `retry_count > 0` y la request no es streaming": falta "ni es probe" (D-23 desde C-10) | Benchmark del auditor (`OverrideCheck15Headers`); lectura del doc | Corregir la línea del doc como corrección de detalle (historial de la arquitectura). Un solo recorrido, solo si se toca ese código |
+| H-108 | Bajo | Sospechas de rendimiento sin medir: cada 503 de circuito abierto con body cierra la conexión (con TLS, un handshake por request durante el incidente); cada 503 por circuito abierto escribe además una línea ERROR `upstream error` (ya existía); el mutex global de `Breakers` en hardware de más de 4 CPU | Auditor de rendimiento; `proxy.go:98-107`, `breaker.go:41-45` | Medir con k6: POST de 1 KB contra un circuito abierto (`http_req_connecting`, `http_req_tls_handshaking`, CPU del ingress, líneas de log por segundo) y `BenchmarkBreakersAllowParallel -cpu 1,8,16,32`. v1.1, con H-91 |
 
 ### 5.2 Siguen de verificaciones anteriores
 | ID | Severidad | Estado |
 |---|---|---|
-| H-80 | — | Cerrado por B-34 (sin 23505; `TestCA_17_7_DuplicatesStoredBeforeC08KeepOneRoute`). Queda H-97 |
-| H-87 | — | Cerrado por B-35 (`TestCA_14_2_SlowClientBodiesDoNotHoldTheProbe`: el GET toma el probe y cierra con un POST lento esperando). Quedan H-95 y H-96 |
-| H-88 | — | Cerrado por B-36 (400 con `post` y `Post` contra el compose) |
-| H-90, H-94 b | — | Cerrados por B-37 (compose e integración) |
+| H-95 | — | Cerrado por T-91: un POST chunked hace de probe y cierra (manual §3, `TestC10_T07_*`). Queda H-100, que es otro mecanismo |
+| H-96 | — | Cerrado por T-91: con el circuito abierto, un POST con body pendiente recibe 503 en 0,00 s (manual §3, `TestC10_T06_*`, `TestC10_T09_*`). Queda H-102 (el handler sigue leyendo después de responder) |
+| H-94 c | — | Cerrado por T-93 (CA-07.7, manual §3). Queda H-104 (trailers gRPC) |
+| H-99 | Bajo | Parcial: T-91 elimina `readBody` y el `State()` antes de `Allow` (medido). Sigue `PatternShape` en el registro |
 | H-89 | Medio | Riesgo aceptado por el usuario y anotado en S-39 |
-| H-94 c | Bajo | Decidido después de esta verificación: C-11 (400 `url override not allowed`), tarea T-93 |
+| H-97, H-98 | Bajo/Medio | Siguen; van a la v1.1 |
 | H-91, H-92, H-93, H-94 a | Medio/Bajo | Siguen; van a la v1.1 |
 | H-82, H-83, H-84, H-85, H-86 a–e | Medio/Bajo | Siguen; van a la v1.1 |
 | H-73, H-74 | Medio | Siguen; van con H-84 a la v1.1 |
@@ -141,26 +160,26 @@ Ningún revisor ejecutó comandos; confirmé yo cada hallazgo con tests temporal
 | H-05, H-06, H-10, H-11, H-13, H-15, H-16, H-18 a H-21, H-23 a H-26, H-44, H-45, H-47 | Bajo/Medio | Siguen como estaban |
 
 ## 6. Conclusión
-**NO APTO**: hay 1 ❌ (CA-14.2) y 1 Alto abierto (H-95).
+**NO APTO**: hay 1 ❌ (CA-13.6, H-101) y 1 Alto abierto (H-100).
 - **Lo que se cerró:**
-  - B-34 cierra H-80: el re-registro con duplicadas de antes de C-08 ya no da 500.
-  - B-35 cierra H-87: un cliente lento ya no retiene el probe.
-  - B-36 cierra H-88 y B-37 cierra H-90 y H-94 b. Los dos ❌ de la decimoséptima (CA-07.6 y CA-17.9) pasan a ✅, comprobados contra el compose.
-- **Alto, nuevo:** H-95. B-35 cambió un problema de disponibilidad por otro: el probe ya no lo retiene un cliente lento, pero un servicio que solo recibe bodies en streaming no se recupera nunca. Va junto con H-96, que es del mismo código (leer el body antes de saber si la request puede pasar).
-- **Para la v1.1:** H-97 a H-99, con los demás.
+  - T-91 cierra H-95 y H-96: CA-14.2 vuelve a ✅. Contra el compose, el POST chunked hace de probe y cierra, y con el circuito abierto el 503 sale al instante.
+  - T-93 cierra H-94 c (CA-07.7 ✅).
+- **Alto, nuevo:** H-100. La definición de falla de RN-11 (timeout del último intento, con el timer cubriendo el body) le deja a un cliente anónimo mantener abierto un servicio sano con 1 request por cooldown. El código hace lo que dice la spec, así que la salida es un `/cambio`, no un bug.
+- **❌, nuevo:** CA-13.6 (H-101). Va junto con H-100, porque los dos tocan cuándo un plazo vencido cuenta como falla.
+- **Medios para la v1.0:** H-102 (el handler drena el body después del 503) y la parte de H-105 que cubre filas de la tabla (M1, M2).
+- **Para la v1.1:** H-103, H-104, H-106 a H-108 y el resto de H-105, con los demás.
 
-**Plan decidido por el usuario:**
+**Propuesta de tareas** (pendiente del OK del usuario):
 
-| Hallazgo | Severidad | Decisión |
-|---|---|---|
-| H-95 + H-96 | Alto (❌ de CA-14.2) / Medio | C-10: tabla de estados del breaker (T-91, v1.0); riesgo residual en S-40 y tasa mínima de body en la v1.1 (T-92) |
-| H-89 | Medio | Riesgo aceptado, anotado en S-39 (los upstreams ya tienen que tener el override desactivado) |
-| H-94 c | Bajo | C-11: 400 ante `X-Original-URL` y `X-Rewrite-URL` (T-93, v1.0) |
-| H-97, H-98, H-99 | Bajo/Medio | v1.1 |
+| Hallazgo | Propuesta |
+|---|---|
+| H-100 + H-101 (definición) | `/cambio` C-12: un timeout o plazo vencido es falla solo si el upstream tuvo un tiempo mínimo desde el EOF del body; un plazo vencido antes de llamar al upstream queda sin resultado. Una T-xx sale del cambio |
+| H-101 (código) | B-38: guarda sincrónica de restante ≤ 0 antes del primer intento; test de CA-13.6 |
+| H-102 | B-39: cerrar la conexión después del 503 de T6/T9 (hijack) y revisar el error de conexión con body pendiente; test con un servidor real que mida cuándo vuelve el handler |
+| H-105 (M1, M2) | Dentro de B-38/B-39: tests de T13 con Open y del probe sin guardar el body |
+| H-107 (doc) | Corrección de detalle en `03-arquitectura.md` |
 
-Para volver a APTO: T-91 (C-10) y T-93 (C-11) hechas, y una nueva `/verificar`.
-
-**Condiciones de entrega:**
-- Se levanta la de la decimoséptima para `post` en minúsculas (B-36) y para el semiabierto retenido por POST lentos (B-35).
-- Siguen la revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a) y el requisito de S-39 (upstreams con el override de método desactivado), que ahora también cubre los nombres que PHP pliega a `_method` (H-89).
-- Se suma: hasta el `/cambio` de CA-14.2, un servicio que solo recibe bodies chunked o de más de 1 MB no sale de Open sin una request sin body (por ejemplo, un `GET` a mano). Antes de re-registrar, revisar a mano las duplicadas de antes de C-08 con `pinned_fields` (H-97).
+**Condiciones de entrega** (si se entregara así):
+- Se levanta la de la decimoctava: un servicio que solo recibe bodies chunked o de más de 1 MB ya sale de Open solo (T-91).
+- Siguen: revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a); el requisito de S-39 (upstreams con el override de método desactivado, H-89); revisar a mano las duplicadas de antes de C-08 con `pinned_fields` antes de re-registrar (H-97).
+- Se suma, hasta resolver H-100: rate limit en las rutas `none` con body de los servicios críticos, y `timeout_ms` holgado respecto de la latencia del upstream.
