@@ -71,7 +71,7 @@ func methodOverride(r *http.Request) bool {
 			}
 		}
 	}
-	if r.Method != http.MethodPost {
+	if !strings.EqualFold(r.Method, http.MethodPost) { // as the route takes it (B-36)
 		return false
 	}
 	for q := r.URL.RawQuery; q != ""; {

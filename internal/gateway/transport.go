@@ -60,10 +60,23 @@ type transport struct {
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Context().Value(matchKey{}).(match).route
-	if req.Body != nil && req.Body != http.NoBody {
+	streaming := req.Body != nil && req.Body != http.NoBody
+	if streaming {
 		req.Body = &clientBody{ReadCloser: req.Body}
 	}
-	done, err := t.breakers.Allow(r.ServiceID, resilience.BreakerParams{
+	// A probe holds its slot until it ends (B-33): past Closed, a body of known length up to the retry
+	// limit is read before probing, and any other body never probes, so no client can hold the probe (B-35).
+	if streaming && req.ContentLength > 0 && req.ContentLength <= retryBodyMaxBytes && t.breakers.State(r.ServiceID) != resilience.Closed {
+		if err := readBody(req); err != nil {
+			return nil, err
+		}
+		streaming = false
+	}
+	allow := t.breakers.Allow
+	if streaming {
+		allow = t.breakers.AllowStreaming
+	}
+	done, err := allow(r.ServiceID, resilience.BreakerParams{
 		MaxFailures: r.CBMaxFailures, Cooldown: time.Duration(r.CBCooldownSeconds) * time.Second,
 	})
 	if err != nil { // CA-14.1: the upstream is not called
@@ -163,6 +176,17 @@ func (t *transport) attempts(req *http.Request, r *routing.Route) (*http.Respons
 		t.metrics.Retry(r.ServiceName)
 		failed = inst
 	}
+}
+
+// readBody reads the client's whole body into memory, so the request no longer waits for its client.
+func readBody(req *http.Request) error {
+	body, err := io.ReadAll(req.Body)
+	_ = req.Body.Close()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errClientBody, err)
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	return nil
 }
 
 // outcome is the request's result for the breaker (RN-11): attempts exhausted or a final 5xx fail, any

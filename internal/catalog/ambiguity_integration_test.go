@@ -138,6 +138,74 @@ func TestCA_17_9_OperationWithTheShapeOfAManualRouteIsSkipped(t *testing.T) {
 	}
 }
 
+func TestCA_17_9_HeadAndGetAreDifferentMethods(t *testing.T) {
+	// B-37: HEAD counts as GET only for the auth (RN-29); with the same auth, a manual HEAD does not hide
+	// the spec's get, nor a manual GET the spec's head.
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	r := catalog.NewRegistry(pool, 1<<20)
+	for _, c := range []struct{ name, manual, op string }{{"a", "HEAD", "get"}, {"b", "GET", "head"}} {
+		spec := newSpecServer(t, `{"paths":{"/h":{"`+c.op+`":{}}}}`)
+		registerBy(t, pool, "admin", catalog.RegisterInput{Name: c.name, UpstreamURL: spec.URL, PublicPrefix: ptr("/" + c.name), AutoDiscover: ptr(false)})
+		if _, _, err := r.CreateRoute(ctx, newRoute(c.name, "/"+c.name+"/h", c.manual), "admin", "r"); err != nil {
+			t.Fatal(err)
+		}
+		if res := syncRegister(t, r, catalog.RegisterInput{Name: c.name, UpstreamURL: spec.URL}); len(res.Warnings) != 0 {
+			t.Errorf("%s: warnings = %q", c.name, res.Warnings)
+		}
+	}
+	if got, want := slices.Sorted(maps.Keys(routesByKey(t, pool))), []string{"GET /a/h", "GET /b/h", "HEAD /a/h", "HEAD /b/h"}; !slices.Equal(got, want) {
+		t.Errorf("routes = %v, want %v", got, want)
+	}
+	// With another auth, the head is not skipped as a clash: RN-29 refuses it (CA-16.14).
+	spec := newSpecServer(t, `{"paths":{"/h":{"head":{"x-gateway-auth":"none"}}}}`)
+	before := snapshot(t, pool)
+	err := registerAs(pool, "admin", catalog.RegisterInput{Name: "b", UpstreamURL: spec.URL, AutoDiscover: ptr(true)})
+	wantAmbiguous(t, before, func() string { return snapshot(t, pool) }, err, `"/b/h" of service "b"`)
+}
+
+func TestCA_17_7_DuplicatesStoredBeforeC08KeepOneRoute(t *testing.T) {
+	// B-34 (H-80): two discovered routes of one pattern, stored before C-08. The spec keeps the one with its
+	// very pattern or else the oldest, whatever their ids, with its pinned fields; the other is deleted
+	// before the survivor takes the spec's pattern, which it may already hold.
+	const low, high = "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"
+	cases := []struct {
+		name, spec, keep, keepPattern string
+		older                         string // id of the route created first
+	}{
+		{"the one with the spec's pattern", "/r/{oid}", high, "/svc/r/{oid}", low},
+		{"the oldest", "/r/{x}", high, "/svc/r/{x}", high},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pool := dbtest.Start(t)
+			ctx := context.Background()
+			spec := newSpecServer(t, `{"paths":{"`+c.spec+`":{"get":{}}}}`)
+			r := catalog.NewRegistry(pool, 1<<20)
+			in := catalog.RegisterInput{Name: "svc", UpstreamURL: spec.URL, PublicPrefix: ptr("/svc")}
+			registerBy(t, pool, "admin", catalog.RegisterInput{Name: "svc", UpstreamURL: spec.URL, PublicPrefix: ptr("/svc"), AutoDiscover: ptr(false)})
+			for id, pattern := range map[string]string{low: "/svc/r/{id}", high: "/svc/r/{oid}"} {
+				created := "now()"
+				if id == c.older {
+					created = "now() - interval '1 day'"
+				}
+				_, err := pool.Exec(ctx, `INSERT INTO routes (id, service_id, source, path_pattern, upstream_url, upstream_urls,
+					allowed_methods, rate_limit_rpm, pinned_fields, created_at)
+					SELECT $1, id, 'openapi', $2, upstream_url, ARRAY[upstream_url], '{GET}', $3, $4, `+created+` FROM services`,
+					id, pattern, map[string]int{low: 11, high: 77}[id], map[string][]string{low: {}, high: {"rate_limit_rpm"}}[id])
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			syncRegister(t, r, in)
+			got := routesByKey(t, pool)
+			if g, ok := got["GET "+c.keepPattern]; len(got) != 1 || !ok || g.ID != c.keep || g.RPM != 77 || !slices.Equal(g.Pinned, []string{"rate_limit_rpm"}) {
+				t.Errorf("routes = %+v, want only %s with id %s and its pinned rate limit", got, c.keepPattern, c.keep)
+			}
+		})
+	}
+}
+
 func TestCA_17_7_RenamedPlaceholderKeepsTheRoute(t *testing.T) {
 	pool := dbtest.Start(t)
 	ctx := context.Background()

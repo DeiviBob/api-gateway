@@ -329,6 +329,8 @@ func TestCA_07_6_MethodOverrideIs400(t *testing.T) {
 		{"_method among others", "POST", "/x?a=1&_method=DELETE&b=2", nil, http.StatusBadRequest},
 		{"_method without value", "POST", "/x?_method", nil, http.StatusBadRequest},
 		{"_method with an escaped name", "POST", "/x?%5Fmethod=DELETE", nil, http.StatusBadRequest},
+		{"_method in a lowercase post", "post", "/x?_method=DELETE", nil, http.StatusBadRequest}, // B-36: routes take it as POST
+		{"_method in a mixed-case post", "Post", "/x?_method=DELETE", nil, http.StatusBadRequest},
 		// Not an override: the same names on a GET query, other parameters, other headers.
 		{"_method in the query of a GET", "GET", "/x?_method=DELETE", nil, http.StatusTeapot},
 		{"_method in the query of a PUT", "PUT", "/x?_method=DELETE", nil, http.StatusTeapot},

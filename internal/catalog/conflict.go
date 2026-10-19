@@ -172,7 +172,7 @@ func checkAmbiguity(ctx context.Context, tx pgx.Tx, serviceID, routeID string) e
 			break // the service's routes come first
 		}
 		for _, b := range routes[i+1:] {
-			if (a.auth != b.auth || !slices.Equal(a.scopes, b.scopes)) && shareMethod(a.methods, b.methods) && ambiguous(a.segs, b.segs) {
+			if (a.auth != b.auth || !slices.Equal(a.scopes, b.scopes)) && shareMethod(a.methods, b.methods, true) && ambiguous(a.segs, b.segs) {
 				return conflictError(fmt.Sprintf("route is ambiguous with %q of service %q", b.pattern, b.service))
 			}
 		}
@@ -181,10 +181,17 @@ func checkAmbiguity(ctx context.Context, tx pgx.Tx, serviceID, routeID string) e
 }
 
 // shareMethod reports whether some method is in both sets; an empty set takes every method (CA-01.4).
-// HEAD counts as GET: upstreams run the GET handler for it, so it is not a method of its own for the auth (C-09).
-func shareMethod(a, b []string) bool {
+// With headIsGet, HEAD counts as GET: upstreams run the GET handler for it, so it is not a method of its own
+// for the auth (RN-29, C-09); for routing they are two methods (CA-17.9, B-37).
+func shareMethod(a, b []string, headIsGet bool) bool {
+	key := func(m string) string {
+		if headIsGet {
+			return headAsGet(m)
+		}
+		return m
+	}
 	return len(a) == 0 || len(b) == 0 || slices.ContainsFunc(a, func(m string) bool {
-		return slices.ContainsFunc(b, func(n string) bool { return strings.EqualFold(headAsGet(m), headAsGet(n)) })
+		return slices.ContainsFunc(b, func(n string) bool { return strings.EqualFold(key(m), key(n)) })
 	})
 }
 
