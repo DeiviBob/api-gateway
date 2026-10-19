@@ -1,7 +1,7 @@
 # Arquitectura — API Gateway
 
-> Estado: APROBADO | Versión: 2.1 | Fecha: 2026-10-19
-> Basada en: 02-spec.md v2.1 · Fuente: `docs/fuente/especificacion-api-gateway.md`
+> Estado: APROBADO | Versión: 2.2 | Fecha: 2026-10-19
+> Basada en: 02-spec.md v2.2 · Fuente: `docs/fuente/especificacion-api-gateway.md`
 
 ## 1. Resumen de la solución
 
@@ -473,7 +473,7 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 - **D-08** — Proxy sobre `httputil.ReverseProxy` con un `Transport` propio que reintenta. Alternativa: cliente HTTP a mano. Motivo: WebSocket, trailers, hop-by-hop y flush ya resueltos. Consecuencias:
   - Si la ruta tiene reintentos, el body se guarda en memoria y se reenvía con `GetBody`, con el tope de D-23.
   - "Error antes de enviar" se detecta con `httptrace.WroteHeaders`.
-  - `timeout_ms` cubre el intento completo; en gRPC y WebSocket, solo hasta los headers de respuesta (RN-26).
+  - `timeout_ms` cuenta desde que se terminó de enviar el body al upstream (sin body, desde los headers) hasta los headers de respuesta, como `ResponseHeaderTimeout`, también en gRPC y WebSocket (C-12, D-27).
 - **D-09** — Tabla inmutable reemplazada con `atomic.Pointer`, búsqueda lineal sobre las rutas ordenadas por largo de prefijo. Alternativa: árbol radix. Motivo: 1 000 rutas en µs; menos código. Consecuencias: se optimiza solo si el benchmark falla.
 - **D-10** — Rate limit con ventana deslizante exacta: ZSET por clave + script Lua que cubre ambos límites en un solo viaje, usando la hora del gateway. Motivo: S-15 exige exactitud. Consecuencias: la memoria crece con el rpm (un elemento por request dentro de la ventana).
 - **D-11** — Salud por instancia en el hash de Redis `health:instances`. Cada gateway la copia a un snapshot local al recibir `gateway_health` y cada 30 s. Motivo: CA-03.6 sin tocar Redis en cada request. Consecuencias: si Redis cae, se usa el último snapshot (S-09).
@@ -501,9 +501,14 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 - **D-26** — El breaker decide al llegar la request, antes de leer el body, y `REQUEST_DEADLINE_MS` corre desde la llegada (C-10). Contexto: H-95 (B-35 dejaba sin probe a un servicio que solo recibe bodies en streaming) y H-96 (se leía el body para después responder 503). Alternativas: leer antes el body de los probes (B-35, descartada por H-95 y H-96), un plazo fijo y corto para el body del probe (agrega una regla; queda la tasa mínima de body para la v1.1, T-92). Motivo: una sola decisión, sin I/O antes del permiso, y la máquina de estados de HU-14 se prueba fila por fila. Consecuencias:
   - `Breakers.Allow` aplica la tabla de HU-14 (T1 a T13) y devuelve si la request es probe; sale `AllowStreaming`. `maxProbes = 1` sigue siendo constante.
   - El `transport` pide permiso antes de envolver o leer el body; un probe hace un solo intento con el body en streaming (D-23).
-  - La hora de llegada se toma al entrar al pipeline público con el `now` inyectable y viaja en el contexto; el timer del plazo usa el tiempo restante. Al vencer, `stall` distingue el body del cliente sin terminar (408, `Abandoned`) del upstream lento (504, `Failure`), como hasta ahora. WebSocket y gRPC siguen exentos (RN-26).
+  - La hora de llegada se toma al entrar al pipeline público con el `now` inyectable y viaja en el contexto; el timer del plazo usa el tiempo restante. Al vencer, `stall` distingue el body del cliente sin terminar (408, `Abandoned`) del upstream lento (504; desde C-12, `Failure` solo si un intento anterior ya falló por el upstream, D-27). WebSocket y gRPC siguen exentos (RN-26).
   - El 503 de T6/T9 cierra la conexión (`Connection: close`) y se manda con `Flush`: si no, net/http lee el body sin leer antes de responder, para reusar la conexión (detalle de T-91).
   - Riesgo aceptado S-40: un probe con body lento ocupa el lugar hasta el plazo (o hasta el `ReadTimeout` del servidor, si vence antes).
+- **D-27** — Solo es falla del breaker lo atribuible al upstream, y `timeout_ms` cuenta desde el fin del body (C-12). Contexto: H-100 (un cliente que termina el body justo antes de `timeout_ms` o del plazo provocaba fallas con el upstream sano y mantenía el circuito abierto) y H-101 (con el plazo agotado en el pipeline salía un intento igual, y su 504 contaba como falla). Alternativas: un tiempo mínimo para el upstream desde el fin del body (otra constante, y el plazo seguía siendo un atajo), plazo vencido siempre sin resultado (con los valores por defecto, 3 × 5 s > 15 s, un upstream colgado nunca abría) y siempre falla (deja la variante de H-100 con el plazo). Motivo: el upstream solo responde por el tiempo que tuvo él. Consecuencias:
+  - El `transport` mide `timeout_ms` desde el EOF del body enviado (el `clientBody` registra el fin; sin body, desde `WroteHeaders`) hasta los headers de respuesta; la lectura de la respuesta la acota el plazo.
+  - `outcome` devuelve `Failure` solo por 5xx final, error de conexión, timeout de headers o handshake fallido; el plazo vencido esperando los headers, solo si la request ya tuvo un intento fallido por esas causas; si no, `Abandoned`.
+  - Con el tiempo restante ≤ 0 no sale ningún intento (chequeo sincrónico con `now`, no solo el timer): 504 y `Abandoned`.
+  - Riesgos aceptados en S-41: una ruta con `timeout_ms` ≥ el plazo que queda, o un upstream que no lee el body, no suma fallos si se cuelga; lo saca el health poller.
 - **D-22** — Deseables: `kin-openapi` solo para HU-40; `andybalholm/brotli` para HU-37; perfiles TLS como archivos en `TLS_PROFILES_DIR` (cierra la pregunta abierta 1 de la spec); h2c con `http.Protocols` (cierra la pregunta abierta 2).
 
 ## 17. Riesgos técnicos
@@ -511,7 +516,7 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | Riesgo | Mitigación |
 |---|---|
 | La imagen supera 20 MB al sumar OTel y kin-openapi | `-s -w`, exportador HTTP, chequeo de tamaño en CI desde la Fase 0 |
-| Memoria por guardar bodies para reintentos | Solo se guardan bodies ≤ 1 MB y únicamente si `retry_count > 0` y la request no es streaming (D-23); métrica de memoria del proceso |
+| Memoria por guardar bodies para reintentos | Solo se guardan bodies ≤ 1 MB y únicamente si `retry_count > 0`, la request no es streaming y no es probe (D-23); métrica de memoria del proceso |
 | ZSET grandes con rpm muy altos | Documentar el costo; si hace falta, `/cambio` a ventana aproximada |
 | Se cae la conexión de `LISTEN` | Reconexión con backoff + recarga al reconectar + respaldo de 30 s |
 | `Shutdown` no espera conexiones tomadas con hijack (WS/gRPC) | Registro propio de esas conexiones; se cierran a los 15 s |
@@ -589,3 +594,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 2.0 | 2026-10-19 | C-10: referencia a la spec v2.0; `Breakers.Allow` aplica la tabla de HU-14 y devuelve si la request es probe (sale `AllowStreaming`); D-23 suma que los probes no guardan el body; se agrega D-26 (decidir antes del body y plazo desde la llegada). |
 | 2.1 | 2026-10-19 | C-11: referencia a la spec v2.1; D-25 suma el 400 ante `X-Original-URL` y `X-Rewrite-URL` (CA-07.7). |
 | 2.1 | 2026-10-19 | Detalle (T-91): en D-26, el 503 sin permiso del breaker cierra la conexión y se manda con `Flush`, porque net/http lee el body sin leer antes de responder. |
+| 2.2 | 2026-10-19 | C-12: referencia a la spec v2.2; D-08: `timeout_ms` desde el fin del body hasta los headers; D-26 remite a D-27; se agrega D-27 (falla atribuible al upstream). Detalle (H-107): en riesgos, los probes no guardan el body. |

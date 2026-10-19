@@ -169,15 +169,17 @@ Ningún revisor modificó el repo. Confirmé yo cada hallazgo con las pruebas de
 - **Medios para la v1.0:** H-102 (el handler drena el body después del 503) y la parte de H-105 que cubre filas de la tabla (M1, M2).
 - **Para la v1.1:** H-103, H-104, H-106 a H-108 y el resto de H-105, con los demás.
 
-**Propuesta de tareas** (pendiente del OK del usuario):
+**Plan decidido por el usuario:**
 
-| Hallazgo | Propuesta |
-|---|---|
-| H-100 + H-101 (definición) | `/cambio` C-12: un timeout o plazo vencido es falla solo si el upstream tuvo un tiempo mínimo desde el EOF del body; un plazo vencido antes de llamar al upstream queda sin resultado. Una T-xx sale del cambio |
-| H-101 (código) | B-38: guarda sincrónica de restante ≤ 0 antes del primer intento; test de CA-13.6 |
-| H-102 | B-39: cerrar la conexión después del 503 de T6/T9 (hijack) y revisar el error de conexión con body pendiente; test con un servidor real que mida cuándo vuelve el handler |
-| H-105 (M1, M2) | Dentro de B-38/B-39: tests de T13 con Open y del probe sin guardar el body |
-| H-107 (doc) | Corrección de detalle en `03-arquitectura.md` |
+| Hallazgo | Severidad | Decisión |
+|---|---|---|
+| H-100 + H-101 (definición) | Alto / Medio (❌ de CA-13.6) | C-12: solo es falla lo atribuible al upstream; `timeout_ms` desde el fin del body hasta los headers; el plazo vencido mientras el cliente manda el body o antes de llamar al upstream queda sin resultado, y esperando los headers es falla solo si un intento anterior ya falló por el upstream (T-94, v1.0; riesgo residual en S-41) |
+| H-101 (código) | Medio | B-38 (v1.0), con los tests de M1 y M2 de H-105 |
+| H-102 | Medio | B-39 (v1.0), con el test de M3 |
+| H-107 (doc) | Bajo | Corregido como detalle en `03-arquitectura.md` v2.2 |
+| H-103, H-104, H-106, H-108, resto de H-105 y H-107 en el código | Bajo/Medio | v1.1 |
+
+Para volver a APTO: B-38, B-39 y T-94 hechas, y una nueva `/verificar`.
 
 **Condiciones de entrega** (si se entregara así):
 - Se levanta la de la decimoctava: un servicio que solo recibe bodies chunked o de más de 1 MB ya sale de Open solo (T-91).
