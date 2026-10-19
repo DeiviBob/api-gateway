@@ -1,0 +1,158 @@
+//go:build integration
+
+package catalog_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/deivi/api-gateway/internal/catalog"
+	"github.com/deivi/api-gateway/internal/platform/db/dbtest"
+)
+
+// wantAmbiguous checks a 409 of RN-29 that names the other route and changes nothing.
+func wantAmbiguous(t *testing.T, before string, after func() string, err error, with string) {
+	t.Helper()
+	if !errors.Is(err, catalog.ErrConflict) || !strings.HasPrefix(err.Error(), "route is ambiguous with "+with) {
+		t.Errorf("err = %v, want route is ambiguous with %s", err, with)
+	}
+	if got := after(); got != before {
+		t.Error("the refused write changed something")
+	}
+}
+
+func TestCA_18_11_AmbiguousRouteWithAnotherAuthChangesNothing(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
+	r := catalog.NewRegistry(pool, 1<<20)
+	create := func(pattern string, auth catalog.AuthType, scopes []string, methods ...string) (catalog.Route, error) {
+		in := newRoute("orders", pattern, methods...)
+		in.AuthType, in.AuthScopes = auth, scopes
+		route, _, err := r.CreateRoute(ctx, in, "admin", "r")
+		return route, err
+	}
+	state := func() string { return snapshot(t, pool) }
+	if _, err := create("/r/{id}", catalog.AuthJWT, nil, "GET"); err != nil {
+		t.Fatal(err)
+	}
+
+	// H-68: /r/{a}.{b} takes every /r/x as /r/{id} does; the priority would choose the auth.
+	before := state()
+	_, err := create("/r/{a}.{b}", catalog.AuthNone, nil, "GET")
+	wantAmbiguous(t, before, state, err, `"/r/{id}" of service "orders"`)
+	// The same shape with another method set and other scopes: the weight would choose them (CA-02.1).
+	before = state()
+	_, err = create("/r/{q}", catalog.AuthJWT, []string{"read"}, "GET", "PUT")
+	wantAmbiguous(t, before, state, err, `"/r/{id}" of service "orders"`)
+
+	// No method in common, the same auth, or a pattern inside the other: accepted.
+	for _, ok := range []struct {
+		pattern string
+		auth    catalog.AuthType
+		method  string
+	}{
+		{"/r/{a}.{b}", catalog.AuthNone, "POST"},
+		{"/r/{a}-{b}", catalog.AuthJWT, "GET"},
+		{"/r/{id}.pdf", catalog.AuthNone, "GET"}, // CA-01.12: inside /r/{id}
+		{"/r/me", catalog.AuthNone, "GET"},
+	} {
+		if _, err := create(ok.pattern, ok.auth, nil, ok.method); err != nil {
+			t.Errorf("%s %s %s: %v", ok.method, ok.pattern, ok.auth, err)
+		}
+	}
+
+	// PATCH: giving /r/{a}-{b} another auth makes it ambiguous with /r/{id} (and the other way).
+	var id string
+	if err := pool.QueryRow(ctx, `SELECT id FROM routes WHERE path_pattern = '/r/{a}-{b}'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	before = state()
+	_, _, err = r.UpdateRoute(ctx, id, map[string]json.RawMessage{"auth_type": json.RawMessage(`"none"`)}, "admin", "r")
+	if !errors.Is(err, catalog.ErrConflict) || !strings.HasPrefix(err.Error(), "route is ambiguous with ") {
+		t.Errorf("PATCH: err = %v", err)
+	}
+	if got := state(); got != before {
+		t.Error("the refused PATCH changed something")
+	}
+	// Methods compare without case, and an empty list takes every method.
+	before = state()
+	_, err = create("/r/{x}~{y}", catalog.AuthAPIKey, nil)
+	wantAmbiguous(t, before, state, err, `"/r/`)
+}
+
+func TestCA_16_14_RegisterWithAnAmbiguousSpecChangesNothing(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	spec := newSpecServer(t, `{"paths":{"/r/{a}.{b}":{"get":{"x-gateway-auth":"none"}}}}`)
+	r := catalog.NewRegistry(pool, 1<<20)
+	registerBy(t, pool, "admin", catalog.RegisterInput{Name: "orders", UpstreamURL: spec.URL, PublicPrefix: ptr("/api"), AutoDiscover: ptr(false)})
+	if _, _, err := r.CreateRoute(ctx, newRoute("orders", "/api/r/{id}", "GET"), "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	state := func() string { return snapshot(t, pool) }
+
+	// With the service's own manual route, with either token.
+	for _, actor := range []string{"admin", "register"} {
+		before := state()
+		err := registerAs(pool, actor, catalog.RegisterInput{Name: "orders", UpstreamURL: spec.URL, AutoDiscover: ptr(true)})
+		wantAmbiguous(t, before, state, err, `"/api/r/{id}" of service "orders"`)
+	}
+	// With another service's route under the same prefix, a canary RN-27 accepts.
+	before := state()
+	err := registerAs(pool, "admin", catalog.RegisterInput{Name: "orders-v2", UpstreamURL: spec.URL, PublicPrefix: ptr("/api"), AutoDiscover: ptr(true)})
+	wantAmbiguous(t, before, state, err, `"/api/r/{id}" of service "orders"`)
+	// The same spec with the auth of the manual route registers.
+	spec.set(`{"paths":{"/r/{a}.{b}":{"get":{}}}}`)
+	if err := registerAs(pool, "admin", catalog.RegisterInput{Name: "orders-v2", UpstreamURL: spec.URL, PublicPrefix: ptr("/api"), AutoDiscover: ptr(true)}); err != nil {
+		t.Errorf("same auth: %v", err)
+	}
+}
+
+func TestCA_17_9_OperationWithTheShapeOfAManualRouteIsSkipped(t *testing.T) {
+	// H-70: the manual /svc/r/{id} (jwt) overrides the spec; /r/{x}/ (none) is the same pattern (CA-02.1).
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	spec := newSpecServer(t, `{"paths":{"/r/{x}/":{"get":{"x-gateway-auth":"none"},"delete":{}},"/s":{"post":{}}}}`)
+	r := catalog.NewRegistry(pool, 1<<20)
+	registerBy(t, pool, "admin", catalog.RegisterInput{Name: "svc", UpstreamURL: spec.URL, PublicPrefix: ptr("/svc"), AutoDiscover: ptr(false)})
+	manual, _, err := r.CreateRoute(ctx, newRoute("svc", "/svc/r/{id}", "GET", "PUT"), "admin", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := syncRegister(t, r, catalog.RegisterInput{Name: "svc", UpstreamURL: spec.URL})
+	got := routesByKey(t, pool)
+	if want := []string{"DELETE /svc/r/{x}/", "GET,PUT /svc/r/{id}", "POST /svc/s"}; !slices.Equal(slices.Sorted(maps.Keys(got)), want) {
+		t.Errorf("routes = %v, want %v", slices.Sorted(maps.Keys(got)), want)
+	}
+	if got["GET,PUT /svc/r/{id}"].ID != manual.ID {
+		t.Error("the manual route changed")
+	}
+	if want := []string{`operation GET /r/{x}/ clashes with manual route GET,PUT /svc/r/{id}; not created`}; !slices.Equal(res.Warnings, want) {
+		t.Errorf("warnings = %q", res.Warnings)
+	}
+}
+
+func TestCA_17_7_RenamedPlaceholderKeepsTheRoute(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	spec := newSpecServer(t, `{"paths":{"/r/{id}":{"get":{}}}}`)
+	r := catalog.NewRegistry(pool, 1<<20)
+	in := catalog.RegisterInput{Name: "svc", UpstreamURL: spec.URL, PublicPrefix: ptr("/svc")}
+	syncRegister(t, r, in)
+	route := routesByKey(t, pool)["GET /svc/r/{id}"]
+	if _, err := r.SetRateLimit(ctx, route.ID, 77, "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	spec.set(`{"paths":{"/r/{orderId}/":{"get":{}}}}`) // the same pattern (CA-02.1)
+	syncRegister(t, r, in)
+	got := routesByKey(t, pool)
+	if g, ok := got["GET /svc/r/{orderId}/"]; len(got) != 1 || !ok || g.ID != route.ID || g.RPM != 77 || !slices.Contains(g.Pinned, "rate_limit_rpm") {
+		t.Errorf("routes = %+v", got)
+	}
+}

@@ -166,7 +166,10 @@ func TestCA_01_10_TiesGoToTheMoreSpecificPattern(t *testing.T) {
 		{"longer literal in a placeholder segment", "/x/1/v2", "/x/{id}/v{n}", []string{"/x/{id}/{y}", "/x/{id}/v{n}"}},
 		{"more literal characters", "/r/42.pdf", "/r/{id}.pdf", []string{"/r/{id}", "/r/{id}.pdf"}},
 		{"more literal characters in the middle", "/r/1-x", "/r/{a}-{b}x", []string{"/r/{a}-{b}", "/r/{a}-{b}x"}},
-		{"S-37: fixed order between shapes", "/p/1-x", "/p/{a}-{b}", []string{"/p/{a}x", "/p/{a}-{b}"}},
+		// C-08: the text between placeholders takes anything, so it does not make a pattern more specific;
+		// /p/{a}x is inside /p/{a}-{b} and wins (RN-29).
+		{"contained over text between placeholders", "/p/1-x", "/p/{a}x", []string{"/p/{a}-{b}", "/p/{a}x"}},
+		{"S-37: fixed order between shapes", "/p/1.2x", "/p/{a}-{b}x", []string{"/p/{a}.{b}x", "/p/{a}-{b}x"}},
 		{"longer prefix first", "/x/me", "/x/me", []string{"/x/{id}", "/x/me"}},
 	} {
 		for _, order := range [][]string{c.patterns, {c.patterns[1], c.patterns[0]}} {

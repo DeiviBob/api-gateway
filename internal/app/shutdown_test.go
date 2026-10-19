@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +22,28 @@ func TestCA_26_7_ServerTimeouts(t *testing.T) {
 	}
 	if adm := adminServer(http.NotFoundHandler()); adm.ReadTimeout != 5*time.Second {
 		t.Errorf("admin: read %v", adm.ReadTimeout)
+	}
+}
+
+func TestCA_07_5_LargeHeadersAre431(t *testing.T) {
+	// net/http reads up to ~8 KiB past MaxHeaderBytes before its 431, so the sizes keep clear of the edge.
+	var called atomic.Bool
+	_, addr := startPublic(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called.Store(true) }))
+	for _, c := range []struct {
+		size int
+		code int
+	}{{60 << 10, http.StatusOK}, {80 << 10, http.StatusRequestHeaderFieldsTooLarge}} {
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+addr+"/", nil)
+		req.Header.Set("X-Big", strings.Repeat("a", c.size))
+		called.Store(false)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != c.code || called.Load() != (c.code == http.StatusOK) {
+			t.Errorf("%d bytes of headers: %d, handler called %v", c.size, resp.StatusCode, called.Load())
+		}
 	}
 }
 

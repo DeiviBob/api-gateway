@@ -65,9 +65,11 @@ func (bs *Breakers) Allow(serviceID string, p BreakerParams) (done func(Outcome)
 	return bs.AllowPending(serviceID, p, nil)
 }
 
-// AllowPending is Allow for a request whose body the client is still sending: pending reports whether it
-// still is. A half-open probe in that state says nothing about the service yet, so the next request may
-// take its slot over instead of getting 503; the old probe's outcome still counts if it comes first (B-30).
+// AllowPending is Allow for a request with a body: pending reports whether the upstream transport is
+// waiting for the client to send it. A half-open probe in that state says nothing about the service yet, so
+// the next request without body may take its slot over instead of getting 503; one with a body may not, or
+// they would take over in turn and all reach the upstream (B-32). The old probe's outcome still counts if
+// it comes first (B-30).
 func (bs *Breakers) AllowPending(serviceID string, p BreakerParams, pending func() bool) (done func(Outcome), err error) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
@@ -84,7 +86,7 @@ func (bs *Breakers) AllowPending(serviceID string, p BreakerParams, pending func
 		b.to(HalfOpen)
 		b.probing = true
 	case HalfOpen:
-		if b.probing && (b.pending == nil || !b.pending()) {
+		if b.probing && (pending != nil || b.pending == nil || !b.pending()) {
 			return nil, ErrOpen
 		}
 		b.probing = true

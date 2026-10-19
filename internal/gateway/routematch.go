@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/deivi/api-gateway/internal/config"
 	"github.com/deivi/api-gateway/internal/platform/httpx"
 	"github.com/deivi/api-gateway/internal/routing"
 )
@@ -19,12 +20,17 @@ type match struct {
 	raw   string // the same path escaped, for the upstream
 }
 
-// routeMatch normalizes the path and resolves the route: 400 `invalid path` (CA-01.8)
-// or 404 `route not found`, before any upstream is called.
+// routeMatch normalizes the path and resolves the route: 414 `uri too long` (CA-07.4), 400 `invalid path`
+// (CA-01.8) or 404 `route not found`, before any upstream is called.
 func routeMatch(tables Tables, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// RawPath is the path as sent; EscapedPath drops it (and re-escapes a decoded %2F) when it holds a raw `{`, `"`… (H-25).
-		path, raw, err := routing.Normalize(cmp.Or(r.URL.RawPath, r.URL.EscapedPath()))
+		sent := cmp.Or(r.URL.RawPath, r.URL.EscapedPath())
+		if len(sent) > config.MaxPathBytes { // the lookup walks the path once per route (H-71)
+			httpx.Error(w, r, http.StatusRequestURITooLong, "uri too long")
+			return
+		}
+		path, raw, err := routing.Normalize(sent)
 		if errors.Is(err, routing.ErrInvalidPath) {
 			httpx.Error(w, r, http.StatusBadRequest, "invalid path")
 			return

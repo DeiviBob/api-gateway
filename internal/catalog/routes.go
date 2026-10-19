@@ -98,7 +98,7 @@ func (in *RouteInput) validate() error {
 	if hasNUL(in.ServiceName) {
 		return validationError("invalid service_name")
 	}
-	if !strings.HasPrefix(in.PathPattern, "/") || !validBraces(in.PathPattern) || hasNUL(in.PathPattern) {
+	if !strings.HasPrefix(in.PathPattern, "/") || !validBraces(in.PathPattern) || !cleanSegments(in.PathPattern) || hasNUL(in.PathPattern) {
 		return validationError("invalid path_pattern")
 	}
 	// ponytail: the core set mirrors what app registers in auth.Registry (catalog cannot import auth, which
@@ -187,6 +187,9 @@ func (r *Registry) CreateRoute(ctx context.Context, in RouteInput, actor, reques
 			return err
 		}
 		if err := checkPrefixConflicts(ctx, tx, serviceID); err != nil {
+			return err
+		}
+		if err := checkAmbiguity(ctx, tx, serviceID, id); err != nil {
 			return err
 		}
 		if route, err = routeByID(ctx, tx, id); err != nil {
@@ -299,6 +302,9 @@ func (r *Registry) UpdateRoute(ctx context.Context, id string, patch map[string]
 			return err
 		}
 		if err := checkPrefixConflicts(ctx, tx, serviceID); err != nil {
+			return err
+		}
+		if err := checkAmbiguity(ctx, tx, serviceID, id); err != nil {
 			return err
 		}
 		if route, err = routeByID(ctx, tx, id); err != nil {

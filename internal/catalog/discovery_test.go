@@ -116,7 +116,7 @@ func TestCA_17_5_PathWithoutSlash(t *testing.T) {
 }
 
 func TestCA_17_5_PathWithUnbalancedBraces(t *testing.T) {
-	for _, path := range []string{"/x/{id", "/x/id}"} {
+	for _, path := range []string{"/x/{id", "/x/id}", "/x//y", "/x/./y", "/x/.."} { // C-08: empty, "." and ".." too
 		url := serve(t, 200, `{"paths":{"`+path+`":{"get":{}}}}`)
 		_, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20)
 		if want := fmt.Sprintf("registration failed: invalid path %q", path); err == nil || err.Error() != want {
@@ -217,5 +217,19 @@ func TestCA_17_5_TooManyOperations(t *testing.T) {
 	_, _, err := discover(context.Background(), http.DefaultClient, serve(t, 200, spec(maxOperations+1)), 1<<30)
 	if err == nil || err.Error() != "registration failed: too many operations" {
 		t.Errorf("%d operations: err = %v", maxOperations+1, err)
+	}
+}
+
+func TestCA_17_5_TwoOperationsWithTheSamePattern(t *testing.T) {
+	// C-08 (H-70): /x/{id} and /x/{oid}/ are one pattern (CA-02.1); with a method in common the spec has two
+	// routes for the same paths, and the weight would split their auth.
+	url := serve(t, 200, `{"paths":{"/x/{id}":{"get":{}},"/x/{oid}/":{"get":{"x-gateway-auth":"none"},"post":{}}}}`)
+	_, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20)
+	if err == nil || err.Error() != "registration failed: duplicate operation GET /x/{oid}/" {
+		t.Errorf("err = %v", err)
+	}
+	url = serve(t, 200, `{"paths":{"/x/{id}":{"get":{}},"/x/{oid}/":{"post":{}}}}`) // no method in common
+	if _, _, err := discover(context.Background(), http.DefaultClient, url, 1<<20); err != nil {
+		t.Errorf("err = %v", err)
 	}
 }

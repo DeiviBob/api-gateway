@@ -14,14 +14,15 @@ import (
 // adminShutdownTimeout bounds closing the admin server once the public one is drained.
 const adminShutdownTimeout = 5 * time.Second
 
-// publicServer has the timeouts of CA-26.7. WebSocket is exempt from the write timeout: net/http
-// clears the deadlines when a connection is hijacked (RN-26).
+// publicServer has the timeouts of CA-26.7 and the header limit of CA-07.5. WebSocket is exempt from the
+// write timeout: net/http clears the deadlines when a connection is hijacked (RN-26).
 func publicServer(h http.Handler) *http.Server {
 	return &http.Server{
-		Handler:      h,
-		ReadTimeout:  config.PublicReadTimeout,
-		WriteTimeout: config.PublicWriteTimeout,
-		IdleTimeout:  config.PublicIdleTimeout,
+		Handler:        h,
+		ReadTimeout:    config.PublicReadTimeout,
+		WriteTimeout:   config.PublicWriteTimeout,
+		IdleTimeout:    config.PublicIdleTimeout,
+		MaxHeaderBytes: config.PublicMaxHeaderBytes,
 	}
 }
 
