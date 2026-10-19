@@ -242,6 +242,14 @@ func TestCA_18_4_PatchSubsetChangesOnlyThose(t *testing.T) {
 		action != "route.update" || len(prev) == 0 || len(next) == 0 {
 		t.Errorf("audit: %s %s %s %v", action, prev, next, err)
 	}
+	// T-75: before is the route as it was and after as it ended up.
+	var b, a struct {
+		TimeoutMS int    `json:"timeout_ms"`
+		ID        string `json:"id"`
+	}
+	if json.Unmarshal(prev, &b) != nil || json.Unmarshal(next, &a) != nil || b.TimeoutMS != 5000 || a.TimeoutMS != 1000 || b.ID != created.ID || a.ID != created.ID {
+		t.Errorf("audit before %s, after %s", prev, next)
+	}
 
 	// A null on a list empties it; a null on a scalar leaves it.
 	if got, err = patch(t, r, created.ID, `{"auth_scopes":null,"weight":null}`); err != nil || len(got.AuthScopes) != 0 || got.Weight != 100 {
@@ -366,5 +374,24 @@ func TestCA_18_8_PatchUnknownRouteIsNotFound(t *testing.T) {
 	_, err := patch(t, catalog.NewRegistry(pool, 1<<20), "7f1d4fae-7dec-11d0-a765-00a0c91e6bf6", `{"weight":1}`)
 	if !errors.Is(err, catalog.ErrNotFound) || err.Error() != "route not found" {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestCA_18_6_DeleteTheLastRouteOfAService(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
+	r := catalog.NewRegistry(pool, 1<<20)
+	route, _, err := r.CreateRoute(ctx, newRoute("orders", "/orders"), "admin", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.DeleteRoute(ctx, route.ID, "admin", "r"); err != nil {
+		t.Fatalf("delete the only route: %v", err)
+	}
+	var routes, services int
+	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM routes), (SELECT count(*) FROM services)`).Scan(&routes, &services); err != nil ||
+		routes != 0 || services != 1 {
+		t.Errorf("routes %d, services %d, %v: the service stays without routes", routes, services, err)
 	}
 }

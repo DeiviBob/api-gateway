@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 1.7 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v1.7 · 03-arquitectura.md v1.7
 
-**Progreso:** 98 / 117 tareas (T y B)
+**Progreso:** 99 / 117 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -737,7 +737,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 - Decimotercera verificación: B-25 confirmada; B-23 no cerraba el body que gotea ni el WebSocket (H-48, H-49), que cierra B-27 (2026-10-18). Falta que la próxima `/verificar` lo confirme. Se suma otra condición: no declarar rutas con distinto `auth_type`, `auth_scopes` o `rate_limit_rpm` bajo el mismo prefijo estático hasta T-83 (C-05, H-50); T-83 quedó hecha el 2026-10-19, falta que la próxima `/verificar` lo confirme.
 - Decimocuarta verificación: B-27 y T-83 (caso de H-50) confirmadas contra el compose; se levanta la condición de exponer a internet. La condición de C-05 queda así: no declarar bajo el mismo prefijo estático rutas con distinto `auth_type`, `auth_scopes` o `rate_limit_rpm` cuyos patrones solo difieran después de una `}` o en la `/` final, hasta T-84 (H-57, H-61). Se suma otra: no usar `{` a mitad de segmento (`/v{n}`) en rutas protegidas mientras haya clientes con `REGISTER_TOKEN` que no sean de total confianza, hasta T-85 (H-58).
 
-- [ ] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
+- [x] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
     - B-20: re-register sin `public_prefix` después de borrar una ruta y con una operación nueva en el spec (espera la ruta recreada y la nueva bajo el prefijo guardado, cubre CA-18.6); re-register con un prefijo nuevo (rutas nuevas bajo el enviado, sin asertar sobre las viejas hasta T-21); discovery sin prefijo de punta a punta; un segundo servicio presente al re-registrar (sin 409).
     - S-35 en las 4 escrituras: `FOR UPDATE` de `config_state` desde otra sesión y espera visible en `pg_stat_activity`.
@@ -747,6 +747,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Archivos: `internal/catalog/*_test.go`, `internal/admin/*_test.go`, `internal/routing/reloader_test.go`
   - Hecho cuando: las mutaciones de §3 de la décima y la undécima verificación ("el re-register no descubre", "usar el prefijo guardado", S-35 antes de `bumpVersion`, `DeleteRoute` sin lock) dan rojo con `go test -overlay`; suite completa en verde.
   - Depende de: B-20
+  - Nota: mutaciones con `-overlay` (`scratchpad/mut75/`): "no descubre" y "prefijo enviado" ya daban rojo; S-35 antes de `bumpVersion` (en create, delete y register) y `DeleteRoute` sin lock sobrevivían. `locks_integration_test.go`: otra sesión toma `config_state` y, en esa misma transacción, agrega una ruta anidada de otro servicio. Cada una de las 4 escrituras espera (se ve en `pg_stat_activity`) y, como chequea después del lock, responde 409. `DeleteRoute` espera el lock del servicio. Además: re-register sin prefijo que recrea una ruta borrada y suma una operación nueva con otro servicio presente, discovery sin prefijo, borrar la última ruta del servicio, contenido de `before` y `after` en la auditoría, `register` y `readonly` → 403 en `POST` y `PATCH` de rutas, y 409 del `DELETE` por HTTP. Ya estaban cubiertos: la copia de campos no enviados en PATCH, los métodos no alfabéticos, `TestCA_25_2` sin `Sleep` y el caso "lado corto sin la profunda". Sin cambios de código de producción (el build de T-79 sigue valiendo). Sin atajos `ponytail:`.
 
 - [x] **T-76** — `public_prefix: "/"` no borra el prefijo · S · [P]
   - Qué (H-28): decidir y anotar el supuesto: rechazar `"/"` en `validate` (400 `invalid public_prefix`) o guardarlo como `NULL` (`NULLIF($4, '')`), para que "sin prefijo" tenga una sola representación.
