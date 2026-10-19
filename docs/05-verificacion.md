@@ -125,7 +125,7 @@ El semiabierto con un POST que gotea y un GET abandonado (H-79) no se probó en 
 |---|---|---|---|---|
 | H-79 | Alto | CA-14.2: en semiabierto pasan probes sin tope. Un POST que gotea toma el probe y un GET lo releva (B-30/B-32). Si el cliente del GET se va, `Abandoned` hace `probing = false` y libera el lugar, aunque el POST sigue en el upstream. Repetido, cualquier cliente anónimo mete N POST en un servicio que se está recuperando | `zz_chain_gw_test.go` (20 POST en vuelo a la vez); `zz_chain_test.go` (50); `breaker.go:88-97,108-111` | B-xx: contar los grants en vuelo en semiabierto (sube con cada grant y baja en `report` con cualquier outcome). Como máximo uno, o dos durante un relevo. `Abandoned` libera solo su propio lugar. Test con esta secuencia |
 | H-80 | Medio | Re-registro con 500 por `UNIQUE (service_id, path_pattern, allowed_methods)` cuando hay dos rutas descubiertas de la misma forma guardadas antes de C-08. La que queda depende del orden de los UUID, y `weight` y `pinned_fields` se pierden al azar | `zz_legacy_integration_test.go`: `SQLSTATE 23505` con el id `ffff…` y `nil` con `0000…`; `sync.go:67-101` | B-xx: encolar el `DELETE` de `gone` antes de los `UPDATE`/`INSERT`, y conservar la de patrón idéntico al del spec o la más vieja. Test |
-| H-81 | Medio | La auth por método de RN-29 no ve que HEAD corre el handler de GET en `net/http`, Express o Spring, ni los overrides de método. `/r/{id}` `none` `[HEAD]` junto a `jwt` `[GET]` se acepta, y un HEAD anónimo ejecuta el GET. Igual con `none` `[POST]` frente a `jwt` `[DELETE]` y `X-HTTP-Method-Override` o `_method`. También puede venir del spec de un servicio | Manual §3 (201 y HEAD → 200 sin token); `conflict.go:183`, `weight.go:55`; auditor | `/cambio`: en RN-29, HEAD comparte método con GET; borrar los headers de override en el proxy; documentar `_method` como riesgo |
+| H-81 | Alto | La auth por método de RN-29 no ve que HEAD corre el handler de GET en `net/http`, Express o Spring, ni los overrides de método. `/r/{id}` `none` `[HEAD]` junto a `jwt` `[GET]` se acepta, y un HEAD anónimo ejecuta el GET. Igual con `none` `[POST]` frente a `jwt` `[DELETE]` y `X-HTTP-Method-Override` o `_method`. También puede venir del spec de un servicio | Manual §3 (201 y HEAD → 200 sin token); `conflict.go:183`, `weight.go:55`; auditor | `/cambio` en la v1.0 (decisión del usuario): en RN-29, HEAD comparte método con GET; borrar los headers de override en el proxy; documentar `_method` como riesgo |
 | H-82 | Medio | RN-29 acepta rutas ambiguas sin métodos en común, pero CA-01.11 elige el patrón antes del método, así que una de ellas queda inalcanzable. Por ejemplo, `/r/{a}-{b}` `none` `[POST]` junto a `/r/{id}` `jwt` `[GET]`: `POST /r/1-2` → 404. Falla cerrado (no es un bypass), pero el admin recibe 201 por una ruta que no anda | Manual §3; `scratchpad/v16/rev/h2_test.go` (POST → `false`); revisor de tests | `/cambio`: 409 también sin métodos en común si una de las dos queda tapada, o que el lookup siga al siguiente patrón con otro método solo entre rutas ambiguas |
 | H-83 | Medio | Costo de las escrituras con el lock global tomado. `checkAmbiguity` compara todas las rutas del servicio contra todas, y en POST/PATCH también; `syncDiscovered` es cuadrático y llama a `PatternShape` por par. Con la escala de RNF-01 (1 000 rutas) son de 14 a 23 ms, pero el catálogo total no tiene tope, y con 10 000 o 50 000 rutas cada escritura retiene `config_state` de 0,3 a 3 s (RNF-02). D-24 subestima el costo | Benchmarks del auditor (`scratchpad/v16/bench/`); `conflict.go:153-178`, `sync.go:84-86` | Agrupar por el primer segmento literal y precalcular las formas; corregir D-24. Medir con un benchmark de integración con 10 000 rutas |
 | H-84 | Medio | Huecos de test de C-08 (el código cumple, salvo H-79 y H-80): RN-29 con servicios inactivos, scopes como conjunto, concurrencia (S-35), rutas de antes de C-08, PATCH de `path_pattern`/`allowed_methods`/scopes, duplicados del discovery, `path_pattern` fijado en `updateDiscovered`, orden de CA-07.4 (`./` largo → 414, `%2F` largo → 414 y la métrica), CA-07.5 con la línea de request y `MaxHeaderBytes` leído directo, `}` en CA-16.4, relevo seguido de `Abandoned` en el breaker y el comentario de mayúsculas | Revisor de tests (mutaciones por lectura) y revisor general | Tarea de tests (T-90, junto con H-73 y H-74) |
@@ -148,26 +148,26 @@ El semiabierto con un POST que gotea y un GET abandonado (H-79) no se probó en 
 | H-05, H-06, H-10, H-11, H-13, H-15, H-16, H-18 a H-21, H-23 a H-26, H-44, H-45, H-47 | Bajo/Medio | Siguen como estaban |
 
 ## 6. Conclusión
-**NO APTO**: hay 1 ❌ y 1 Alto abierto (H-79).
+**NO APTO**: hay 1 ❌ y 2 Altos abiertos (H-79 y H-81; el usuario subió H-81 a Alto).
 - **Lo que se cerró:**
   - C-08: T-88 cierra H-68, H-70 y H-72, y T-89 cierra H-71.
   - B-31 y B-32 (H-69 tal como estaba planteado).
   - Lo comprobé con tests, contra el compose y con la prueba por fuerza bruta del revisor, que no encontró ningún par de rutas que esquive RN-29.
-- **Alto, nuevo:** H-79. El semiabierto todavía deja pasar probes sin tope si se encadenan un relevo y un `Abandoned`. Es la tercera vuelta sobre el relevo del probe (B-30, B-32): conviene que el arreglo cuente los probes en vuelo en vez de sumar otra condición.
-- **Medios, nuevos:**
-  - H-80: 500 con datos de antes de C-08.
-  - H-81 y H-82: huecos de diseño de RN-29 con los métodos; necesitan `/cambio`.
-  - H-83: costo de las escrituras con catálogos grandes.
-  - H-84: tests.
+- **Altos, nuevos:**
+  - H-79: el semiabierto todavía deja pasar probes sin tope si se encadenan un relevo y un `Abandoned`. Es la tercera vuelta sobre el relevo del probe (B-30, B-32): conviene que el arreglo cuente los probes en vuelo en vez de sumar otra condición.
+  - H-81: la auth por método no ve HEAD ni los overrides de método. Necesita `/cambio` de RN-29.
+- **Medios, nuevos:** H-80 (500 con datos de antes de C-08), H-82 (rutas inalcanzables), H-83 (costo de las escrituras con catálogos grandes) y H-84 (tests).
 
-**Propuesta para volver a APTO:**
+**Plan acordado con el usuario:**
 
-| ID | Hallazgo | Severidad |
-|---|---|---|
-| B-33 | H-79 | Alto (❌ de CA-14.2) |
-| B-34 | H-80 | Medio (opcional para APTO, pero barato y deja un 500) |
+| ID | Hallazgo | Severidad | Versión |
+|---|---|---|---|
+| B-33 | H-79 | Alto (❌ de CA-14.2) | v1.0 |
+| B-34 | H-80 | Medio | v1.0 |
+| `/cambio` de RN-29 (métodos) | H-81 | Alto | v1.0 |
+| — | H-82, H-83, H-84, H-85, H-86 | Medio/Bajo | v1.1 |
 
-H-81 y H-82 irían a un `/cambio` de RN-29 (métodos), y la clave por /64 de H-86 (e) también. H-73, H-74 y H-84 irían a una tarea de tests y CI (T-90); H-76 a H-78, H-83, H-85 y el resto de H-86, a una de pulido (T-91).
+B-33 y B-34 quedaron en `docs/04-tareas.md`. La tarea de H-81 la crea el `/cambio`. Para volver a APTO: B-33 hecha y el `/cambio` de H-81 implementado; B-34 entra en la v1.0 por decisión del usuario. H-73 a H-78 siguen como estaban.
 
 **Condiciones de entrega:**
 - Se levantan las de la decimoquinta (H-68, H-72 y H-71): T-88 y T-89 quedaron confirmadas contra el compose.
