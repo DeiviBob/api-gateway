@@ -358,6 +358,50 @@ func TestCA_07_6_MethodOverrideIs400(t *testing.T) {
 	}
 }
 
+func TestCA_07_7_UrlOverrideIs400(t *testing.T) {
+	url, got := upstream(t)
+	m := obs.NewMetrics(nil)
+	h, _ := newHandlerOpts(t, Options{Metrics: m}, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})
+	header := func(k, v string) func(*http.Request) {
+		return func(r *http.Request) { r.Header[k] = []string{v} } // as sent: no canonical form
+	}
+	cases := []struct {
+		name, target string
+		mutate       func(*http.Request)
+		code         int
+		body         string
+	}{
+		{"X-Original-URL", "/x", header("X-Original-Url", "/admin"), http.StatusBadRequest, "url override not allowed\n"},
+		{"X-Rewrite-URL", "/x", header("X-Rewrite-Url", "/admin"), http.StatusBadRequest, "url override not allowed\n"},
+		{"uppercase name", "/x", header("X-ORIGINAL-URL", "/admin"), http.StatusBadRequest, "url override not allowed\n"},
+		{"lowercase name", "/x", header("x-rewrite-url", "/admin"), http.StatusBadRequest, "url override not allowed\n"},
+		{"underscores", "/x", header("x_original_url", "/admin"), http.StatusBadRequest, "url override not allowed\n"},
+		{"empty value", "/x", header("X-Rewrite-Url", ""), http.StatusBadRequest, "url override not allowed\n"},
+		{"before the path is normalized", "/a%2Fb", header("X-Original-Url", "/admin"), http.StatusBadRequest, "url override not allowed\n"},
+		{"with a method override too", "/x", func(r *http.Request) {
+			r.Header["X-Original-Url"] = []string{"/admin"}
+			r.Header["X-Http-Method-Override"] = []string{"DELETE"}
+		}, http.StatusBadRequest, "url override not allowed\n"},
+		// Not an override: other headers that name the original URL for logs or links.
+		{"X-Original-URI", "/x", header("X-Original-Uri", "/admin"), http.StatusTeapot, ""},
+		{"X-Forwarded-Prefix", "/x", header("X-Forwarded-Prefix", "/admin"), http.StatusTeapot, ""},
+		{"a longer name", "/x", header("X-Original-Urls", "/admin"), http.StatusTeapot, ""},
+	}
+	for _, c := range cases {
+		got.URI = ""
+		w := do(h, "GET", c.target, c.mutate)
+		if w.Code != c.code {
+			t.Errorf("%s: %d %q, want %d", c.name, w.Code, w.Body.String(), c.code)
+		}
+		if c.code == http.StatusBadRequest && (w.Body.String() != c.body || got.URI != "") {
+			t.Errorf("%s: body %q, upstream %q", c.name, w.Body.String(), got.URI)
+		}
+	}
+	if want := `gateway_requests_total{method="GET",service="unknown",status="400"}`; !strings.Contains(scrape(t, m), want) {
+		t.Errorf("missing %q", want)
+	}
+}
+
 func TestCA_07_6_LongPathIs414BeforeTheOverrideCheck(t *testing.T) {
 	url, _ := upstream(t)
 	h, _ := newHandler(t, nil, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})

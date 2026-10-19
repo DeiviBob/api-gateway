@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 2.1 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v2.1 · 03-arquitectura.md v2.1
 
-**Progreso:** 112 / 130 tareas (T y B)
+**Progreso:** 113 / 130 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -941,12 +941,13 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Archivos: `internal/gateway/transport.go` (o `clientBody`), tests
   - Hecho cuando: con `synctest`, un probe que gotea por debajo de la tasa libera el lugar antes del plazo y la request siguiente es probe; uno que llega a la tasa no se corta.
   - Depende de: T-91
-- [ ] **T-93** — 400 ante `X-Original-URL` y `X-Rewrite-URL` · S · C-11
+- [x] **T-93** — 400 ante `X-Original-URL` y `X-Rewrite-URL` · S · C-11
   - Qué (H-94 c): el chequeo de CA-07.6 en `gateway/routematch.go` también rechaza `X-Original-URL` y `X-Rewrite-URL` (nombre con `equalFoldDash`, cualquier valor) con 400 `url override not allowed`; el override de método sigue con su mensaje. Puede devolver qué mensaje corresponde en vez de un `bool`.
   - Cubre: CA-07.7
   - Archivos: `internal/gateway/routematch.go`, `internal/gateway/gateway_test.go`
   - Hecho cuando: `TestCA_07_7_…` con los dos nombres, en mayúsculas, en minúsculas, con `_` y con valor vacío → 400 `url override not allowed`, sin llamar al upstream y con `requests_total{status="400"}`; `/a%2Fb` con `X-Original-URL` → 400 de override, no `invalid path`; una request sin esos headers pasa; los tests de CA-07.6 siguen en verde con su mensaje.
   - Depende de: —
+  - Nota: `routeMatch` llama a `override(r)`, que devuelve el mensaje del 400 o `""`: primero `X-Original-URL`/`X-Rewrite-URL` (`urlOverrideHeaders`, con `equalFoldDash`) y después `methodOverride` (CA-07.6, sin cambios); con los dos a la vez gana `url override not allowed`. `TestCA_07_7_UrlOverrideIs400` (en rojo antes del arreglo) cubre los dos nombres, mayúsculas, minúsculas, `_`, valor vacío, antes de `Normalize` y los que no cuentan (`X-Original-URI`, `X-Forwarded-Prefix`, un nombre más largo). Compose: 400 con los dos headers, con `x_original_url` y con valor vacío; 200 con `X-Original-URI` y sin header. README actualizado. Sin atajos `ponytail:`.
 
 ## Cobertura de criterios de aceptación
 

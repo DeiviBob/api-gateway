@@ -74,9 +74,11 @@ Dos rutas con distinta auth (`auth_type` o `auth_scopes`) y algún método en co
 
 `HEAD` cuenta como `GET`: los servicios corren el handler de GET para un HEAD, así que `/r/{id}` `jwt` `[GET]` y `/r/{id}` `none` `[HEAD]` dan 409.
 
-### Override de método (400)
+### Override de método o de URL (400)
 
 El puerto público responde 400 `method override not allowed` ante `X-HTTP-Method-Override`, `X-HTTP-Method` o `X-Method-Override` (con cualquier valor) y ante `_method` en la query de un POST: la auth y la ruta se deciden por el método enviado, y un override cambiaría el que corre el servicio. El `_method` del body de un formulario no se inspecciona: **los servicios detrás del gateway tienen que tener el override de método desactivado** (`Rack::MethodOverride`, el `_method` de Laravel, `http_method_override` de Symfony).
+
+También responde 400 `url override not allowed` ante `X-Original-URL` o `X-Rewrite-URL` (con cualquier valor, también con `_` o en minúsculas): algunos frameworks enrutan por esos headers en vez de por el path, y la auth se decidió por el path enviado. Un balanceador delante del gateway que los agregue (IIS/ARR) tiene que dejar de mandarlos.
 
 `CORS_ORIGINS` define los orígenes permitidos (`*` = cualquiera, sin credenciales) y `MAX_BODY_BYTES` el tamaño máximo del body.
 
