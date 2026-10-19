@@ -69,7 +69,7 @@ func NewHandler(tables Tables, opts Options, log *slog.Logger) http.Handler {
 	h = routeMatch(tables, h)
 	h = sizeLimit(opts.MaxBodyBytes, h)
 	h = cors(opts.CORSOrigins, opts.CORSAllowHeaders, h)
-	return logging(log, opts.Metrics, opts.Hijacked, opts.Tracing.Tracer(tracerName), h)
+	return logging(log, opts.Metrics, opts.Hijacked, opts.Tracing.Tracer(tracerName), opts.Now, h)
 }
 
 // newRoundTripper is the proxy's transport over opts.Upstream, or over the RNF-10 pool.
@@ -86,6 +86,9 @@ func newRoundTripper(opts Options) *transport {
 	if opts.Breakers == nil {
 		opts.Breakers = resilience.NewBreakers(time.Now)
 	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
 	if opts.Metrics == nil {
 		opts.Metrics = obs.NewMetrics(nil)
 	}
@@ -97,6 +100,7 @@ func newRoundTripper(opts Options) *transport {
 		breakers: opts.Breakers,
 		deadline: cmp.Or(opts.RequestDeadline, defaultRequestDeadline),
 		metrics:  opts.Metrics,
+		now:      opts.Now,
 	}
 }
 

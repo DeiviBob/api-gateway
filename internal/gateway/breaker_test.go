@@ -114,7 +114,7 @@ func TestCA_29_4_UpstreamErrorReasons(t *testing.T) {
 				}
 				e := breakerHandler(t, c.f, c.opts, route)
 				if c.reason == "circuit_open" {
-					done, _ := e.breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+					_, done, _ := e.breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
 					done(resilience.Failure)
 				}
 				if w := do(e.h, "GET", "/a"); w.Code != c.code {
@@ -149,7 +149,7 @@ func TestCA_29_5_BreakerGauge(t *testing.T) {
 	b := resilience.NewBreakers(time.Now)
 	m := obs.NewMetrics(nil)
 	m.Watch(Sources(tables, Options{Breakers: b, Ejector: resilience.NewEjector(time.Now)}))
-	done, _ := b.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+	_, done, _ := b.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
 	done(resilience.Failure)
 	out := scrape(t, m)
 	for _, want := range []string{
@@ -163,9 +163,9 @@ func TestCA_29_5_BreakerGauge(t *testing.T) {
 	}
 	// T-82 (H-40, m8): half-open reads 2.
 	instant := resilience.BreakerParams{MaxFailures: 1}
-	done, _ = b.Allow("s2", instant)
+	_, done, _ = b.Allow("s2", instant)
 	done(resilience.Failure)
-	if _, err := b.Allow("s2", instant); err != nil { // no cooldown: this one probes
+	if _, _, err := b.Allow("s2", instant); err != nil { // no cooldown: this one probes
 		t.Fatal(err)
 	}
 	if out := scrape(t, m); !strings.Contains(out, `gateway_circuit_breaker_state{service="other"} 2`) {
@@ -179,7 +179,7 @@ func TestCA_13_1_NoRetryOnceTheCircuitOpens(t *testing.T) {
 		var e breakerEnv
 		e = breakerHandler(t, &fakeUpstream{answer: func(n int) int {
 			if n == 0 {
-				done, _ := e.breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+				_, done, _ := e.breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
 				done(resilience.Failure)
 			}
 			return 503
@@ -358,69 +358,6 @@ func TestCA_14_5_SlowClientBodyIsNotAFailure(t *testing.T) {
 	}
 }
 
-func TestCA_14_2_SlowClientBodiesDoNotHoldTheProbe(t *testing.T) {
-	// B-35 (H-87): a probe holds its slot until it ends (B-33), so a client that never sent its body kept
-	// the service in 503 for as long as it repeated the POST. Half-open, a body of known length is read
-	// before the probe is taken, and a streaming one never probes: the next GET probes and closes it.
-	synctest.Test(t, func(t *testing.T) {
-		var posts atomic.Int32
-		var body string
-		release := make(chan struct{})
-		opts := Options{
-			Upstream: postsUpstream{&posts, &body}, RequestDeadline: time.Minute, Metrics: obs.NewMetrics(nil),
-			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
-		}
-		h, _ := newHandlerOpts(t, opts, cbRoute("a", 0))
-		done, _ := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
-		done(resilience.Failure)
-		time.Sleep(31 * time.Second) // past cb_cooldown_seconds
-		codes := make(chan int, 2)
-		for _, length := range []int64{-1, 10} { // streaming, and of known length but not sent yet
-			go func() {
-				codes <- do(h, "POST", "/a", func(r *http.Request) {
-					r.Body, r.ContentLength = io.NopCloser(&blockedBody{release, "0123456789"}), length
-				}).Code
-			}()
-		}
-		synctest.Wait()
-		if w := do(h, "GET", "/a"); w.Code != http.StatusOK {
-			t.Fatalf("GET while the POSTs wait for their bodies: %d %q, want 200", w.Code, w.Body.String())
-		}
-		if s := opts.Breakers.State("s1"); s != resilience.Closed {
-			t.Errorf("breaker %v after the GET probed", s)
-		}
-		close(release)
-		got := map[int]int{<-codes: 1}
-		got[<-codes]++
-		if got[http.StatusServiceUnavailable] != 1 || got[http.StatusOK] != 1 || posts.Load() != 1 || body != "0123456789" {
-			t.Errorf("POSTs: statuses %v, %d at the upstream with body %q; want the streaming one 503 and the other 200", got, posts.Load(), body)
-		}
-	})
-}
-
-func TestCA_14_2_ProbeWithABodyReadFirst(t *testing.T) {
-	// B-35: half-open, a POST whose body is read before it probes reaches the upstream whole and closes the circuit.
-	synctest.Test(t, func(t *testing.T) {
-		var posts atomic.Int32
-		var body string
-		opts := Options{
-			Upstream: postsUpstream{&posts, &body}, RequestDeadline: time.Minute, Metrics: obs.NewMetrics(nil),
-			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
-		}
-		h, _ := newHandlerOpts(t, opts, cbRoute("a", 0))
-		done, _ := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
-		done(resilience.Failure)
-		time.Sleep(31 * time.Second)
-		w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(&trickleReader{n: 10}), 10 })
-		if w.Code != http.StatusOK || body != "xxxxxxxxxx" {
-			t.Errorf("POST: %d, upstream body %q", w.Code, body)
-		}
-		if s := opts.Breakers.State("s1"); s != resilience.Closed {
-			t.Errorf("breaker %v after the POST probed", s)
-		}
-	})
-}
-
 // upstreamCalls counts the requests that reach it by method; it reads a POST's body as it comes and
 // answers 200, and holds any other request until its context ends.
 type upstreamCalls struct{ posts, others *atomic.Int32 }
@@ -480,7 +417,7 @@ func TestCA_14_2_AbandonedRequestDoesNotFreeAProbeStillInFlight(t *testing.T) {
 		route := cbRoute("a", 0)
 		route.TimeoutMS = 50_000
 		h, _ := newHandlerOpts(t, opts, route)
-		done, _ := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+		_, done, _ := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
 		done(resilience.Failure)
 		time.Sleep(31 * time.Second) // past cb_cooldown_seconds
 		probeCtx, endProbe := context.WithCancel(context.Background())
@@ -537,7 +474,7 @@ func TestCA_14_2_HalfOpenLetsOneRequestWithBodyThrough(t *testing.T) {
 			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
 		}
 		h, _ := newHandlerOpts(t, opts, cbRoute("a", 0))
-		done, _ := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+		_, done, _ := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
 		done(resilience.Failure)
 		time.Sleep(31 * time.Second) // past cb_cooldown_seconds
 		codes := make(chan int, 50)
@@ -549,7 +486,7 @@ func TestCA_14_2_HalfOpenLetsOneRequestWithBodyThrough(t *testing.T) {
 			go func() {
 				codes <- do(h, method, "/a", func(r *http.Request) {
 					if method == "POST" {
-						r.Body, r.ContentLength = io.NopCloser(strings.NewReader("whole body")), 10 // read before probing (B-35)
+						r.Body, r.ContentLength = io.NopCloser(strings.NewReader("whole body")), 10
 					}
 				}).Code
 			}()

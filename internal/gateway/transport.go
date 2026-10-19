@@ -54,34 +54,24 @@ type transport struct {
 	ejector  *resilience.Ejector
 	budgets  *resilience.Budgets
 	breakers *resilience.Breakers
-	deadline time.Duration // REQUEST_DEADLINE_MS
+	deadline time.Duration // REQUEST_DEADLINE_MS, from the request's arrival (CA-13.6)
 	metrics  *obs.Metrics
+	now      func() time.Time
 }
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Context().Value(matchKey{}).(match).route
-	streaming := req.Body != nil && req.Body != http.NoBody
-	if streaming {
-		req.Body = &clientBody{ReadCloser: req.Body}
-	}
-	// A probe holds its slot until it ends (B-33): past Closed, a body of known length up to the retry
-	// limit is read before probing, and any other body never probes, so no client can hold the probe (B-35).
-	if streaming && req.ContentLength > 0 && req.ContentLength <= retryBodyMaxBytes && t.breakers.State(r.ServiceID) != resilience.Closed {
-		if err := readBody(req); err != nil {
-			return nil, err
-		}
-		streaming = false
-	}
-	allow := t.breakers.Allow
-	if streaming {
-		allow = t.breakers.AllowStreaming
-	}
-	done, err := allow(r.ServiceID, resilience.BreakerParams{
+	// The breaker decides before the body is touched (D-26): without a slot, 503 at once and the upstream
+	// is not called (T6, T9). Any request may probe, whatever its body (T7, T8).
+	probe, done, err := t.breakers.Allow(r.ServiceID, resilience.BreakerParams{
 		MaxFailures: r.CBMaxFailures, Cooldown: time.Duration(r.CBCooldownSeconds) * time.Second,
 	})
-	if err != nil { // CA-14.1: the upstream is not called
+	if err != nil {
 		t.metrics.UpstreamError(r.ServiceName, obs.ReasonCircuitOpen)
 		return nil, errCircuitOpen
+	}
+	if req.Body != nil && req.Body != http.NoBody {
+		req.Body = &clientBody{ReadCloser: req.Body}
 	}
 	if isWebSocket(req) {
 		return t.webSocket(req, r, done)
@@ -89,9 +79,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.budgets.Request(r.ServiceID)
 	// The deadline checks the client's body before it cancels, which a context's own timer cannot.
 	ctx, cancel := context.WithCancelCause(req.Context())
-	deadline := time.AfterFunc(t.deadline, func() { stall(req); cancel(context.DeadlineExceeded) })
+	deadline := time.AfterFunc(t.remaining(req), func() { stall(req); cancel(context.DeadlineExceeded) })
 	stop := func() { deadline.Stop(); cancel(nil) }
-	resp, err := t.attempts(req.WithContext(ctx), r)
+	resp, err := t.attempts(req.WithContext(ctx), r, probe)
 	done(outcome(req, resp, err))
 	if err != nil {
 		stop()
@@ -101,10 +91,23 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// remaining is what is left of REQUEST_DEADLINE_MS, which runs from the request's arrival and covers
+// reading its body (CA-13.6, C-10).
+func (t *transport) remaining(req *http.Request) time.Duration {
+	if arrived := stateOf(req.Context()).arrived; !arrived.IsZero() {
+		return t.deadline - t.now().Sub(arrived)
+	}
+	return t.deadline // the transport tested alone
+}
+
 // attempts runs up to retry_count + 1 attempts. Only a body that is known and ≤ 1 MB is kept and
-// resent; any other body streams in a single attempt (CA-13.9, CA-13.10).
-func (t *transport) attempts(req *http.Request, r *routing.Route) (*http.Response, error) {
+// resent; any other body streams in a single attempt (CA-13.9, CA-13.10). A probe has a single attempt
+// whatever its body, which then streams too (RN-10, C-10).
+func (t *transport) attempts(req *http.Request, r *routing.Route, probe bool) (*http.Response, error) {
 	total := r.RetryCount + 1
+	if probe {
+		total = 1
+	}
 	var body []byte
 	switch {
 	case req.Body == nil || req.Body == http.NoBody:
@@ -176,17 +179,6 @@ func (t *transport) attempts(req *http.Request, r *routing.Route) (*http.Respons
 		t.metrics.Retry(r.ServiceName)
 		failed = inst
 	}
-}
-
-// readBody reads the client's whole body into memory, so the request no longer waits for its client.
-func readBody(req *http.Request) error {
-	body, err := io.ReadAll(req.Body)
-	_ = req.Body.Close()
-	if err != nil {
-		return fmt.Errorf("%w: %w", errClientBody, err)
-	}
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	return nil
 }
 
 // outcome is the request's result for the breaker (RN-11): attempts exhausted or a final 5xx fail, any

@@ -22,9 +22,10 @@ type stateKey struct{}
 
 // reqState is what the inner stages report back to logging once the request is done.
 type reqState struct {
-	service  string // set by RouteMatch; "" = no route
-	upstream string // instance of the last attempt; "" = none was called
-	userID   string // set by Auth; "" = not authenticated
+	service  string    // set by RouteMatch; "" = no route
+	upstream string    // instance of the last attempt; "" = none was called
+	userID   string    // set by Auth; "" = not authenticated
+	arrived  time.Time // when the pipeline got the request: REQUEST_DEADLINE_MS runs from here (CA-13.6)
 }
 
 // stateOf returns the request's *reqState, or a throwaway one outside the pipeline (stages tested alone).
@@ -38,7 +39,7 @@ func stateOf(ctx context.Context) *reqState {
 // logging sets the request id, writes exactly one `request` line per request with the fields of CA-28.1
 // at the level of its status (CA-28.3), and counts it once in gateway_requests_total (RNF-12).
 // It also opens the root span, continuing the caller's traceparent if there is one (CA-31.2).
-func logging(log *slog.Logger, metrics *obs.Metrics, hijacked *Hijacked, tracer trace.Tracer, next http.Handler) http.Handler {
+func logging(log *slog.Logger, metrics *obs.Metrics, hijacked *Hijacked, tracer trace.Tracer, now func() time.Time, next http.Handler) http.Handler {
 	return httpx.WithRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ctx := obs.Propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
@@ -46,7 +47,7 @@ func logging(log *slog.Logger, metrics *obs.Metrics, hijacked *Hijacked, tracer 
 			attribute.String("http.request.method", r.Method), attribute.String("url.path", r.URL.Path)))
 		defer span.End()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK, hijacked: hijacked}
-		st := &reqState{}
+		st := &reqState{arrived: now()}
 		next.ServeHTTP(sw, r.WithContext(context.WithValue(ctx, stateKey{}, st)))
 		latency := time.Since(start)
 		metrics.ObserveRequest(st.service, r.Method, sw.status, latency)

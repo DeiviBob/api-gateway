@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 2.1 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v2.1 · 03-arquitectura.md v2.1
 
-**Progreso:** 111 / 130 tareas (T y B)
+**Progreso:** 112 / 130 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -915,7 +915,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Depende de: —
   - Nota: `shareMethod` compara con `headAsGet`, que trata `HEAD` como `GET` (RN-29); lo usa también `syncDiscovered`, así que una operación `head` del spec que choca con una ruta manual `GET` del mismo patrón se omite con WARN (CA-17.9). `gateway/routematch.go`: `methodOverride(r)` corre después del 414 y antes de `Normalize` (un `/a%2Fb` con override da 400 de override, no `invalid path`); compara los nombres de header con `equalFoldDash` (sin asignar memoria) y, en un POST, recorre la query partida por `&` (nombre decodificado solo si trae `%` o `+`, comparado exacto). Supuesto: `;` no separa parámetros, porque `ReverseProxy` descarta una query con `;` y el upstream nunca la ve (comprobado: llega `/x`). README: secciones de HEAD y de override con el requisito de S-39. Mutaciones en rojo: sin HEAD = GET (unitario e integración), `_method` en cualquier método, sin exactitud, sin decodificar, sin plegar `_` y el chequeo después de `Normalize`. Sin atajos `ponytail:`.
 
-- [ ] **T-91** — Breaker según la tabla de estados de HU-14 · M · C-10
+- [x] **T-91** — Breaker según la tabla de estados de HU-14 · M · C-10
   - Qué (H-95, H-96):
     - `resilience/breaker.go`: `Allow` aplica la tabla T1 a T13 y devuelve si la request es probe; sale `AllowStreaming`; `maxProbes = 1` sigue constante.
     - `gateway/transport.go`: pedir permiso al breaker antes de envolver o leer el body (sin permiso, 503 inmediato, T6 y T9); sale el pre-read de B-35 (`readBody`); un probe hace un solo intento, con el body en streaming y sin guardarlo (D-23), sea cual sea `retry_count`.
@@ -934,6 +934,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
     - CA-13.6: el plazo cuenta desde la llegada; con el reloj inyectable, un pipeline que tarda X deja `REQUEST_DEADLINE_MS` − X al upstream.
     - La simulación de H-95 (`scratchpad/v18/rev/v18_test.go` de la decimoctava) da 200 y cierra con el primer POST chunked. La de H-96 da 503 sin esperar el body.
   - Depende de: —
+  - Nota: `Breakers.Allow` devuelve `(probe, done, err)` y anota cada rama con su fila; sale `AllowStreaming`. El `transport` pide permiso antes de envolver el body, sale `readBody` y un probe hace un solo intento (`attempts(…, probe)`). La hora de llegada la pone `logging` (`reqState.arrived`, con `opts.Now`) y el timer usa `remaining`. Detalle (D-26): net/http lee el body sin leer antes de responder, para reusar la conexión, así que el 503 de T6/T9 lleva `Connection: close` y se manda con `Flush` (sin eso, un body chico que no llega retenía el 503 hasta el `ReadTimeout`; lo prueba `TestC10_T06_RealServerAnswersWithoutWaitingForTheBody` con un servidor real). Tests: `internal/resilience/table_test.go` (T01 a T13) e `internal/gateway/breaker_table_test.go` (T01 a T12, CA-13.6). Salen `TestCA_14_2_StreamingRequestNeverProbes`, `TestCA_14_2_SlowClientBodiesDoNotHoldTheProbe` y `TestCA_14_2_ProbeWithABodyReadFirst`. Mutaciones en rojo: probe con reintentos (T11), plazo desde el transport (CA-13.6), el pre-read de B-35 (T06, T07, T09) y el 503 sin cerrar la conexión. Simulaciones de la decimoctava: H-95, 120 de 120 POST con 200 y el circuito cerrado; H-96, 503 al instante. Compose: 503 al instante con un POST lento y con uno chunked sin terminar, el POST chunked cierra el circuito y un GET recibe 503 enseguida mientras el probe espera su body; ese probe sale con 408 a los 10 s, por el `ReadTimeout` del servidor, que vence antes que el plazo de 15 s (S-40 queda acotado por el menor de los dos). README actualizado. Sin atajos `ponytail:`.
 - [ ] **T-92** — Tasa mínima de body para los probes · S · v1.1 · C-10
   - Qué (S-40): un probe cuyo body llega por debajo de una tasa mínima (por ejemplo 1 KB/s, medida en una ventana corta) se corta con 408 y libera su lugar sin resultado (T12), en vez de ocuparlo hasta `REQUEST_DEADLINE_MS`. Constante o variable de entorno, a decidir en la tarea (`/cambio` si suma configuración).
   - Cubre: CA-14.2, S-40

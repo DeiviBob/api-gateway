@@ -502,7 +502,8 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
   - `Breakers.Allow` aplica la tabla de HU-14 (T1 a T13) y devuelve si la request es probe; sale `AllowStreaming`. `maxProbes = 1` sigue siendo constante.
   - El `transport` pide permiso antes de envolver o leer el body; un probe hace un solo intento con el body en streaming (D-23).
   - La hora de llegada se toma al entrar al pipeline público con el `now` inyectable y viaja en el contexto; el timer del plazo usa el tiempo restante. Al vencer, `stall` distingue el body del cliente sin terminar (408, `Abandoned`) del upstream lento (504, `Failure`), como hasta ahora. WebSocket y gRPC siguen exentos (RN-26).
-  - Riesgo aceptado S-40: un probe con body lento ocupa el lugar hasta el plazo.
+  - El 503 de T6/T9 cierra la conexión (`Connection: close`) y se manda con `Flush`: si no, net/http lee el body sin leer antes de responder, para reusar la conexión (detalle de T-91).
+  - Riesgo aceptado S-40: un probe con body lento ocupa el lugar hasta el plazo (o hasta el `ReadTimeout` del servidor, si vence antes).
 - **D-22** — Deseables: `kin-openapi` solo para HU-40; `andybalholm/brotli` para HU-37; perfiles TLS como archivos en `TLS_PROFILES_DIR` (cierra la pregunta abierta 1 de la spec); h2c con `http.Protocols` (cierra la pregunta abierta 2).
 
 ## 17. Riesgos técnicos
@@ -587,3 +588,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 1.9 | 2026-10-19 | C-09: referencia a la spec v1.9; §4.1 suma el 400 por override de método; se agrega D-25 (HEAD = GET en RN-29). |
 | 2.0 | 2026-10-19 | C-10: referencia a la spec v2.0; `Breakers.Allow` aplica la tabla de HU-14 y devuelve si la request es probe (sale `AllowStreaming`); D-23 suma que los probes no guardan el body; se agrega D-26 (decidir antes del body y plazo desde la llegada). |
 | 2.1 | 2026-10-19 | C-11: referencia a la spec v2.1; D-25 suma el 400 ante `X-Original-URL` y `X-Rewrite-URL` (CA-07.7). |
+| 2.1 | 2026-10-19 | Detalle (T-91): en D-26, el 503 sin permiso del breaker cierra la conexión y se manda con `Flush`, porque net/http lee el body sin leer antes de responder. |

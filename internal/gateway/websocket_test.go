@@ -134,7 +134,7 @@ func TestCA_05_1_And_05_2_And_05_6_BidirectionalPastWriteTimeout(t *testing.T) {
 func TestCA_05_3_BreakerAppliesToUpgrades(t *testing.T) {
 	up, _ := wsUpstream(t, false)
 	b := resilience.NewBreakers(time.Now)
-	done, _ := b.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+	_, done, _ := b.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
 	done(resilience.Failure)
 	addr, _ := publicServer(t, Options{Breakers: b}, wsRoute(up.URL))
 	if _, _, code, _ := handshake(t, addr, "/ws"); code != http.StatusServiceUnavailable {
