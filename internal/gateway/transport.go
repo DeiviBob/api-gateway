@@ -295,14 +295,20 @@ func attemptTimeout(r *routing.Route) time.Duration {
 // the server's ReadTimeout, a stall), which the upstream transport would otherwise return as its own.
 type clientBody struct {
 	io.ReadCloser
-	err     atomic.Pointer[error]
-	reading atomic.Bool // the upstream transport waits for the client's next bytes
-	ended   atomic.Bool // a read returned io.EOF or an error
+	err      atomic.Pointer[error]
+	reading  atomic.Bool  // the upstream transport waits for the client's next bytes
+	lastRead atomic.Int64 // UnixNano when the last read returned
+	ended    atomic.Bool  // a read returned io.EOF or an error
 }
+
+// readGap is how long after a read the body still counts as being read: between two reads of a trickling
+// body the transport is not waiting, and a timer firing in that gap must still blame the client.
+const readGap = 10 * time.Millisecond
 
 func (b *clientBody) Read(p []byte) (int, error) {
 	b.reading.Store(true)
 	n, err := b.ReadCloser.Read(p)
+	b.lastRead.Store(time.Now().UnixNano())
 	b.reading.Store(false)
 	if err != nil && err != io.EOF { //nolint:errorlint // Read returns io.EOF itself, never wrapped
 		e := err // only this branch takes an address, so a successful Read does not allocate (H-55)
@@ -321,9 +327,15 @@ func (b *clientBody) pending() bool { return !b.ended.Load() }
 // that trickles in stays under the server's ReadTimeout and never fails a read (B-27). An upstream that
 // stops reading blocks the transport on the write instead, so it still fails.
 func stall(req *http.Request) {
-	if b, ok := req.Body.(*clientBody); ok && b.reading.Load() {
+	if b, ok := req.Body.(*clientBody); ok && b.waiting() {
 		b.err.CompareAndSwap(nil, &errClientBodySlow)
 	}
+}
+
+// waiting reports whether the transport is waiting for the client's body: in a read, or between two reads
+// of a body that has not ended. An upstream that stops reading leaves the last read far behind.
+func (b *clientBody) waiting() bool {
+	return b.reading.Load() || !b.ended.Load() && time.Since(time.Unix(0, b.lastRead.Load())) < readGap
 }
 
 // clientBodyErr is the error reading req's client body, wrapping errClientBody, or nil.

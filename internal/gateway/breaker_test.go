@@ -474,3 +474,30 @@ func TestCA_14_5_UpstreamHungDuringATrickleIsBlamedOnTheClient(t *testing.T) {
 		}
 	})
 }
+
+func TestCA_14_5_StallBetweenTwoReadsBlamesTheClient(t *testing.T) {
+	// The deadline can fire right between two reads of a trickling body, when no read is in progress:
+	// it ran 504 or 502 in CI about once in 30 runs. Only a read long past, or an ended body, is not waiting.
+	synctest.Test(t, func(t *testing.T) {
+		b := &clientBody{ReadCloser: io.NopCloser(&trickleReader{n: 2})}
+		buf := make([]byte, 1)
+		if _, err := b.Read(buf); err != nil {
+			t.Fatal(err)
+		}
+		if !b.waiting() {
+			t.Fatal("right after a read the body is still being read")
+		}
+		time.Sleep(readGap)
+		if b.waiting() {
+			t.Fatal("a read long past says nothing: the upstream may have stopped reading")
+		}
+		for {
+			if _, err := b.Read(buf); err != nil {
+				break
+			}
+		}
+		if b.waiting() {
+			t.Fatal("an ended body is not waited for")
+		}
+	})
+}
