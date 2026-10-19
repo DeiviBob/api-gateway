@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -180,8 +181,16 @@ func checkAmbiguity(ctx context.Context, tx pgx.Tx, serviceID, routeID string) e
 }
 
 // shareMethod reports whether some method is in both sets; an empty set takes every method (CA-01.4).
+// HEAD counts as GET: upstreams run the GET handler for it, so it is not a method of its own for the auth (C-09).
 func shareMethod(a, b []string) bool {
 	return len(a) == 0 || len(b) == 0 || slices.ContainsFunc(a, func(m string) bool {
-		return slices.ContainsFunc(b, func(n string) bool { return strings.EqualFold(m, n) })
+		return slices.ContainsFunc(b, func(n string) bool { return strings.EqualFold(headAsGet(m), headAsGet(n)) })
 	})
+}
+
+func headAsGet(method string) string {
+	if strings.EqualFold(method, http.MethodHead) {
+		return http.MethodGet
+	}
+	return method
 }

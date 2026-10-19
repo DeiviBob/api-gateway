@@ -156,3 +156,69 @@ func TestCA_17_7_RenamedPlaceholderKeepsTheRoute(t *testing.T) {
 		t.Errorf("routes = %+v", got)
 	}
 }
+
+func TestCA_18_11_HeadCountsAsGet(t *testing.T) {
+	// H-81, C-09: a HEAD runs the GET handler upstream, so HEAD (none) beside GET (jwt) is a bypass.
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	register(t, pool, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000"})
+	r := catalog.NewRegistry(pool, 1<<20)
+	create := func(pattern string, auth catalog.AuthType, methods ...string) (catalog.Route, error) {
+		in := newRoute("orders", pattern, methods...)
+		in.AuthType = auth
+		route, _, err := r.CreateRoute(ctx, in, "admin", "r")
+		return route, err
+	}
+	state := func() string { return snapshot(t, pool) }
+	if _, err := create("/r/{id}", catalog.AuthJWT, "GET"); err != nil {
+		t.Fatal(err)
+	}
+
+	before := state()
+	_, err := create("/r/{id}", catalog.AuthNone, "HEAD")
+	wantAmbiguous(t, before, state, err, `"/r/{id}" of service "orders"`)
+	before = state()
+	_, err = create("/r/{a}.{b}", catalog.AuthNone, "HEAD", "OPTIONS") // ambiguous pattern, HEAD in common
+	wantAmbiguous(t, before, state, err, `"/r/{id}" of service "orders"`)
+
+	// The same auth, or a method that is neither GET nor HEAD: accepted.
+	for _, ok := range []struct {
+		pattern string
+		auth    catalog.AuthType
+		method  string
+	}{
+		{"/r/{id}", catalog.AuthJWT, "HEAD"},
+		{"/r/{a}.{b}", catalog.AuthNone, "OPTIONS"},
+		{"/r/{x}-{y}", catalog.AuthNone, "POST"},
+	} {
+		if _, err := create(ok.pattern, ok.auth, ok.method); err != nil {
+			t.Errorf("%s %s %s: %v", ok.method, ok.pattern, ok.auth, err)
+		}
+	}
+
+	// PATCH: moving the POST route (none) to HEAD makes it share GET (jwt).
+	var id string
+	if err := pool.QueryRow(ctx, `SELECT id FROM routes WHERE path_pattern = '/r/{x}-{y}'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	before = state()
+	_, _, err = r.UpdateRoute(ctx, id, map[string]json.RawMessage{"allowed_methods": json.RawMessage(`["HEAD"]`)}, "admin", "r")
+	wantAmbiguous(t, before, state, err, `"/r/{id}" of service "orders"`)
+}
+
+func TestCA_16_14_RegisterWithHeadAndGetOfAnotherAuthChangesNothing(t *testing.T) {
+	pool := dbtest.Start(t)
+	spec := newSpecServer(t, `{"paths":{"/h":{"get":{},"head":{"x-gateway-auth":"none"}}}}`)
+	registerBy(t, pool, "admin", catalog.RegisterInput{Name: "orders", UpstreamURL: spec.URL, PublicPrefix: ptr("/api"), AutoDiscover: ptr(false)})
+	state := func() string { return snapshot(t, pool) }
+	for _, actor := range []string{"admin", "register"} {
+		before := state()
+		err := registerAs(pool, actor, catalog.RegisterInput{Name: "orders", UpstreamURL: spec.URL, AutoDiscover: ptr(true)})
+		wantAmbiguous(t, before, state, err, `"/api/h" of service "orders"`)
+	}
+	// get and head with the same auth, the usual OpenAPI shape, register.
+	spec.set(`{"paths":{"/h":{"get":{},"head":{}}}}`)
+	if err := registerAs(pool, "admin", catalog.RegisterInput{Name: "orders", UpstreamURL: spec.URL, AutoDiscover: ptr(true)}); err != nil {
+		t.Errorf("same auth: %v", err)
+	}
+}
