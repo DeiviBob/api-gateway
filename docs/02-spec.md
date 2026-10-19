@@ -604,7 +604,7 @@ Origen: Deseables (fuente §13) · Prioridad: Debería
 | RNF-05 | Imagen de contenedor < 20 MB. | Chequeo de tamaño en CI |
 | RNF-06 | Apagado: una request en curso de hasta 15 s termina con su respuesta normal. | Test de apagado (CA-26.5) |
 | RNF-07 | Seguridad: sin secretos en código ni git; API keys solo como hash; tokens comparados en tiempo constante; query string y credenciales fuera de logs, métricas y auditoría; puerto 9090 no publicado en el compose fuera de la red interna; path normalizado (RN-25); JWKS solo por https, con `iss` y `aud` exigidos (CA-27.8, CA-27.9). | Revisión de seguridad en `/verificar` + tests |
-| RNF-08 | Privacidad: se guarda `sub`/nombre de consumidor en logs, trazas y auditoría; no se registra la IP del cliente ni la query. El `actor` de auditoría es un rol, no una persona. La auditoría se conserva sin borrado. La retención de logs y trazas la define el hosting (pregunta abierta 4). | Revisión de campos de log |
+| RNF-08 | Privacidad: se guarda `sub`/nombre de consumidor en logs, trazas y auditoría; no se registra la IP del cliente ni la query. El `actor` de auditoría es un rol, no una persona. La auditoría se conserva sin borrado. Retención: logs 30 días, trazas 7 días (pregunta 4). | Revisión de campos de log |
 | RNF-09 | Concurrencia: toda la suite pasa con el detector de carreras activado. | CI |
 | RNF-10 | Pool hacia upstreams: 200 conexiones inactivas en total, 20 por host, cierre a los 90 s. | Test de configuración |
 | RNF-11 | Verificabilidad: cada CA del núcleo tiene al menos un test automatizado; los tiempos se controlan con reloj inyectable (S-01). | Informe de tests en `/verificar` |
@@ -722,7 +722,7 @@ No hay interfaz gráfica. Puntos de entrada:
 - [ ] **1.** Dónde viven los certificados y claves de los perfiles TLS (HU-38). — Asumido: archivos montados en un directorio configurado por variable de entorno; el servicio referencia el perfil por nombre.
 - [ ] **2.** gRPC/HTTP2 con clientes (HU-41): h2c entre balanceador y gateway. — Asumido: sí.
 - [ ] **3.** Carga objetivo (req/s y latencia añadida por el gateway). — Asumido: se define con benchmark en `/arquitectura`; por ahora solo RNF-01.
-- [ ] **4.** Retención de logs y trazas, y hosting de producción. — Pendiente de `/arquitectura`.
+- [x] **4.** Retención de logs y trazas, y hosting de producción. — Respondida (2026-10-19): logs 30 días, trazas 7 días; hosting en Kubernetes como destino y Docker Compose en local.
 - [ ] **5.** `Origen: F-xx`: el relevamiento no numera funcionalidades. — Asumido: se cita por bloque del relevamiento y sección de la fuente.
 
 ## Historial de cambios
@@ -748,3 +748,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 1.8 | 2026-10-19 | C-08 (H-68, H-70, H-71, H-72 de la decimoquinta verificación): dos rutas ambiguas (RN-29) con distinta auth y métodos en común dan 409 en vez de decidirse por prioridad; el discovery compara por patrón; topes de 8 KiB de path (414) y 64 KiB de headers (431); 400 para `//`, `.` y `..` en patrones y prefijos. Se agregan RN-29, CA-07.4, CA-07.5, CA-16.14, CA-18.11 y S-38; cambian CA-01.10, CA-02.1, CA-16.4, CA-17.5, CA-17.7, CA-17.9, CA-18.2, RN-01, RNF-01 y S-37. |
 | 1.8 | 2026-10-19 | Detalle desde T-89: CA-07.5 aclara que `net/http` lee hasta unos 8 KiB más que `MaxHeaderBytes` antes de responder 431. |
 | 1.8 | 2026-10-19 | Detalle desde T-88 (aprobado por el usuario): en CA-01.10, el desempate entre dos `{…}` cuenta solo el texto antes de la primera `{` y después de la última `}`; contando el del medio, una ruta contenida en otra podía perder (`/x/{z}a` contra `/x/{a}-{b}-{c}`) y RN-29 dejaba guardarlas con distinta auth. |
+| 1.8 | 2026-10-19 | Detalle (decidido por el usuario): se responde la pregunta abierta 4: logs 30 días, trazas 7 días; Kubernetes como destino y Docker Compose en local. RNF-08 nombra la retención. |
