@@ -149,7 +149,7 @@ Ningún revisor pudo ejecutar comandos; confirmé yo cada hallazgo con tests tem
   - H-90: T-90 rompió CA-17.9 en el discovery.
 - **Medios para decidir:** H-89 (nombres que PHP pliega a `_method`, necesita `/cambio`) y H-93 (tests).
 
-**Propuesta para volver a APTO** (falta el OK del usuario para sumarlas a `docs/04-tareas.md`):
+**Plan acordado con el usuario** (B-35, B-36 y B-37 quedaron en `docs/04-tareas.md`):
 
 | ID | Hallazgo | Severidad | Versión |
 |---|---|---|---|
@@ -157,8 +157,10 @@ Ningún revisor pudo ejecutar comandos; confirmé yo cada hallazgo con tests tem
 | B-36 | H-88 | Medio (❌ de CA-07.6) | v1.0 |
 | B-37 | H-90 | Medio (❌ de CA-17.9) | v1.0 |
 | B-34 | H-80 | Medio | v1.0 (ya decidido) |
-| `/cambio` | H-89, H-94 c | Medio/Bajo | v1.0 o riesgo en S-39 (decisión del usuario) |
+| `/cambio` | H-89, H-94 c | Medio/Bajo | Pendiente de decisión del usuario: v1.0 o riesgo en S-39 |
 | — | H-91 a H-94 a/b | Medio/Bajo | v1.1 |
+
+Para volver a APTO: B-34, B-35, B-36 y B-37 hechas, y la decisión sobre H-89.
 
 **Condiciones de entrega:**
 - Se levanta la de la decimosexta para HEAD (T-90 confirmada contra el compose), pero hay que revisar a mano los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a).
