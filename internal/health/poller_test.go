@@ -178,7 +178,7 @@ func TestCA_15_1_ChecksRunInParallelWith5sTimeout(t *testing.T) {
 	})
 }
 
-func TestCA_15_2_ThresholdAndRecovery(t *testing.T) {
+func TestCA_15_2_And_15_6_ThresholdAndRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		st := &memStates{}
 		up := &upstreams{status: map[string]int{"http://a:1/health": 503, "http://b:1/health": 200}}
@@ -253,4 +253,28 @@ func TestCA_15_5_OnlyTheLockHolderChecks(t *testing.T) {
 			t.Fatal("B did not take the expired lock")
 		}
 	})
+}
+
+func TestCA_15_1_A500IsAFailedCheck(t *testing.T) {
+	// T-82 (H-40, m5): any 5xx fails the check, 500 included; a 4xx answers, so the instance is up.
+	synctest.Test(t, func(t *testing.T) {
+		st := &memStates{}
+		up := &upstreams{status: map[string]int{"http://a:1/health": 500, "http://b:1/health": 499}}
+		p, _ := newPoller(st, up, orders)
+		if err := p.Cycle(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if a, b := st.get("http://a:1"), st.get("http://b:1"); a.Fails != 1 || b.Fails != 0 {
+			t.Errorf("500: %+v, 499: %+v", a, b)
+		}
+	})
+}
+
+func TestCA_15_1_DefaultClientHas5sTimeoutAndNoRedirects(t *testing.T) {
+	// T-82 (H-40, m6): the client the poller builds for itself, not the one of the tests.
+	p := &Poller{}
+	p.defaults()
+	if p.Client.Timeout != 5*time.Second || p.Client.CheckRedirect == nil {
+		t.Errorf("timeout %v, check redirect set %v", p.Client.Timeout, p.Client.CheckRedirect != nil)
+	}
 }

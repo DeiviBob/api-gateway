@@ -159,6 +159,33 @@ func TestCA_29_5_BreakerGauge(t *testing.T) {
 			t.Errorf("missing %s in\n%s", want, grep(out, "gateway_"))
 		}
 	}
+	// T-82 (H-40, m8): half-open reads 2.
+	instant := resilience.BreakerParams{MaxFailures: 1}
+	done, _ = b.Allow("s2", instant)
+	done(resilience.Failure)
+	if _, err := b.Allow("s2", instant); err != nil { // no cooldown: this one probes
+		t.Fatal(err)
+	}
+	if out := scrape(t, m); !strings.Contains(out, `gateway_circuit_breaker_state{service="other"} 2`) {
+		t.Errorf("half-open gauge:\n%s", grep(out, "gateway_circuit_breaker_state"))
+	}
+}
+
+func TestCA_13_1_NoRetryOnceTheCircuitOpens(t *testing.T) {
+	// T-82 (H-40, m9): another request opens the circuit during the first attempt; the retry is not sent.
+	synctest.Test(t, func(t *testing.T) {
+		var e breakerEnv
+		e = breakerHandler(t, &fakeUpstream{answer: func(n int) int {
+			if n == 0 {
+				done, _ := e.breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+				done(resilience.Failure)
+			}
+			return 503
+		}}, Options{}, cbRoute("a", 2))
+		if w := do(e.h, "GET", "/a"); w.Code != http.StatusServiceUnavailable || strings.TrimSpace(w.Body.String()) != "service unavailable" || e.f.attempts() != 1 {
+			t.Fatalf("%d %q after %d attempts", w.Code, w.Body.String(), e.f.attempts())
+		}
+	})
 }
 
 // cutReader sends n bytes and then fails like a client connection that drops.
@@ -194,14 +221,14 @@ func TestCA_14_5_ClientBodyErrorIsNotAFailure(t *testing.T) {
 			route.UpstreamURL = up.URL
 			opts := Options{MaxBodyBytes: 10, Metrics: obs.NewMetrics(nil), Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now)}
 			h, _ := newHandlerOpts(t, opts, route)
-			for range 5 {
+			for range 2 * route.CBMaxFailures { // T-82 (H-53): well past the threshold, not just at it
 				w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(c.body()), c.contentLength })
 				if w.Code != c.code {
 					t.Fatalf("status %d, want %d", w.Code, c.code)
 				}
 			}
 			if s := opts.Breakers.State("s1"); s != resilience.Closed {
-				t.Errorf("breaker %v after 5 client body errors", s)
+				t.Errorf("breaker %v after %d client body errors", s, 2*route.CBMaxFailures)
 			}
 			if opts.Ejector.Ejected(up.URL) {
 				t.Error("instance ejected")
@@ -356,6 +383,51 @@ func TestCA_14_3_TricklingBodyDoesNotHoldTheProbe(t *testing.T) {
 		}
 		if code := <-slow; code != http.StatusOK {
 			t.Errorf("trickling POST: %d", code)
+		}
+	})
+}
+
+func TestCA_14_5_UpstreamFailingWithoutReadingTheBodyStillCounts(t *testing.T) {
+	// T-82 (H-53): B-23 must not blame the client for a body the upstream never read: a 503 is a failure.
+	synctest.Test(t, func(t *testing.T) {
+		e := breakerHandler(t, &fakeUpstream{answer: always(503)}, Options{}, cbRoute("a", 0))
+		for range 5 {
+			do(e.h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(strings.NewReader("unread")), 6 })
+		}
+		if s := e.breakers.State("s1"); s != resilience.Open {
+			t.Fatalf("breaker %v after 5 answers 503", s)
+		}
+	})
+}
+
+// timeoutReader fails like the server's ReadTimeout on the client's connection: a net.Error with Timeout().
+type timeoutReader struct{}
+
+func (timeoutReader) Read([]byte) (int, error) { return 0, timeoutErr{} }
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "i/o timeout" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+func TestCA_14_5_ClientReadTimeoutIs408(t *testing.T) {
+	// T-82 (H-63): the ReadTimeout of the public server on the client's body is a 408, not a failure.
+	synctest.Test(t, func(t *testing.T) {
+		route := cbRoute("a", 0)
+		opts := Options{
+			Upstream: bodyUpstream{true, true}, RequestDeadline: time.Minute, Metrics: obs.NewMetrics(nil),
+			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+		}
+		h, _ := newHandlerOpts(t, opts, route)
+		for range 2 * route.CBMaxFailures {
+			w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(timeoutReader{}), -1 })
+			if w.Code != http.StatusRequestTimeout {
+				t.Fatalf("status %d %q, want 408", w.Code, w.Body.String())
+			}
+		}
+		if s := opts.Breakers.State("s1"); s != resilience.Closed {
+			t.Errorf("breaker %v", s)
 		}
 	})
 }

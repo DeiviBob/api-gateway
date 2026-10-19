@@ -35,30 +35,35 @@ func TestCA_25_3_ConcurrentReadersSeeWholeVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// T-82 (H-22): 1 000 reloads, one per millisecond, and the readers run until they are done. With a
+	// ticker and a 1 s deadline, a loaded machine dropped ticks and the count fell under the threshold.
+	const reloads = 1000
 	stop := make(chan struct{})
-	var reloads sync.WaitGroup
-	reloads.Go(func() {
-		tick := time.NewTicker(time.Millisecond)
-		defer tick.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-tick.C:
-				if err := rl.Reload(ctx); err != nil {
-					t.Error(err)
-				}
+	var reloader sync.WaitGroup
+	reloader.Go(func() {
+		defer close(stop)
+		for range reloads {
+			if err := rl.Reload(ctx); err != nil {
+				t.Error(err)
 			}
+			time.Sleep(time.Millisecond)
 		}
 	})
 
 	const readers = 100
 	lat := make([][]time.Duration, readers)
 	var wg sync.WaitGroup
-	deadline := time.Now().Add(time.Second)
+	running := func() bool {
+		select {
+		case <-stop:
+			return false
+		default:
+			return true
+		}
+	}
 	for i := range readers {
 		wg.Go(func() {
-			for time.Now().Before(deadline) {
+			for running() {
 				start := time.Now()
 				tbl := rl.Current()
 				_, ok := tbl.Lookup("GET", "", "/s7/x")
@@ -79,17 +84,15 @@ func TestCA_25_3_ConcurrentReadersSeeWholeVersions(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	close(stop)
-	reloads.Wait()
+	reloader.Wait()
 
 	all := slices.Concat(lat...)
 	slices.Sort(all)
 	if p99 := all[len(all)*99/100]; p99 >= time.Millisecond {
 		t.Errorf("p99 = %v over %d reads", p99, len(all))
 	}
-	t.Logf("%d reads, %d reloads", len(all), rl.Current().Version)
-	if rl.Current().Version < 500 { // ~1 000 ticks in 1 s; the ticker drops the ones a slow reload overlaps
-		t.Errorf("only %d reloads", rl.Current().Version)
+	if v := rl.Current().Version; v != reloads+1 {
+		t.Errorf("version %d after %d reloads", v, reloads)
 	}
 }
 

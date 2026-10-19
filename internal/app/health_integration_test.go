@@ -102,7 +102,9 @@ func TestCA_15_3_15_4_And_03_6_HealthAppliedAcrossInstances(t *testing.T) {
 
 	a.health.Store(http.StatusServiceUnavailable)
 	cycle(1)
-	time.Sleep(200 * time.Millisecond) // give B the notice
+	if err := snap.Refresh(ctx, health.NewStore(rdb)); err != nil { // T-82: B reads the state now, without waiting for the notice
+		t.Fatal(err)
+	}
 	send(6)
 	if a.hits.Load() == 0 {
 		t.Fatal("one failed check took the instance out (CA-03.7)")

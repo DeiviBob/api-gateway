@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -71,28 +72,30 @@ func TestCA_14_2_HalfOpenAfterCooldownFromLastFailure(t *testing.T) {
 }
 
 func TestCA_14_2_SingleProbeUnderConcurrency(t *testing.T) {
-	c := newClock()
-	b := NewBreakers(c.now)
-	fail(t, b, 5)
-	c.advance(time.Minute)
-	var through atomic.Int64
-	var wg sync.WaitGroup
-	release := make(chan struct{})
-	for range 50 {
-		wg.Go(func() {
-			if done, err := b.Allow("svc", params); err == nil {
-				through.Add(1)
-				<-release
-				done(Success)
-			}
-		})
-	}
-	time.Sleep(50 * time.Millisecond)
-	close(release)
-	wg.Wait()
-	if n := through.Load(); n != 1 {
-		t.Fatalf("%d requests passed in half-open, want 1", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newClock()
+		b := NewBreakers(c.now)
+		fail(t, b, 5)
+		c.advance(time.Minute)
+		var through atomic.Int64
+		var wg sync.WaitGroup
+		release := make(chan struct{})
+		for range 50 {
+			wg.Go(func() {
+				if done, err := b.Allow("svc", params); err == nil {
+					through.Add(1)
+					<-release
+					done(Success)
+				}
+			})
+		}
+		synctest.Wait() // T-82: every goroutine has asked; the one let through waits for release
+		close(release)
+		wg.Wait()
+		if n := through.Load(); n != 1 {
+			t.Fatalf("%d requests passed in half-open, want 1", n)
+		}
+	})
 }
 
 func TestCA_14_3_ProbeClosesOrReopens(t *testing.T) {
@@ -216,5 +219,28 @@ func TestCA_14_3_ProbeWithAPendingBodyCanBeTakenOver(t *testing.T) {
 	slow(Failure)
 	if s := b.State("svc"); s != Open {
 		t.Fatalf("state %v after the probe failed", s)
+	}
+}
+
+func TestCA_14_3_CooldownRestartsAfterAFailedProbe(t *testing.T) {
+	// T-82 (H-40, m1): the cooldown counts from the probe's failure, not from the one that opened it.
+	clk := &clock{t: time.Unix(0, 0)}
+	b := NewBreakers(clk.now)
+	params := BreakerParams{MaxFailures: 1, Cooldown: time.Second}
+	done, _ := b.Allow("svc", params)
+	done(Failure)
+	clk.advance(2 * time.Second)
+	probe, err := b.Allow("svc", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe(Failure)
+	clk.advance(500 * time.Millisecond)
+	if _, err := b.Allow("svc", params); !errors.Is(err, ErrOpen) {
+		t.Fatalf("0.5 s after the failed probe the circuit must still be open: %v", err)
+	}
+	clk.advance(600 * time.Millisecond)
+	if _, err := b.Allow("svc", params); err != nil {
+		t.Fatalf("1.1 s after the failed probe the next probe must pass: %v", err)
 	}
 }

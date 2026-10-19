@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/catalog"
@@ -65,7 +66,14 @@ func TestCA_11_1_UnderscoreIdentityVariantsRemoved(t *testing.T) {
 			r.Header["x_user_scopes"] = []string{"everything"}
 			r.Header["X-User_ID"] = []string{"admin"}
 			r.Header.Set("X-Test-User", "ana")
+			r.Header.Set("X-User-Name", "Ana") // T-82 (H-53): only the identity headers go, not every X-User-*
 		})
+		if got.URI == "" {
+			t.Fatalf("%s: the request did not reach the upstream", path)
+		}
+		if got.Header.Get("X-User-Name") != "Ana" {
+			t.Errorf("%s: X-User-Name was removed", path)
+		}
 		for k, v := range got.Header {
 			if n := strings.ReplaceAll(strings.ToLower(k), "_", "-"); (n == "x-user-id" || n == "x-user-scopes") && k != "X-User-Id" && k != "X-User-Scopes" {
 				t.Errorf("%s: upstream got %s: %q", path, k, v)
@@ -154,7 +162,15 @@ func TestCA_11_1_IdentityTrailersRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	got := <-trailers
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	var got http.Header
+	select { // T-82 (H-63): a request that never reaches the upstream fails here, not at the global timeout
+	case got = <-trailers:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request did not reach the upstream")
+	}
 	for k, v := range got {
 		if isIdentityHeader(k) {
 			t.Errorf("upstream got trailer %s: %q", k, v)

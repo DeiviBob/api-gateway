@@ -113,7 +113,7 @@ func isNull(m json.RawMessage) bool { return m == nil || string(m) == "null" }
 
 // One test per action of §7.3: each accepted write leaves its row, with actor, target, result and
 // request id, and no secret in before/after.
-func TestCA_23_1_EveryActionIsAudited(t *testing.T) {
+func TestCA_23_1_And_15_6_EveryActionIsAudited(t *testing.T) {
 	e := newAuditEnv(t)
 	ctx := context.Background()
 	e.mustSend(t, 201, "req-register", "POST", "/gateway/register", `{"name":"orders","upstream_url":"http://orders:8000","auto_discover":false}`)
@@ -184,6 +184,11 @@ func TestCA_23_2_RejectedWritesAreAudited(t *testing.T) {
 	e := newAuditEnv(t)
 	e.mustSend(t, 201, "setup", "POST", "/gateway/register", `{"name":"orders","upstream_url":"http://orders:8000","auto_discover":false}`)
 	routeID := e.mustSend(t, 201, "setup-2", "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/orders"}`)["id"].(string)
+	// T-82 (H-63): the other two limits of RN-28 over HTTP too.
+	e.mustSend(t, 201, "setup-3", "POST", "/gateway/register", `{"name":"billing","upstream_url":"http://billing:8000","auto_discover":false}`)
+	e.mustSend(t, 200, "setup-4", "POST", "/gateway/services/billing/deactivate", "")
+	spec := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"paths":{"/orders":{"get":{}}}}`)) }))
+	t.Cleanup(spec.Close)
 
 	cases := []struct {
 		name, token, method, path, body string
@@ -197,6 +202,8 @@ func TestCA_23_2_RejectedWritesAreAudited(t *testing.T) {
 		{"400 out of range", auditAdminTok, "PATCH", "/gateway/routes/" + routeID + "/weight", `{"weight":500}`, 400, "admin", "route.update_weight", routeID},
 		{"400 bad body", auditRegisterTok, "POST", "/gateway/register", `{`, 400, "register", "service.register", ""},
 		{"403 register: upstream_url change", auditRegisterTok, "POST", "/gateway/register", `{"name":"orders","upstream_url":"http://evil:1","auto_discover":false}`, 403, "register", "service.register", "orders"},
+		{"403 register: manual deactivation", auditRegisterTok, "POST", "/gateway/register", `{"name":"billing","upstream_url":"http://billing:8000","auto_discover":false}`, 403, "register", "service.register", "billing"},
+		{"403 register: new canary", auditRegisterTok, "POST", "/gateway/register", `{"name":"intruder","upstream_url":"` + spec.URL + `"}`, 403, "register", "service.register", "intruder"},
 		{"403 register: health_path change", auditRegisterTok, "POST", "/gateway/register", `{"name":"orders","upstream_url":"http://orders:8000","health_path":"/nope","auto_discover":false}`, 403, "register", "service.register", "orders"},
 	}
 	for i, c := range cases {

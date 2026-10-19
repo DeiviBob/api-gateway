@@ -212,7 +212,7 @@ func TestCA_24_1_MissingMalformedOrUnknownToken(t *testing.T) {
 }
 
 // TestCA_24_2_To_24_4_RoleMatrix checks every role against reads, writes and register.
-func TestCA_24_2_To_24_4_RoleMatrix(t *testing.T) {
+func TestCA_24_2_24_3_24_4_RoleMatrix(t *testing.T) {
 	type req struct{ method, path string }
 	register := req{"POST", "/gateway/register"}
 	read := req{"GET", "/gateway/routes"}

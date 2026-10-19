@@ -220,7 +220,7 @@ func TestCA_20_1_To_20_4_ServiceEndpoints(t *testing.T) {
 	}
 }
 
-func TestCA_19_1_To_19_4_HotEndpoints(t *testing.T) {
+func TestCA_19_1_19_2_19_3_19_4_HotEndpoints(t *testing.T) {
 	h, _, rl := routesEnv(t, false)
 	w := do(h, "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/orders"}`)
 	var created map[string]any

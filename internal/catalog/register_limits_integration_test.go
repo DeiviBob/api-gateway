@@ -12,7 +12,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/deivi/api-gateway/internal/platform/db"
 
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/platform/db/dbtest"
@@ -237,5 +240,60 @@ func TestCA_16_13_RegisterTokenCannotChangeServiceSettings(t *testing.T) {
 	// A new service with the register token sets them freely: there is nothing stored to protect.
 	if err := registerAs(pool, "register", catalog.RegisterInput{Name: "new", UpstreamURL: "http://new:1", CBCooldownSeconds: ptr(60)}); err != nil {
 		t.Errorf("new service: %v", err)
+	}
+}
+
+func TestCA_16_12_AcceptedNestingIsANewOverlapToo(t *testing.T) {
+	// T-82 (H-63): RN-27 accepts orders-v2 with only /api/v1/orders/admin because orders has both prefixes,
+	// but it shares /api/v1/orders/admin with orders: a canary, which the register token cannot open.
+	pool := dbtest.Start(t)
+	orders := openapiServer(t, `{"paths":{"/":{"get":{}},"/admin":{"get":{}}}}`)
+	admin := openapiServer(t, `{"paths":{"/admin":{"get":{}}}}`)
+	if err := registerAs(pool, "register", catalog.RegisterInput{Name: "orders", UpstreamURL: orders, PublicPrefix: ptr("/api/v1/orders"), AutoDiscover: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	v2 := catalog.RegisterInput{Name: "orders-v2", UpstreamURL: admin, PublicPrefix: ptr("/api/v1/orders"), AutoDiscover: ptr(true)}
+	wantForbidden(t, pool, `forbidden: canary with service "orders" needs admin`, v2)
+	if err := registerAs(pool, "admin", v2); err != nil {
+		t.Fatalf("admin accepts the nesting RN-27 allows: %v", err)
+	}
+}
+
+// secondBegin runs before on the second transaction a Registry opens: between the pre-check of the
+// register token and the register itself.
+type secondBegin struct {
+	db.Beginner
+	n      atomic.Int32
+	before func()
+}
+
+func (s *secondBegin) Begin(ctx context.Context) (pgx.Tx, error) {
+	if s.n.Add(1) == 2 {
+		s.before()
+	}
+	return s.Beginner.Begin(ctx)
+}
+
+func TestCA_16_10_URLCheckedAgainInTheTransaction(t *testing.T) {
+	// T-82 (H-63): an admin moves the service after the register token's pre-check; the transaction,
+	// with the row locked, sees it and refuses, instead of putting the old URL back.
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	if err := registerAs(pool, "register", catalog.RegisterInput{Name: "echo", UpstreamURL: "http://echo:1"}); err != nil {
+		t.Fatal(err)
+	}
+	b := &secondBegin{Beginner: pool, before: func() {
+		if _, err := pool.Exec(ctx, `UPDATE services SET upstream_url = 'http://echo:2' WHERE name = 'echo'`); err != nil {
+			t.Error(err)
+		}
+	}}
+	_, err := (&catalog.Registry{DB: b, HTTP: http.DefaultClient, MaxBodyBytes: 1 << 20}).Register(ctx,
+		catalog.RegisterInput{Name: "echo", UpstreamURL: "http://echo:1", AutoDiscover: ptr(false)}, "register", "r")
+	if !errors.Is(err, catalog.ErrForbidden) || err.Error() != "forbidden: upstream_url change needs admin" {
+		t.Fatalf("err = %v", err)
+	}
+	var url string
+	if err := pool.QueryRow(ctx, `SELECT upstream_url FROM services WHERE name = 'echo'`).Scan(&url); err != nil || url != "http://echo:2" {
+		t.Errorf("upstream_url = %q, %v; the admin's change must stay", url, err)
 	}
 }
