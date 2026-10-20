@@ -170,14 +170,16 @@ Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confi
 - **Medios para la v1.0 (propuesta):** H-111 (un error local del transport cuenta como falla) y la parte de H-112 que cubre M3, M7, M11 y el transport real.
 - **Para la v1.1:** H-113 (con H-109, como detalle de doc), H-114 a H-116, H-117 y los Bajos de H-112.
 
-**Propuesta de tareas** (a confirmar por el usuario antes de sumarlas a `04-tareas.md`):
+**Plan decidido por el usuario:**
 
-| Tarea | Hallazgo | Qué |
+| Hallazgo | Severidad | Decisión |
 |---|---|---|
-| B-40 | H-109 (+ H-113, M12 de H-112) | La conexión al upstream cuenta en `timeout_ms`, con o sin body; CA-13.7 y D-27 alineados como detalle |
-| B-41 | H-110 (+ M11 y el transport real de H-112) | El timer de headers no cancela una respuesta que ya llegó |
-| B-42 | H-111 | Valores de `InjectUserHeaders` validados; un error del transport antes de conectar queda sin resultado y no se reporta al ejector |
-| (en B-40 a B-42) | H-112 | Los tests de M3 y M7 |
+| H-109 + H-113 | Alto / Bajo (❌ de CA-13.1) | B-40 (v1.0): el tiempo de conexión cuenta dentro de `timeout_ms`, con o sin body, y un timeout de conexión es falla del upstream (suma al breaker y a la expulsión pasiva). CA-13.7 y D-27 se alinean como detalle |
+| H-110 | Medio (❌ de CA-13.7) | B-41 (v1.0) |
+| H-111 | Medio | B-42 (v1.0) |
+| H-112 (M3, M7, M11, M12, M23, transport real) | Medio | Dentro de B-40 a B-42 |
+| Tests de B-40 a B-42 | — | Con el `http.Transport` real contra un servidor de verdad, sin fakes, también los que dejó el revisor de tests |
+| H-114 a H-117 y el resto de H-112 | Bajo | v1.1 |
 
 Para volver a APTO: B-40, B-41 y B-42 hechas, y una nueva `/verificar`.
 
