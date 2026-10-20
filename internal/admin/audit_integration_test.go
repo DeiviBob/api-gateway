@@ -227,11 +227,10 @@ func TestCA_23_2_RejectedWritesAreAudited(t *testing.T) {
 		})
 	}
 
-	// Reads and other errors are not rejected writes.
+	// Reads and paths that are no write endpoint are not audited (the other failed writes are, B-45).
 	for i, c := range []struct{ token, method, path, body string }{
 		{"", "GET", "/gateway/routes", ""},
 		{auditRegisterTok, "GET", "/gateway/audit", ""},
-		{auditAdminTok, "PATCH", "/gateway/routes/00000000-0000-0000-0000-000000000000/weight", `{"weight":1}`},
 		{"", "POST", "/gateway/nothing", ""},
 	} {
 		reqID := fmt.Sprintf("not-audited-%d", i)
@@ -396,5 +395,68 @@ func TestCA_23_1_LongTargetIsCutAndAudited(t *testing.T) {
 				t.Fatalf("%d rows; want one denied row with the target cut to 128 characters and …", len(items))
 			}
 		})
+	}
+}
+
+// B-45 (H-38): a write that fails past authentication is audited too (RN-14): 4xx as denied, 5xx as error.
+func TestCA_23_1_FailedWritesAreAudited(t *testing.T) {
+	e := newAuditEnv(t)
+	e.mustSend(t, 201, "setup", "POST", "/gateway/register", `{"name":"orders","upstream_url":"http://orders:8000","auto_discover":false}`)
+	e.mustSend(t, 201, "setup-2", "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/r/{id}","allowed_methods":["GET"]}`)
+	noSpec := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }))
+	t.Cleanup(noSpec.Close)
+	missing := "00000000-0000-0000-0000-000000000000"
+	cases := []struct {
+		name, method, path, body string
+		status                   int
+		action, target, result   string
+	}{
+		{"404 route", "PATCH", "/gateway/routes/" + missing + "/weight", `{"weight":1}`, 404, "route.update_weight", missing, "denied"},
+		{"404 service", "DELETE", "/gateway/services/ghost", "", 404, "service.delete", "ghost", "denied"},
+		{"409 ambiguous", "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/r/{a}.{b}","allowed_methods":["GET"],"auth_type":"none"}`, 409, "route.create", "", "denied"},
+		{"413 body", "POST", "/gateway/routes", `{"service_name":"` + strings.Repeat("x", 1<<20) + `"}`, 413, "route.create", "", "denied"},
+		{"502 discovery", "POST", "/gateway/register", `{"name":"spec","upstream_url":"` + noSpec.URL + `"}`, 502, "service.register", "spec", "error"},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			reqID := fmt.Sprintf("failed-%d", i)
+			if w := e.send(t, auditAdminTok, reqID, c.method, c.path, c.body); w.Code != c.status {
+				t.Fatalf("status %d %q, want %d", w.Code, w.Body.String(), c.status)
+			}
+			items := e.byRequestID(t, reqID)
+			if len(items) != 1 {
+				t.Fatalf("%d rows; want 1", len(items))
+			}
+			if it := items[0]; it.Actor != "admin" || it.Action != c.action || it.Target != c.target || it.Result != c.result || !isNull(it.Before) || !isNull(it.After) {
+				t.Errorf("row = %+v", it)
+			}
+		})
+	}
+}
+
+// B-45, S-04: the 500 of a failed table rebuild already has its row, turned to error: no second one.
+func TestCA_18_9_RebuildFailureHasOneAuditRow(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	reg := catalog.NewRegistry(pool, 1<<20)
+	f := false
+	if _, err := reg.Register(ctx, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000", AutoDiscover: &f}, "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	rl := routing.NewReloader(func(ctx context.Context) (int64, []catalog.Route, error) { return catalog.LoadActive(ctx, pool) })
+	if err := rl.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := admin.NewHandler(admin.Deps{
+		Tokens: admin.Tokens{Admin: auditAdminTok}, Registry: reg, Tables: brokenReload{rl}, DB: pool,
+		Audit: audit.NewStore(pool), MaxBodyBytes: 1 << 20, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	e := auditEnv{h: h, pool: pool, reg: reg}
+	if w := e.send(t, auditAdminTok, "rebuild", "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/orders"}`); w.Code != 500 {
+		t.Fatalf("%d %q", w.Code, w.Body.String())
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE request_id = 'rebuild'`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("%d rows (err %v); want the one turned to error", rows, err)
 	}
 }

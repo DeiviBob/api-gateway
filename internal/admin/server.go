@@ -191,6 +191,7 @@ func (s *server) written(w http.ResponseWriter, r *http.Request, op, auditID str
 		if err := s.Registry.MarkAuditError(markCtx, auditID); err != nil {
 			s.Log.Error(op+": audit result not updated", "request_id", reqID, "audit_id", auditID, "error", err)
 		}
+		setAudited(r) // its row is the one MarkError turned to error
 		httpx.Error(w, r, http.StatusInternalServerError, "table rebuild failed")
 		return false
 	}
