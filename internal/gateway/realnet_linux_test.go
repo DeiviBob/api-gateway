@@ -1,0 +1,76 @@
+//go:build linux
+
+package gateway
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// droppingListener is a socket with backlog 0 whose accept queue is already full: Linux drops the SYNs
+// that come after, so a dial to it takes until something cuts it. It skips if the kernel answers anyway.
+func droppingListener(t *testing.T) string {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Listen(fd, 0); err != nil {
+		t.Fatal(err)
+	}
+	sa, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := "127.0.0.1:" + strconv.Itoa(sa.(*syscall.SockaddrInet4).Port)
+	d := net.Dialer{Timeout: 300 * time.Millisecond}
+	for range 4 { // fill the queue; the first dial that times out shows the SYNs are dropped
+		c, err := d.DialContext(t.Context(), "tcp", addr)
+		if err != nil {
+			return "http://" + addr
+		}
+		t.Cleanup(func() { _ = c.Close() })
+	}
+	t.Skip("the kernel does not drop the SYNs past the backlog")
+	return ""
+}
+
+// B-49 (H-150): connecting is part of timeout_ms (CA-13.7), so the pool's own dial limit cannot be
+// shorter than any timeout_ms: a dial that takes gets all of it, as a connection error (CA-29.4).
+func TestCA_13_7_DialGetsAllOfTimeoutMS(t *testing.T) {
+	t.Parallel()
+	inst := droppingListener(t)
+	e := newRealNet(t, 5*time.Second, realRoute(0, 1500, inst))
+	code, took := timed(func() int { return do(e.h, "GET", "/a").Code })
+	if code != http.StatusBadGateway || took < 1400*time.Millisecond || took > 3*time.Second {
+		t.Fatalf("%d after %v; want 502 at timeout_ms (1.5 s)", code, took)
+	}
+	if out := scrape(t, e.metrics); !strings.Contains(out, `gateway_upstream_errors_total{reason="connection",service="svc"} 1`) {
+		t.Fatalf("a dial that takes is a connection error:\n%s", grep(out, "gateway_upstream_errors_total"))
+	}
+}
+
+// B-49 (H-141, H-150): the pool's dial ends at the request deadline even with no context to cut it, as
+// net/http dials (context.WithoutCancel).
+func TestRNF_10_PoolDialIsCappedAtTheDeadline(t *testing.T) {
+	t.Parallel()
+	addr := strings.TrimPrefix(droppingListener(t), "http://")
+	start := time.Now()
+	c, err := newTransport(500*time.Millisecond).DialContext(context.WithoutCancel(t.Context()), "tcp", addr)
+	if err == nil {
+		_ = c.Close()
+	}
+	if took := time.Since(start); err == nil || took < 400*time.Millisecond || took > 2*time.Second {
+		t.Fatalf("dial ended after %v (err %v); want an error at the 500 ms deadline", took, err)
+	}
+}

@@ -20,15 +20,16 @@ import (
 	"github.com/deivi/api-gateway/internal/platform/httpx"
 )
 
-// newTransport is the upstream pool of RNF-10. Connecting has no limit of its own: DefaultTransport's
-// 30 s dial and 10 s TLS handshake would cut a longer timeout_ms, which covers connecting (CA-13.7, B-47).
-func newTransport() *http.Transport {
+// newTransport is the upstream pool of RNF-10. timeout_ms covers connecting (CA-13.7), so DefaultTransport's
+// 30 s dial and 10 s TLS handshake would cut a longer one (B-47). Both end at limit, the request deadline,
+// past any timeout_ms: net/http dials with context.WithoutCancel, so nothing else ends an abandoned one (B-49).
+func newTransport(limit time.Duration) *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.MaxIdleConns = config.UpstreamMaxIdleConns
 	tr.MaxIdleConnsPerHost = config.UpstreamMaxIdleConnsPerHost
 	tr.IdleConnTimeout = config.UpstreamIdleConnTimeout
-	tr.DialContext = (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext
-	tr.TLSHandshakeTimeout = 0
+	tr.DialContext = (&net.Dialer{Timeout: limit, KeepAlive: 30 * time.Second}).DialContext
+	tr.TLSHandshakeTimeout = limit
 	return tr
 }
 

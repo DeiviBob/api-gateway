@@ -157,7 +157,7 @@ func TestCA_05_4_FailedHandshakeIs502AndBreakerFailure(t *testing.T) {
 
 func TestCA_05_5_HTTPSUpstreamUsesTLS(t *testing.T) {
 	up, got := wsUpstream(t, true)
-	tr := newTransport()
+	tr := newTransport(defaultRequestDeadline)
 	tr.TLSClientConfig = &tls.Config{RootCAs: up.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs, MinVersion: tls.VersionTLS12}
 	addr, _ := publicServer(t, Options{Upstream: tr}, wsRoute(up.URL))
 	conn, br, code, _ := handshake(t, addr, "/ws")

@@ -479,6 +479,8 @@ func TestCA_23_1_UnstorableTargetIsAudited(t *testing.T) {
 		{"401 newline", "", "POST", "/gateway/services/a%0Aadmin/deactivate", "", 401, "a\uFFFDadmin", "denied"},
 		{"400 register NUL name", auditRegisterTok, "POST", "/gateway/register", `{"name":"a\u0000b","upstream_url":"http://a:1"}`, 400, "a\uFFFDb", "denied"},
 		{"404 admin NUL", auditAdminTok, "DELETE", "/gateway/services/x%00y", "", 404, "x\uFFFDy", "denied"},
+		{"404 admin 0xFF", auditAdminTok, "DELETE", "/gateway/services/x%FFy", "", 404, "x\uFFFDy", "denied"},
+		{"404 admin invalid UTF-8 deactivate", auditAdminTok, "POST", "/gateway/services/x%C3%28/deactivate", "", 404, "x\uFFFD(", "denied"},
 		{"404 admin long", auditAdminTok, "DELETE", "/gateway/services/" + long, "", 404, strings.Repeat("ñ", 128) + "…", "denied"},
 	}
 	for i, c := range cases {

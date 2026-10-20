@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -606,4 +608,72 @@ func TestCA_29_4_HandshakePastTenSecondsIsAConnectionError(t *testing.T) {
 	if out := scrape(t, e.metrics); !strings.Contains(out, `gateway_upstream_errors_total{reason="connection",service="svc"} 1`) {
 		t.Fatalf("a hanging handshake is a connection error:\n%s", grep(out, "gateway_upstream_errors_total"))
 	}
+}
+
+// muteTLS is hangingTLS that notices when the gateway closes its side: it counts the connections still
+// open on the upstream.
+func muteTLS(t *testing.T) (string, *atomic.Int32) {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var open atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			open.Add(1)
+			go func() {
+				_, _ = io.Copy(io.Discard, c) // the ClientHello, then EOF when the gateway lets go
+				_ = c.Close()
+				open.Add(-1)
+			}()
+		}
+	}()
+	return "https://" + ln.Addr().String(), &open
+}
+
+func openFDs(t *testing.T) int {
+	t.Helper()
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Skipf("no /proc/self/fd: %v", err)
+	}
+	return len(fds)
+}
+
+// B-49 (H-141): net/http dials with context.WithoutCancel, so an attempt cut by timeout_ms left its dial
+// and TLS handshake alive with no limit of their own: a socket and goroutines for each one, forever. The
+// pool caps both at the request deadline (RNF-10). Real time and process-wide counts: not parallel.
+func TestRNF_10_AbandonedHandshakesAreReleased(t *testing.T) {
+	const n = 30
+	inst, open := muteTLS(t)
+	r := realRoute(0, 100, inst)
+	r.CBMaxFailures = 1000
+	e := newRealNet(t, time.Second, r)
+	baseG, baseFD := runtime.NumGoroutine(), openFDs(t)
+	var wg sync.WaitGroup
+	for range n {
+		wg.Go(func() {
+			if code := do(e.h, "GET", "/a").Code; code != http.StatusBadGateway {
+				t.Errorf("%d; want 502 at timeout_ms", code)
+			}
+		})
+	}
+	wg.Wait()
+	if open.Load() < n/2 || openFDs(t) < baseFD+n/2 {
+		t.Fatalf("%d upstream connections, %d → %d descriptors: the hanging handshakes never started", open.Load(), baseFD, openFDs(t))
+	}
+	var g, fd int
+	for start := time.Now(); time.Since(start) < 4*time.Second; time.Sleep(100 * time.Millisecond) {
+		if g, fd = runtime.NumGoroutine(), openFDs(t); open.Load() == 0 && g <= baseG+3 && fd <= baseFD+3 {
+			return
+		}
+	}
+	t.Fatalf("past the deadline: %d upstream connections, goroutines %d → %d, descriptors %d → %d; want back to the base",
+		open.Load(), baseG, g, baseFD, fd)
 }

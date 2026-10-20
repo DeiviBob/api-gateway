@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/catalog"
@@ -470,7 +471,10 @@ func TestLoggingLineHasNoQuery(t *testing.T) {
 }
 
 func TestRNF_10_UpstreamPool(t *testing.T) {
-	tr := newTransport()
+	tr := newTransport(7 * time.Second)
+	if tr.TLSHandshakeTimeout != 7*time.Second { // B-49: capped at the request deadline, past any timeout_ms
+		t.Errorf("TLSHandshakeTimeout = %v; want the request deadline", tr.TLSHandshakeTimeout)
+	}
 	if tr.MaxIdleConns != config.UpstreamMaxIdleConns || tr.MaxIdleConnsPerHost != config.UpstreamMaxIdleConnsPerHost ||
 		tr.IdleConnTimeout != config.UpstreamIdleConnTimeout {
 		t.Errorf("pool = %d/%d/%v", tr.MaxIdleConns, tr.MaxIdleConnsPerHost, tr.IdleConnTimeout)
