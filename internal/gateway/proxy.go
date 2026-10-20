@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/config"
@@ -43,7 +45,7 @@ func (b *bufferPool) Get() []byte {
 func (b *bufferPool) Put(buf []byte) { b.p.Put(&buf) }
 
 func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) http.Handler {
-	return &httputil.ReverseProxy{
+	rp := &httputil.ReverseProxy{
 		Transport:  rt,
 		BufferPool: &bufferPool{},
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -82,6 +84,11 @@ func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) ht
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			// Before its headers, net/http reads an unread body to reuse the connection; closing it
+			// instead sends the answer now (T6, T9, B-39).
+			if bodyPending(r) {
+				w.Header().Set("Connection", "close")
+			}
 			if _, ok := errors.AsType[*http.MaxBytesError](err); ok { // a chunked body went over the limit (CA-07.2)
 				httpx.Error(w, r, http.StatusRequestEntityTooLarge, bodyTooLarge)
 				return
@@ -98,13 +105,7 @@ func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) ht
 			log.Error("upstream error", "request_id", httpx.RequestID(r.Context()), "error", err)
 			switch {
 			case errors.Is(err, errCircuitOpen): // CA-14.1, also for a WebSocket (CA-05.3)
-				// The body was not read (T6, T9): without closing the connection, net/http would wait for it
-				// before sending the 503, to reuse the connection.
-				if r.Body != nil && r.Body != http.NoBody {
-					w.Header().Set("Connection", "close")
-				}
 				httpx.Error(w, r, http.StatusServiceUnavailable, "service unavailable")
-				_ = http.NewResponseController(w).Flush() // now, before ReverseProxy closes the unread body
 				return
 			case isWebSocket(r): // a failed handshake, or an answer ReverseProxy cannot switch to (CA-05.4)
 				httpx.Error(w, r, http.StatusBadGateway, errWebSocket.Error())
@@ -116,6 +117,50 @@ func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) ht
 			httpx.Error(w, r, http.StatusBadGateway, "upstream unavailable") // CA-13.5
 		},
 	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Wrapped before ReverseProxy, which defers closing the body it was given.
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = &earlyCloseBody{ReadCloser: r.Body}
+		}
+		rp.ServeHTTP(w, r)
+	})
+}
+
+// earlyCloseBody closes a client body that has not ended without waiting for it. net/http's Close reads
+// up to 256 KiB of the body to reuse the connection, so ReverseProxy closing it after an error, or the
+// upstream transport after a refused dial, held the answer until the server's ReadTimeout (B-39). The
+// server still reads it after the handler, behind the answer, before closing the connection.
+type earlyCloseBody struct {
+	io.ReadCloser
+	ended atomic.Bool // a read returned io.EOF or an error
+}
+
+// bodyPending reports whether r's client body has not ended. The transport wraps it in a clientBody
+// before an attempt.
+func bodyPending(r *http.Request) bool {
+	switch b := r.Body.(type) {
+	case *earlyCloseBody:
+		return !b.ended.Load()
+	case *clientBody:
+		return !b.ended.Load()
+	}
+	return false
+}
+
+func (b *earlyCloseBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.ended.Store(true)
+	}
+	return n, err
+}
+
+func (b *earlyCloseBody) Close() error {
+	if b.ended.Load() {
+		return b.ReadCloser.Close()
+	}
+	go func() { _ = b.ReadCloser.Close() }()
+	return nil
 }
 
 // upstreamPath strips the service prefix on a segment boundary (CA-04.1 to CA-04.4), from both

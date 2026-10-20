@@ -372,7 +372,11 @@ func TestC10_T06_RealServerAnswersWithoutWaitingForTheBody(t *testing.T) {
 			e := breakerHandler(t, &fakeUpstream{answer: always(200)}, Options{}, cbRoute("a", 0))
 			_, done, _ := e.breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
 			done(resilience.Failure)
-			srv := httptest.NewServer(e.h)
+			returned := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				e.h.ServeHTTP(w, r)
+				close(returned)
+			}))
 			defer srv.Close()
 			c, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", srv.Listener.Addr().String())
 			if err != nil {
@@ -390,6 +394,14 @@ func TestC10_T06_RealServerAnswersWithoutWaitingForTheBody(t *testing.T) {
 			defer func() { _ = resp.Body.Close() }()
 			if resp.StatusCode != http.StatusServiceUnavailable || !resp.Close {
 				t.Fatalf("%d, close %v; want 503 closing the connection", resp.StatusCode, resp.Close)
+			}
+			if _, err := io.ReadAll(resp.Body); err != nil {
+				t.Fatalf("reading the 503: %v", err)
+			}
+			select { // B-39: the handler, its log line and its metrics do not wait for the body either
+			case <-returned:
+			case <-time.After(time.Second):
+				t.Fatal("the handler still reads the client's body after the 503")
 			}
 		})
 	}
@@ -459,4 +471,76 @@ func TestC10_T07_ProbeStreamsAKnownBodyEvenWithRetries(t *testing.T) {
 			t.Fatalf("probe: %d, want 200", code)
 		}
 	})
+}
+
+func TestC10_T06_NoBodyKeepsTheConnection(t *testing.T) {
+	// Only a request with a body unread closes the connection with its 503.
+	e := breakerHandler(t, &fakeUpstream{answer: always(200)}, Options{}, cbRoute("a", 0))
+	_, done, _ := e.breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+	done(resilience.Failure)
+	srv := httptest.NewServer(e.h)
+	defer srv.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/a", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Close {
+		t.Fatalf("%d, close %v; want 503 keeping the connection", resp.StatusCode, resp.Close)
+	}
+}
+
+func TestC10_T11_RefusedConnectionFailsTheProbeWithoutWaitingForTheBody(t *testing.T) {
+	// B-39: net/http's transport closes the body when the dial fails, and the server's Close read the
+	// client's body up to the ReadTimeout: the 502 came that late, and the probe ended without a result.
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := "http://" + ln.Addr().String()
+	_ = ln.Close()
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
+	opts := Options{
+		Metrics: obs.NewMetrics(nil), Ejector: resilience.NewEjector(time.Now),
+		Breakers: resilience.NewBreakers(func() time.Time { return time.Unix(0, now.Load()) }),
+	}
+	route := cbRoute("a", 0)
+	route.UpstreamURL = refused
+	h, _ := newHandlerOpts(t, opts, route)
+	open := func() {
+		_, done, err := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: 30 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done(resilience.Failure)
+		now.Add(int64(31 * time.Second))
+	}
+	open()
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	c, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.Write([]byte("POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatalf("no answer while the body is missing: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("probe: %d, want 502", resp.StatusCode)
+	}
+	if s := opts.Breakers.State("s1"); s != resilience.Open {
+		t.Fatalf("breaker %v after the probe failed to connect, want Open (T11)", s)
+	}
 }
