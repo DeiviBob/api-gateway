@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 2.3 | Fecha: 2026-10-20
 > Basado en: 02-spec.md v2.3 · 03-arquitectura.md v2.3
 
-**Progreso:** 126 / 144 tareas (T y B)
+**Progreso:** 126 / 145 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -754,6 +754,18 @@ Bugs `B-xx` registrados por `/arreglar`.
 
 - [x] **B-48** — Las grafías con `_` de los headers de reenvío del cliente (`X_Forwarded_Proto`, `X_Forwarded_For`, `X_Forwarded_Host`) llegaban intactas al upstream (H-128 de la vigesimosegunda verificación, S-06, CA-04.5, CA-04.6; con el test de `X-Forwarded-Host` de H-139; en la v1.0, decidido por el usuario) · causa: `ReverseProxy` en modo `Rewrite` solo borra los nombres canónicos y `setForwarded` solo pisa esos; WSGI, PHP y Rack leen la grafía con `_` como la misma variable `HTTP_X_FORWARDED_*` y suelen dejarla ganar, así que un cliente no confiable volvía a fijar `https` o su IP. Es la misma clase que B-25 cerró para `X-User-ID` · reproducido: `TestS_06_UnderscoreSpellingsOfForwardingHeadersAreDropped` (las cuatro grafías llegaban al upstream, con y sin `TRUSTED_PROXIES`) · arreglo: `setForwarded` borra, antes de fijar los suyos, toda clave que con `equalFoldDash` coincida con `Forwarded`, `X-Forwarded-For`, `-Host` o `-Proto`; la grafía con `_` no se respeta tampoco desde un proxy confiable (solo el nombre canónico, como hasta ahora). S-06 y la arquitectura corregidas como detalle. H-129 (`X-Forwarded-Prefix`, `X-Real-IP` y demás) y H-130 (XFF desde un peer no confiable) siguen para `/cambio` · test: `internal/gateway/gateway_test.go`, con el transport real contra `httptest.Server`: `TestS_06_UnderscoreSpellingsOfForwardingHeadersAreDropped` (con y sin proxy confiable: ninguna grafía con `_` llega y los tres canónicos quedan como los fija el gateway) y `TestCA_04_5_ForwardedHeadersAndNoHopByHop`, que ahora manda `X-Forwarded-Host: evil.example` y espera un solo valor, el `Host` recibido (H-139)
 
+- [ ] **B-49** — Desde B-47, el dial y el handshake TLS de un intento cortado quedan vivos sin límite: un upstream que acepta TCP y no contesta retiene sockets y goroutines del gateway para siempre · S · causa: B-47 quitó del pool el `Timeout` del dial y el `TLSHandshakeTimeout` suponiendo que el contexto de la request los corta, pero `net/http` hace el dial con `context.WithoutCancel` (`transport.go:1596` de go1.27) y solo `CloseIdleConnections` lo cancela; `timeout_ms` y el plazo cortan el intento a tiempo (502), y el dial sigue. Con un SYN descartado, el tope es el del kernel (~127 s) (H-141 de la vigesimotercera verificación, Alto, decidido por el usuario; RNF-10, CA-13.7, CA-29.4; con los tests de H-149 y H-150; en la v1.0) · reproducido: compose con un upstream `https://` que acepta y no contesta, 100 requests con `timeout_ms` 200: el proceso del gateway pasa de 15 a 116 descriptores y no baja; `TestV23_HangingHandshakeLeak`, `TestReviewerHandshakeLeak` y `TestPoC23_TLSHandshakeRetention` (`scratchpad/v23/`: 30 sockets y 93 goroutines vivos a los 14 s; con los timeouts de antes de B-47, vuelven a la base a los 10 s)
+  - Qué (decidido por el usuario): el pool usa como tope del dial (`net.Dialer.Timeout`) y de `TLSHandshakeTimeout` el plazo de la request, `REQUEST_DEADLINE_MS` (`Options.RequestDeadline`, 15 s por defecto): es lo máximo que puede vivir una request, así que ningún `timeout_ms` válido queda cortado (CA-13.7 y CA-29.4 siguen como están) y el dial de un intento abandonado termina a más tardar en ese plazo. No es el `timeout_ms` de cada ruta. `newTransport` recibe el plazo (desde `newRoundTripper`, con el mismo default que el pipeline).
+  - Docs: corregir la nota de B-47 ("el plazo de la request sigue acotando todo") y D-08 en `03-arquitectura.md` (el pool tiene como tope de dial y de handshake `REQUEST_DEADLINE_MS`), como corrección de detalle con su historial.
+  - Tests (con el pool real contra sockets reales, sin fakes):
+    - **Test permanente de fugas** (`TestRNF_10_AbandonedHandshakesAreReleased`, decidido por el usuario): upstream `https://` que acepta TCP y nunca contesta (como `hangingTLS`); `RequestDeadline` corto (por ejemplo 1 s) y `timeout_ms` 100; N requests concurrentes (por ejemplo 30, con `cb_max_failures` alto para que lleguen todas). Mide goroutines (`runtime.NumGoroutine`) y descriptores abiertos del proceso (`/proc/self/fd` en Linux; con `t.Skip` donde no exista) antes, justo después (deben haber subido: prueba que el escenario se armó) y después del tope + margen (deben volver a la base, con tolerancia chica). También cuenta los sockets del lado del upstream que siguen abiertos (deben llegar a 0). Sin el tope, rojo.
+    - H-150: `TestCA_13_7_DialGetsAllOfTimeoutMS`, un dial que tarda (listener con backlog 0 que descarta los SYN, `//go:build linux`, `t.Skip` si el kernel no los descarta): con `timeout_ms` 1500 y el plazo mayor, 502 a los ~1,5 s con `reason="connection"`; muere con un `Dialer.Timeout` menor (P04). Base: `scratchpad/v23/tests/prop/dial_prop_test.go`.
+    - H-150: un unitario que fije que `newTransport(d)` tiene `TLSHandshakeTimeout == d` y un dialer con `Timeout == d` (mata P02, P03 y P04 sin tiempo real).
+    - H-149: en `TestCA_23_1_UnstorableTargetIsAudited`, los casos 404 de admin con `DELETE /gateway/services/x%FFy` y `POST /gateway/services/x%C3%28/deactivate` (Postgres real; base: `scratchpad/v23/tests/prop/audit_integration_test.go`). Mata C01.
+  - Cubre: RNF-10, CA-13.7, CA-29.4, CA-23.1 · `docs/05-verificacion.md` (H-141, H-149, H-150)
+  - Archivos: `internal/gateway/proxy.go`, `internal/gateway/server.go`, tests en `internal/gateway/` y `internal/admin/audit_integration_test.go`; `docs/03-arquitectura.md`
+  - Hecho cuando: los tests de arriba en verde y rojos sin el arreglo (el de fugas sin el tope; el de dial con P04; el unitario con P02, P03 y P04; el de H-149 con C01), y tests, lint y build en verde.
+
 ## Fase 8 · Refinamiento
 Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan en la matriz de `docs/05-verificacion.md`.
 
@@ -771,6 +783,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 - Vigésima verificación: B-38, B-39 y T-94 confirmadas contra el compose; se levanta la condición de la decimonovena (rate limit en las rutas `none` con body y `timeout_ms` holgado). Se suma, hasta B-40 (H-109): `health_fail_threshold` bajo en los servicios con POST/PUT críticos, porque el health poller es lo único que saca de rotación una instancia que no acepta conexiones. Siguen las de H-94 a, S-39 (H-89) y H-97. B-40 (H-109, H-113), B-41 (H-110) y B-42 (H-111) van a la v1.0, con los tests de H-112 (M3, M7, M11, M12, M23 y el transport real). Los Bajos (H-114 a H-117 y el resto de H-112: M22, la aserción del ejector en `breaker_test.go:347`, los 3 intentos de `TestC12_HangingUpstreamOpensWithTheDefaults`, la línea `request` en el camino de B-39 y la red real de `TestC10_T11_RefusedConnection…`) van a la v1.1.
 - Vigesimoprimera verificación: B-40, B-41 y B-42 confirmadas (B-40 y B-42 contra el compose); se levanta la condición de la vigésima (`health_fail_threshold` bajo). Se suma, hasta B-43 (H-118): no exponer a internet rutas con body y `timeout_ms` < 1000 delante de upstreams que no mandan `100 Continue`, salvo que un proxy delante del gateway quite `Expect`. Siguen las de H-94 a, S-39 (H-89) y H-97. B-43 (H-118, H-125 y el `reason` de H-126) va a la v1.0; H-119 a H-124 y el resto de H-126 van a la v1.1. H-38 (decidido por el usuario): B-44 (recorte de `target`) y B-45 (auditar toda escritura con status ≥ 400) van a la v1.0; T-95 (retención de `audit_log`, 90 días por defecto) va a la v1.1, bloqueada hasta un `/cambio` de RN-14.
 - Vigesimosegunda verificación: B-43, B-44 y B-45 confirmadas contra el compose; se levanta la condición de la vigesimoprimera (`Expect` con `timeout_ms` < 1000). B-46 (H-127, con H-137 y H-138), B-47 (H-131, con los fakes de H-139) y B-48 (H-128, con el test de `X-Forwarded-Host` de H-139) van a la v1.0, decidido por el usuario, y quedaron hechas el 2026-10-20; falta que la próxima `/verificar` lo confirme. Hasta H-129 y H-130 (`/cambio` de CA-04.5): un proxy delante del gateway que descarte los `X-Forwarded-*` no estándar y `X-Real-IP` del cliente, o upstreams que no los lean. El 9090 solo desde la red de administración (H-135). H-132 a H-136 y H-140 van a la v1.1. C-13 (H-129, H-130) va a la v1.0 como T-96, hecha el 2026-10-20: se levanta la condición del proxy que descarte los `X-Forwarded-*` no estándar y `X-Real-IP`; falta que la próxima `/verificar` lo confirme contra el compose. En cualquier entrega a Kubernetes, `TRUSTED_PROXIES` lleva el CIDR del Ingress o del balanceador: si no, el rate limit por IP y los upstreams ven a todos los clientes con la misma IP (S-06).
+- Vigesimotercera verificación: B-46, B-47, B-48 y T-96 confirmadas contra el compose; se levanta la condición del proxy que descarte los `X-Forwarded-*` no estándar y `X-Real-IP` de la lista de CA-04.8. B-49 (H-141, Alto, con los tests de H-149 y H-150) va a la v1.0, decidido por el usuario. Hasta B-49: monitorear `process_open_fds` y `go_goroutines` del gateway y reiniciarlo si crecen con un upstream caído. Hasta el `/cambio` de H-142: upstreams que no lean los headers de reenvío fuera de la lista de CA-04.8, o un proxy que los descarte. Por el criterio del usuario, H-142 a H-148, H-151 y todos los Medios y Bajos anteriores (H-46 y H-75 a incluidos) van a la v1.1.
 
 - [x] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
@@ -1037,7 +1050,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-12.4, 12.6, 12.7, 12.8 | T-35 |
 | CA-13.1 – CA-13.5, 13.9, 13.10 | T-39 (CA-13.1 también T-94 y B-40) |
 | CA-13.6 | T-39, T-91 (C-10), B-38, T-94 (C-12), B-42 |
-| CA-13.7 | T-38, T-94 (C-12), B-40, B-41, B-43, B-47 |
+| CA-13.7 | T-38, T-94 (C-12), B-40, B-41, B-43, B-47, B-49 |
 | CA-13.8 | T-37, T-39 |
 | CA-14.1 | T-36, T-40, T-91, B-39 |
 | CA-14.2, 14.3, 14.4 | T-36, T-91 (C-10) |
@@ -1066,7 +1079,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-20.1 – CA-20.4 | T-19 |
 | CA-21.1 – CA-21.4 | T-30 |
 | CA-22.1 – CA-22.4 | T-32 |
-| CA-23.1 | T-09, T-44, B-44, B-45, B-46 |
+| CA-23.1 | T-09, T-44, B-44, B-45, B-46, B-49 |
 | CA-23.2 – CA-23.5 | T-44 |
 | CA-24.1 – CA-24.7 | T-13 |
 | CA-25.1 | T-13, T-14 |
@@ -1083,7 +1096,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-28.4 | T-07 |
 | CA-28.5 | T-43, T-45 |
 | CA-29.1, 29.2, 29.3, 29.6 | T-33 |
-| CA-29.4 | T-40, B-43, B-47 |
+| CA-29.4 | T-40, B-43, B-47, B-49 |
 | CA-29.5 | T-40, T-42 |
 | CA-30.1 – CA-30.4 | T-48 |
 | CA-31.1 – CA-31.4 | T-46 |
@@ -1147,3 +1160,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 2.2 | 2026-10-20 | Detalle: decisión de H-38 (CA-23.1, RN-14, opción 1): se agregan B-44 (recorte de `target` a 128 caracteres con `…`) y B-45 (auditar toda escritura de administración con status ≥ 400) para la v1.0, y T-95 (retención de `audit_log`, v1.1, bloqueada hasta `/cambio` de RN-14); se corrige el progreso. |
 | 2.2 | 2026-10-20 | Detalle: vigesimosegunda `/verificar` (NO APTO por H-127 y H-131): se agregan y quedan hechas B-46 (H-127), B-47 (H-131) y B-48 (H-128), decididas por el usuario para la v1.0; nueva condición de entrega; se corrige el progreso. |
 | 2.3 | 2026-10-20 | C-13: referencias a spec y arquitectura v2.3; se agrega T-96 (headers de reenvío y de IP según CA-04.5 v2.3 y CA-04.8, v1.0); cobertura de CA-04.5 y CA-04.8; condición de entrega de Kubernetes (`TRUSTED_PROXIES` con el CIDR del Ingress); se corrige el progreso. |
+| 2.3 | 2026-10-20 | Detalle: vigesimotercera `/verificar` (NO APTO por H-141): se agrega B-49 (tope de dial y de handshake TLS del pool = `REQUEST_DEADLINE_MS`, con un test permanente de fugas y los tests de H-149 y H-150, v1.0, decidido por el usuario); nueva condición de entrega; los Medios y Bajos van a la v1.1 por el criterio del usuario; se corrige el progreso. |

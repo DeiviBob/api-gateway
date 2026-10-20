@@ -172,7 +172,15 @@ Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confi
 - **Medios, nuevos:** H-142 (headers de reenvío fuera de la lista de CA-04.8), que pide `/cambio`, y H-149 y H-150 (huecos de test de B-46 y B-47), que conviene sumar a la tarea de H-141.
 - **Para la v1.1, por el criterio del usuario:** H-142 a H-148, H-151 y todos los Medios y Bajos de §5.2. Eso incluye los que esperaban decisión: H-46 y H-75 a quedan como riesgo para la v1.1.
 
-**Propuesta para volver a APTO** (pendiente de decisión del usuario): B-49 en la v1.0 para H-141 (tope de dial y de handshake ≥ el plazo de la request, con un test que mida goroutines y sockets), con los tests de H-149 y H-150, y una nueva `/verificar`.
+**Plan decidido por el usuario:**
+
+| Hallazgo | Severidad | Decisión |
+|---|---|---|
+| H-141, con H-149 y H-150 | Alto | B-49 (v1.0): tope de dial y de `TLSHandshakeTimeout` del pool = `REQUEST_DEADLINE_MS` (lo máximo que vive una request), no el `timeout_ms` de la ruta. Con un test permanente de fugas: goroutines y descriptores contra un upstream que acepta TCP y no contesta, que vuelven a la base después del tope |
+| H-142 a H-148, H-151 | Medio / Bajo | v1.1 (H-142 con su `/cambio` de CA-04.8) |
+| Medios y Bajos de §5.2 (H-46 y H-75 a incluidos) | Medio / Bajo | v1.1 |
+
+Para volver a APTO: B-49 hecha y una nueva `/verificar`.
 
 **Condiciones de entrega** (si se entregara así):
 - Siguen: revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a); el requisito de S-39 (upstreams con el override de método desactivado, H-89); revisar a mano las duplicadas de antes de C-08 con `pinned_fields` antes de re-registrar (H-97); el 9090 solo desde la red de administración (H-135).
