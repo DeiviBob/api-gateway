@@ -82,6 +82,14 @@ También responde 400 `url override not allowed` ante `X-Original-URL` o `X-Rewr
 
 `CORS_ORIGINS` define los orígenes permitidos (`*` = cualquiera, sin credenciales) y `MAX_BODY_BYTES` el tamaño máximo del body.
 
+## Headers de reenvío y `TRUSTED_PROXIES`
+
+El upstream recibe del gateway `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP` (la IP del cliente, la misma que cuenta el rate limit) y, si la ruta quita el `public_prefix`, `X-Forwarded-Prefix`. Lo que el cliente mande de eso se descarta, en cualquier grafía (también con `_`), junto con `X-Forwarded-Port`, `-Ssl`, `-Scheme`, `-Server` y `True-Client-IP`.
+
+La excepción son los proxies de `TRUSTED_PROXIES` (CIDR separados por coma): de ellos se conserva la cadena de `X-Forwarded-For` (con su IP agregada), `X-Forwarded-Proto` si vale `http` o `https`, y `X-Forwarded-Port`, `-Ssl`, `-Scheme`, `-Server` y `True-Client-IP` con su nombre canónico. `X-Real-IP` y `X-Forwarded-Prefix` los fija siempre el gateway.
+
+**En Kubernetes, poné en `TRUSTED_PROXIES` el CIDR del Ingress o del balanceador** que está delante del gateway. Si no, la IP de la conexión es la del Ingress para todos los clientes: el rate limit por IP los cuenta como uno solo y los upstreams ven a todos con la misma IP. Lo mismo vale para cualquier proxy delante del gateway.
+
 ## Resiliencia y métricas
 
 | Mecanismo | Se configura en | Comportamiento |

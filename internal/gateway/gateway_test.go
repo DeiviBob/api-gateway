@@ -155,7 +155,9 @@ func TestCA_04_5_ForwardedHeadersAndNoHopByHop(t *testing.T) {
 		r.Header.Set("X-Forwarded-Host", "evil.example") // H-139: replaced by the Host received
 	})
 	h1 := got.Header
-	if xff := h1.Values("X-Forwarded-For"); len(xff) != 1 || xff[0] != "198.51.100.1, 198.51.100.2, 198.51.100.3, 203.0.113.9" {
+	// C-13: a peer that is not in TRUSTED_PROXIES does not hand its chain over (the trusted case is in
+	// TestCA_04_8_TrustedProxyKeepsItsChainAndItsHeaders).
+	if xff := h1.Values("X-Forwarded-For"); len(xff) != 1 || xff[0] != "203.0.113.9" {
 		t.Errorf("X-Forwarded-For = %q", xff)
 	}
 	if f := h1.Get("Forwarded"); f != "" {
