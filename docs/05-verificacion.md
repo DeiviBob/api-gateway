@@ -1,25 +1,26 @@
 # Verificación — API Gateway
 
 > Resultado: NO APTO | Fecha: 2026-10-20
-> Alcance: todo lo implementado: Fases 0 a 5 y Fase 8 (T-01 a T-48, T-64 a T-79, T-81 a T-91, T-93, T-94, B-01 a B-39): HU-01 a HU-33, RN y RNF que aplican · Spec v2.2 · Última tarea incluida: T-94
+> Alcance: toda la v1.0: Fases 0 a 5 y Fase 8 (T-01 a T-48, T-64 a T-79, T-81 a T-91, T-93, T-94, T-96, B-01 a B-48): HU-01 a HU-33, RN y RNF que aplican · Spec v2.3 · Última tarea incluida: T-96 (rama `claude/beautiful-bohr-fa5viz`, `258b25a`)
 
-Vigésima verificación. Lo nuevo desde la decimonovena (`2c32a5c`) son B-38 (sin intento con el plazo agotado en el pipeline), B-39 (el 503 y el 502 con body pendiente no esperan el body) y T-94 (C-12: falla atribuible al upstream y `timeout_ms` desde el fin del body). La decimonovena (NO APTO) quedó en git.
+Vigesimotercera verificación, candidata a la 1.0.0. Lo nuevo desde la vigesimosegunda (`35f8a1b` en código) son B-46 (saneo del `target` de auditoría), B-47 (`timeout_ms` manda sobre los timeouts de conexión del pool), B-48 (grafías con `_` de los headers de reenvío) y T-96 (C-13: headers de reenvío y de IP, CA-04.5 y CA-04.8). La vigesimosegunda (NO APTO) quedó en git.
+
+**Base:** el PR [DeiviBob/api-gateway#17](https://github.com/DeiviBob/api-gateway/pull/17) no está mergeado: `main` sigue en `cc8c0e1`. Esta verificación corre sobre el HEAD de la rama. Las pruebas locales del usuario (CA-33.1 y el `go mod download`) corrieron sobre `main`; ninguna tarea nueva toca lo que prueban.
+
+**Criterio del usuario para esta verificación:** si no hay Críticos ni Altos, los Medios y Bajos van a la v1.1 y el resultado es APTO para `/entregar` 1.0.0.
 
 ## 1. Chequeos automáticos
 | Chequeo | Comando | Resultado |
 |---|---|---|
-| Tests | `go test -race -count=1 ./...` | 351 tests de primer nivel pasan / 0 fallan (485 con subtests) |
-| Integración | `go test -race -count=1 -tags integration ./...` | 467 pasan / 0 fallan (631 con subtests). `TestCA_15_5_TwoPollersOneLock` pasó esta vez (sigue frágil, H-106) |
-| E2E | `go test -count=1 -tags e2e ./test/e2e/...` | 3 pasan / 1 falla: `TestCA_33_1_ProxiesToPublicHTTPSUpstream` necesita internet y el sandbox no tiene (H-10) |
+| Tests | `go test -race -count=1 ./...` | 372 tests de primer nivel pasan / 0 fallan (537 con subtests) |
+| Integración | `go test -race -count=1 -tags integration ./...` | 492 pasan / 0 fallan (701 con subtests) |
+| E2E (sandbox) | `go test -count=1 -tags e2e ./test/e2e/...` | 3 pasan / 1 falla: `TestCA_33_1_*` necesita internet. En local, con internet, pasa (§3) |
 | Alertas | `make rules` | SUCCESS |
 | Lint | `golangci-lint run ./...` | 0 issues |
 | Tipos | `go vet -tags integration ./...` y `-tags e2e` | OK |
-| Build | `make build` | OK: imagen de 18 506 752 bytes (límite 20 MB) |
-| Benchmark RNF-01 | — | No se corrió: `internal/routing` no cambió. El auditor de rendimiento no pudo compilar en su entorno; sus cifras de allocs son estimaciones por lectura (H-115) |
-
-Notas del entorno:
-- `make build` sigue fallando en el sandbox en `go mod download` (H-47). Se construyó como antes, sobre una copia `git archive HEAD` con `go mod vendor` y `GOFLAGS=-mod=vendor`; la imagen final no cambia. El e2e y el compose usaron esa copia.
-- Docker Hub respondió 429 a `prom/prometheus:v3.15.0`. Se bajó la misma imagen de `mirror.gcr.io` y se re-etiquetó.
+| Build | `make build` | OK: imagen de 18 519 040 bytes (límite 20 MB). En el sandbox con `go mod vendor`; en local `go mod download` anda (§3) |
+| CI del PR #17 | `test`, `lint`, `image`, `rules` en `258b25a` | Todo en verde |
+| Benchmark | — | No se corrió: el auditor de rendimiento solo podía leer. Estima 2 o 3 allocs más por request por T-96 (H-148) |
 
 ## 2. Criterios de aceptación
 | CA | Cómo se verifica | Estado | Notas |
@@ -28,162 +29,161 @@ Notas del entorno:
 | CA-01.10, CA-01.12, RN-29, CA-18.11 | `TestRN_29_*`, `ambiguity_integration_test.go` | ✅ | Siguen los pares de antes de C-09 (H-94 a) |
 | CA-01.13 | `TestCA_01_13_*` | ✅ | |
 | CA-02.1 a 02.5 | `weight_test.go`, `TestCA_02_*`, discovery | ✅ | |
-| CA-03.1 a 03.7 | `balancer_test.go`, `ejector_test.go`, `health_test.go`, integración | ✅ | La expulsión pasiva no ve una instancia que no acepta conexiones si la request trae body (H-109) |
-| CA-04.1 a 04.7 | `TestCA_04_*` | ✅ | |
-| CA-05.1 a 05.6 | `websocket_test.go` | ✅ | |
+| CA-03.1 a 03.7 | `balancer_test.go`, `ejector_test.go`, `health_test.go`, `realnet_test.go`, integración | ✅ | |
+| CA-04.1 a 04.4, 04.7 | `TestCA_04_*` | ✅ | |
+| CA-04.5 | `TestCA_04_5_*` (4), `TestCA_04_8_*` (2), manual §3 | ✅ | H-130 cerrado (T-96): desde un peer no confiable, XFF y `X-Real-IP` son el peer; `X-Forwarded-Prefix` es el prefijo quitado. Compose sin y con `TRUSTED_PROXIES` |
+| CA-04.6, S-06 | `TestCA_04_6_*`, `TestS_06_*`, manual §3 | ✅ | H-128 cerrado (B-48). Desde un proxy confiable, `-Proto` toma el primer valor (H-146) |
+| CA-04.8 | `TestCA_04_8_*` (2), PoC de seguridad, manual §3 | ✅ | H-129 cerrado (T-96) para la lista de CA-04.8. Fuera de la lista pasan 18 headers de reenvío o de IP del cliente (`X-Client-IP`, `X-Forwarded-Uri`, `X-Original-Host`…; H-142) |
+| CA-05.1 a 05.6 | `websocket_test.go` | ✅ | Sigue H-120 |
 | CA-06.1 a 06.6, 07.1 a 07.3 | `cors_test.go` | ✅ | |
-| CA-07.4, CA-07.5 | `TestCA_07_4_*`, `TestCA_07_5_*` | ✅ | Siguen H-84 y H-85 |
-| CA-07.6, CA-07.7 | `TestCA_07_6_*`, `TestCA_07_7_*`, manual §3 | ✅ | Siguen H-89 (S-39) y H-104 |
+| CA-07.4 a 07.7 | `TestCA_07_*` | ✅ | Siguen H-84, H-85, H-89 (S-39) y H-104 |
 | CA-08.1 a 08.7 | `jwt_test.go`, `jwks_test.go` | ✅ | Sigue H-37 |
-| CA-09.1 a 09.9 | `apikey_test.go`, `touch_test.go`, `touch_integration_test.go` | ✅ | Siguen H-34, H-35 y el resto de H-64 |
+| CA-09.1 a 09.9 | `apikey_test.go`, `touch_*` | ✅ | Siguen H-34, H-35 y el resto de H-64 |
 | CA-10.1 a 10.5 | `registry_test.go`, `auth_test.go` | ✅ | |
-| CA-11.1 a 11.4, RN-09 | `filters_test.go` | ✅ | Sigue H-77. `InjectUserHeaders` no valida los valores (H-111) |
-| CA-12.1 a 12.8 | `limiter_test.go`, `ratelimit_test.go`, integración | ✅ | |
-| CA-13.1 | `TestCA_13_1_*`, `TestReview_DialHangWithBody` (revisor), manual §3 | ❌ | Sin body, 3 intentos. Con body ≤ 1 MB y una instancia que no acepta la conexión, 1 solo intento y 504 a los 15 s: `timeout_ms` arranca recién al terminar de enviar el body, y el dial nunca llega a enviarlo (H-109) |
-| CA-13.2 a 13.5, 13.8 a 13.10, RN-10 | `retry_test.go`, `TestC10_T07_ProbeStreamsAKnownBodyEvenWithRetries` | ✅ | H-105 (M2, el probe guarda el body) cerrado |
-| CA-13.6 | `TestCA_13_6_*` (4), `TestC12_*` | ✅ | H-101 cerrado (B-38). Sobreviven M7 (`remaining <= 0` → `< 0`) y M3 (plazo después de una falla deja de contar), H-112 |
-| CA-13.7 | `TestCA_13_7_*`, `TestC12_*`, manual §3, `TestV20_HeadersRaceRealTransport` | ❌ | Desde el fin del body: ✅ (POST chunked de 3 s con `timeout_ms` 1000 → 200). Pero si los headers llegan cuando vence `timeout_ms`, la respuesta se usa con el contexto ya cancelado: 197 de 2000 requests dieron 200 con el body cortado, logueadas como 200 y contadas como éxito (H-110). Sin body, el timer arranca antes del dial, no "desde los headers" (H-113) |
-| CA-14.1 | `TestC10_T04_*`, `TestC10_T06_*`, manual §3 | ✅ | H-102 cerrado (B-39): 503 en 0,00 s y `latency_ms` 0 |
-| CA-14.2 a 14.4 | `TestC10_T07_*` a `TestC10_T13_*`, manual §3 | ✅ | H-105 (M1, T13 con Open) cerrado. Probe chunked sin terminar contra un upstream caído: 502 al instante y reabre |
-| CA-14.5, RN-11 | `TestCA_14_5_*`, `TestC12_*`, manual §3 | ✅ | H-100 cerrado (C-12). Queda una vía para que un dato del cliente cuente como falla: cualquier error del transport, incluso uno local, es falla (H-111) |
-| CA-14.6, CA-14.7 | `breaker_test.go` | ✅ | |
-| CA-15.1 a 15.8 | `poller_test.go`, integración | ✅ | `TestCA_15_5_*` es frágil (H-106) |
-| CA-16.1 a 16.13 | `TestCA_16_*`, `register_limits_integration_test.go`, `conflict_*` | ✅ | Siguen H-73, H-75 a y H-84 |
-| CA-16.14 | `TestCA_16_14_*`, `TestCA_17_9_*` | ✅ | |
-| CA-17.1 a 17.6, 17.8 | `discovery_test.go`, `sync_integration_test.go` | ✅ | |
-| CA-17.7 | `TestCA_17_7_*` | ✅ | Sigue H-97 |
-| CA-17.9 | `TestCA_17_9_*` | ✅ | |
-| CA-18.1 a 18.10 | `TestCA_18_*`, `routes_integration_test.go` | ✅ | |
+| CA-11.1, 11.3, 11.4, RN-09 | `filters_test.go` | ✅ | Sigue H-77 |
+| CA-11.2 | `TestCA_11_1_IdentityThatCannotBeAHeaderIs401`, `TestCA_11_2_NoInjectUserHeadersAcceptsAnyIdentity` | ✅ | H-125 (A3) cerrado. Sigue H-122 |
+| CA-12.1 a 12.8 | `limiter_test.go`, `ratelimit_test.go`, integración | ✅ | En IPv6 la clave es la /128 (H-134) |
+| CA-13.1 a 13.6, 13.8 a 13.10, RN-10 | `retry_test.go`, `realnet_test.go` | ✅ | |
+| CA-13.7 | `TestCA_13_7_*` (5), `TestCA_29_4_HandshakePastTenSeconds…` | ✅ | H-131 cerrado (B-47): `timeout_ms` manda sobre el handshake. Pero el dial y el handshake del intento cortado siguen vivos sin límite (H-141) |
+| CA-14.1 a 14.4, 14.6, 14.7 | `TestC10_T*`, `breaker_test.go` | ✅ | |
+| CA-14.5, RN-11 | `TestCA_14_5_*`, `TestRN_11_*` | ✅ | |
+| CA-15.1 a 15.8 | `poller_test.go`, integración | ✅ | `TestCA_15_5_*` sigue frágil (H-106) |
+| CA-16.1 a 16.14 | `TestCA_16_*`, integración | ✅ | Siguen H-73, H-75 a y H-84 |
+| CA-17.1 a 17.9 | `discovery_test.go`, `sync_integration_test.go`, `TestCA_17_*` | ✅ | Sigue H-97 |
+| CA-18.1 a 18.8, 18.10 | `TestCA_18_*`, `routes_integration_test.go` | ✅ | |
+| CA-18.9, S-04 | `TestCA_18_9_*` (2) | ✅ | Si además falla `MarkAuditError`, la fila queda `ok` y no se agrega la de `error` (H-132) |
 | CA-19.1 a 19.5 | `hot_test.go`, integración, e2e | ✅ | |
 | CA-20.1 a 20.4 | `services_integration_test.go` | ✅ | |
 | CA-21.1 a 21.4, 22.1 a 22.4 | `apikeys_integration_test.go`, `rotate_integration_test.go` | ✅ | Sigue H-44 |
-| CA-23.1, RN-14 | `audit_integration_test.go` | ⚠️ | Sigue H-38 (decisión del usuario) |
-| CA-23.2 a 23.5 | `audit_integration_test.go` | ✅ | |
+| CA-23.1, CA-23.2, RN-14 | `TestCA_23_1_*` (6), `TestCA_23_2_*`, manual §3 | ✅ | H-127 cerrado (B-46): `%00`, `%FF` y `%0A` dejan su fila saneada en el compose (401, 403 y 404). Los caracteres de formato Unicode (U+202E) se guardan crudos (H-147) |
+| CA-23.3 a 23.5 | `audit_integration_test.go`, manual §3 | ✅ | `GET /gateway/audit?target=%00` da 500 (H-143) |
 | CA-24.1 a 24.7 | `TestCA_24_*` | ✅ | |
 | CA-25.1 a 25.6 | `reloader_test.go`, `poll_test.go`, e2e | ✅ | |
-| CA-26.1 a 26.7 | `TestCA_26_*`, `shutdown_test.go`, manual §3 | ✅ | Con un cliente que deja el body sin terminar después del 503, el apagado tarda 10,4 s (el `ReadTimeout`), dentro de los 15 s de gracia (H-114) |
+| CA-26.1 a 26.7 | `TestCA_26_*`, `shutdown_test.go` | ✅ | Sigue H-114 |
 | CA-27.1 a 27.9 | `config_test.go`, `TestB_31_*` | ✅ | |
-| CA-28.1 a 28.6 | `logging_test.go`, `websocket_test.go`, `admin_test.go`, manual §3 | ✅ | H-102 cerrado. El 200 cortado de H-110 se loguea como INFO 200 |
-| CA-29.1 a 29.6 | `metrics_test.go`, `breaker_test.go`, manual §3 | ✅ | `reason="deadline"` de B-38 sin test (M23, H-112) |
+| CA-28.1 a 28.5 | `logging_test.go`, `websocket_test.go` | ✅ | |
+| CA-28.6 | `admin_test.go` | ✅ | Las escrituras de admin que fallan con 404, 409, 413 o 502 no tienen línea de log (H-133) |
+| CA-29.1 a 29.3, 29.5, 29.6 | `metrics_test.go`, `breaker_test.go` | ✅ | |
+| CA-29.4 | `TestCA_29_4_*` (incluye `tlsTimeout` y `HandshakePastTenSeconds…`), `TestCA_13_1_*` | ✅ | H-131 cerrado (B-47) |
 | CA-30.1 a 30.4 | `make rules`, `TestCA_30_4_*` (e2e) | ✅ | Sigue H-39 |
 | CA-31.1 a 31.4 | `trace_test.go` | ✅ | Sigue H-43 |
 | CA-32.1 a 32.4 | `TestCA_32_*`, `redisx/client_test.go` | ✅ | |
-| CA-33.1 | `make build`, `TestCA_33_1_*` | ⚠️ | La imagen está ✅; el e2e necesita internet (H-10) |
+| CA-33.1 | `make build`, `TestCA_33_1_*` en local (§3) | ✅ | Prueba local del usuario |
 | CA-33.2 a 33.4 | `TestCA_33_2_*`, `TestCA_25_4_*` (e2e) | ✅ | |
-| RNF-01 | `TestRNF_01_LookupP99`, depguard | ✅ | Siguen H-74 y H-91. T-94 suma de 1 a 5 allocs por request (estimado, H-115) |
-| RNF-04 | T-87 | ✅ | Sigue el resto de H-64 |
-| RNF-06 | `shutdown_test.go`, manual §3 | ✅ | Ver H-114 |
-| RNF-07, RNF-10 | `TestConfig_*`, `TestRNF_10_UpstreamPool` | ✅ | |
+| RNF-01 | `TestRNF_01_LookupP99`, depguard | ✅ | `internal/routing` no cambió. Siguen H-74 y H-91 |
+| RNF-04 | T-87 | ✅ | El `INSERT` de auditoría de B-45 sale del mismo pool (H-135) |
+| RNF-06, RNF-07 | `shutdown_test.go`, `TestConfig_*` | ✅ | |
+| RNF-10 | `TestRNF_10_UpstreamPool` | ✅ | Cumple la configuración del pool. Pero desde B-47 los dials y handshakes TLS colgados no se liberan nunca (H-141) |
 
-**Resumen:** 49 ✅ · 2 ❌ · 2 ⚠️.
-- Los ❌ son CA-13.1 (H-109) y CA-13.7 (H-110). Los dos son nuevos y vienen de T-94.
-- Los ⚠️ son CA-23.1/RN-14 (decisión del usuario) y CA-33.1 (por el entorno).
+
+**Resumen:** 49 ✅ · 0 ❌ · 0 ⚠️.
 
 ## 3. Prueba manual
-Compose (`gateway`, `echo`, `postgres`, `redis` y `prometheus`) con secretos de prueba (`openssl rand -hex 32`). Servicios creados con `ADMIN_TOKEN`:
-- `f2`: `cb_max_failures 2`, `cb_cooldown_seconds 5`, `health_fail_threshold 1000`; ruta `/f2/u` (`none`, `retry_count 0`, `timeout_ms 1000`). Se rompe y se arregla con `PUT /gateway/routes/{id}/upstreams` (`http://echo:9` ↔ `http://echo:8080`).
-- `hang`: ruta `/hang/x` (`GET`, `PUT`, `retry_count 2`, `timeout_ms 300`) con la instancia `http://10.255.255.1:8080`, que no responde al SYN.
-
-Las requests a mano se mandaron con un socket crudo (`scratchpad/v20/manual/raw.py`). Al final, `down -v`.
+**En local, por el usuario** (macOS, Docker, con internet, sobre `main` `cc8c0e1`):
 
 | Paso | Resultado esperado | Resultado obtenido |
 |---|---|---|
-| `/readyz` (9090) | 200 | ✅ |
-| `POST /f2/u` chunked de 3 s (1 byte cada 0,5 s), `timeout_ms` 1000 (T-94, CA-13.7) | 200 | ✅ 200 a los 3,00 s (en la decimonovena, 408) |
-| Upstream roto: `GET /f2/u` ×3 (CA-14.1) | 502, 502, 503; estado 1 | ✅ |
-| Circuito abierto: POST con `Content-Length: 10` que manda 5 bytes y deja la conexión abierta (T6, B-39) | 503 al instante con `Connection: close`; `latency_ms` chico | ✅ 503 en 0,00 s y `latency_ms` 0 (antes 10000) |
-| Pasado el cooldown, upstream todavía roto: POST chunked sin terminar (T7 → T11, B-39) | 502 al instante; estado 1 | ✅ 502 en 0,00 s (`latency_ms` 1); estado 1 (antes 10 s y estado 2) |
-| Upstream arreglado, pasado el cooldown: `GET /f2/u` (T8 → T10) | 200 y cierra | ✅ 200; estado 0 |
-| `POST /f2/u` con `X-Original-URL` y con `X-HTTP-Method-Override` | 400 y 400 | ✅ |
-| `GET /hang/x` (CA-13.1, sin body) | 3 intentos de 300 ms; 502 en ~1 s | ✅ 502 en 1,05 s |
-| `PUT /hang/x` con body de 10 bytes (CA-13.1, con body ≤ 1 MB) | 3 intentos; 502 en ~1 s | ❌ 504 a los 15,00 s (1 intento, el plazo entero, H-109) |
-| SIGTERM (`docker compose stop`) con un cliente que recibió el 503 de T6 y deja la conexión abierta 12 s (CA-26.5/26.6) | Termina dentro de los 15 s | ✅ 10,4 s (lo que tarda el `ReadTimeout` en soltar la conexión, H-114) |
+| `go test -tags e2e ./test/e2e/... -run TestCA_33_1 -v` (CA-33.1) | PASS | ✅ `TestCA_33_1_ProxiesToPublicHTTPSUpstream` en 0,89 s |
+| `docker build` con `go mod download` (H-47) | Funciona | ✅ Solo falla en el sandbox |
+
+**En el sandbox:** compose (`gateway`, `echo`, `postgres`, `redis`, `prometheus`) con secretos de prueba (`openssl rand -hex 32`). Para H-141, un listener en el host (`scratchpad/v23/manual/mute.py`, `:9443`) que acepta TCP y nunca contesta, y un servicio `mute` con la ruta `/mute/x` (`timeout_ms 200`, `retry_count 0`, `cb_max_failures 1000`) contra `https://host.docker.internal:9443`. Al final, `down -v`.
+
+| Paso | Resultado esperado | Resultado obtenido |
+|---|---|---|
+| `DELETE /gateway/services/x%00y` sin token (B-46) | 401 y una fila | ✅ 401, una fila `denied` con `target` `x�y` |
+| `DELETE /gateway/services/x%FFy` con el token readonly | 403 y una fila | ✅ |
+| `DELETE /gateway/services/x%00y` con `ADMIN_TOKEN` | 404 y una fila | ✅ 404 (en la vigesimosegunda, 500 y 0 filas) |
+| `POST /gateway/services/a%0Aadmin/deactivate` sin token | 401 y una fila sin el salto de línea | ✅ `target` `a�admin` |
+| `GET /gateway/audit?target=x%00y` | 400 o una página vacía | ❌ 500 (H-143) |
+| `GET /echo/hello` desde un peer no confiable con `X-Forwarded-For`, `X-Real-IP`, `X_Real_IP`, `X-Forwarded-Prefix: //evil.example`, `X-Forwarded-Ssl`, `X_Forwarded_Proto` (T-96, B-48) | Solo los del gateway | ✅ `X-Forwarded-For` y `X-Real-Ip` = `172.18.0.1`, `X-Forwarded-Prefix: /echo`, `-Proto: http`; ninguno del cliente |
+| Lo mismo con `X-Client-IP`, `X-Forwarded-Uri: /admin` y `X-Original-Host: evil.example` | No están en CA-04.8 | Llegan intactos (H-142) |
+| 100 `GET /mute/x` concurrentes contra el upstream colgado (H-141) | 502 a tiempo, y los descriptores vuelven a la base | 100 × 502 a tiempo; el proceso del gateway pasa de 15 a 116 descriptores abiertos y sigue en 116 unos 3 minutos después |
 
 Además, en proceso (vía `-overlay`):
-- `TestReview_DialHangWithBody` (revisor, `scratchpad/v20/revisor/`): dial colgado, `retry_count` 2, `timeout_ms` 100, plazo 1,5 s. GET: 502 a los 450 ms con 3 dials. PUT con body: 504 a los 1,5 s con 1 dial (H-109).
-- `TestV20_HeadersRaceRealTransport` (`scratchpad/v20/conf/`): `http.Transport` real contra un `httptest.Server` que manda los headers a los 20 ms, con `timeout_ms` 20. En 2000 requests: 146 × 200 enteros, 1657 × 502 y **197 × 200 con el body cortado** (H-110). Lo mismo, determinista, en `TestReview_HeadersAtTheTimeout` del revisor.
-- Un `http.DefaultTransport.RoundTrip` con `X-User-ID: "a\nb"` devuelve `net/http: invalid header field value` antes de conectar; `outcome` y `report` lo cuentan como falla de la instancia (H-111).
+- `TestV23_HangingHandshakeLeak` (`scratchpad/v23/conf/`): pool real contra `hangingTLS`, `timeout_ms` 100, 50 requests (5 llegan al upstream antes de que abra el circuito). En HEAD quedan 10 goroutines vivas a los 12 s. Con los timeouts de `DefaultTransport` de antes de B-47, vuelven a la base a los 10 s.
+- `TestReviewerHandshakeLeak` (revisor) y `TestPoC23_TLSHandshakeRetention` (auditor de seguridad): 30 requests concurrentes dejan 30 sockets y 93 goroutines vivos a los 14 s (3 antes de empezar). Los corrí yo.
+- `TestPoC23_UnlistedForwardingHeaders`: 18 headers fuera de la lista de CA-04.8 llegan con el valor del cliente. Lo corrí yo.
 
 ## 4. Revisión de código
-Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confirmado, con las pruebas de §3, las mutaciones de `scratchpad/v20/tests/` o el compose.
-- **General (`revisor`):**
-  - B-38 y B-39 bien; sin carreras con `-race`.
-  - Alto: con body, `timeout_ms` no cubre el dial ni el handshake: se pierden el reintento, la expulsión pasiva y el resultado del breaker. Confirmado en proceso y en el compose (H-109).
-  - Medio: carrera entre el disparo de `timeout_ms` y la llegada de los headers: 200 truncado que cuenta como éxito. Confirmado con el transport real (H-110).
-  - Bajo: D-27 y CA-13.7 dicen "sin body, desde los headers" y el código arranca antes del dial (H-113); el comentario de `bodyPending` no dice que depende de que `ReverseProxy` le pase `outreq` al `ErrorHandler`, y el nombre `deadline` se usa para tres cosas en `transport.go` (H-117).
-- **Tests (`revisor-tests`):** 24 mutaciones, 16 mueren. Confirmé los sobrevivientes M3, M7, M11 y M12, y que sus tests propuestos (`scratchpad/v20/tests/proposed_test.go`) pasan hoy y matan M3, M7 y M11.
-  - M11 (`start` sin `!h.done`): si el upstream responde antes de leer todo el body (streaming, gRPC client-stream), el EOF posterior arranca `timeout_ms` y corta la respuesta. Ningún test lo ve.
-  - M3: el plazo vencido en la espera entre reintentos después de una falla deja de contar como falla.
-  - M7: el borde "restante = 0" de CA-13.6.
-  - M12: el `GetBody` envuelto (reenvío por conexión vieja) no tiene test.
-  - Todos los `TestC12_*` usan RoundTrippers falsos: que `http.Transport` lea el body hasta el EOF, de lo que depende T-94, no lo prueba ningún test con el transport real (propuesto en `real_test.go`).
-  - Bajos: M22 (todo 5xx con body cierra la conexión) y M23 (`reason="deadline"` de B-38) sobreviven; `breaker_test.go:347` debilitó la aserción del ejector; `TestC12_HangingUpstreamOpensWithTheDefaults` no verifica los 3 intentos y sus esperas; falta la línea `request` única en el camino de B-39; `TestC10_T11_RefusedConnection…` usa un puerto liberado y un `SetReadDeadline` real. Todo en H-112.
-- **Seguridad (`auditor-seguridad`):** sin Críticos ni Altos. `govulncheck`: ninguna vulnerabilidad; sin secretos en el código ni en el historial. No pudo correr sus PoCs.
-  - Medio: `InjectUserHeaders` no pasa los valores por `validHeader`, y `outcome` cuenta como falla cualquier error del transport, incluso uno local antes del dial. Un claim con un carácter de control (si el IdP deja que el usuario lo influya) abre el circuito y expulsa instancias sanas. Confirmé la parte de la stdlib; el resto, por lectura (H-111).
-  - Bajo: `earlyCloseBody` lanza una goroutine por `Close` con el body pendiente, también en el camino exitoso (H-114). Un handshake WebSocket con body atrasa el inicio de `timeout_ms` hasta el `ReadTimeout` (H-116).
-- **Rendimiento (`auditor-rendimiento`):** no pudo compilar en su entorno (solo lectura); análisis estático.
-  - Alto: el mismo de H-109, desde la operación: una instancia que no responde sigue en rotación para los POST/PUT, y cada uno tarda el plazo entero.
-  - Medio-Bajo: `sentBody` oculta el `bytes.Reader` del body guardado, así que `net/http` ya no manda headers y body en un solo write (`FlushHeaders`): un write y un segmento TCP más por intento con reintento. Propone arrancar el timer con `httptrace.WroteRequest` (T-94 lo descartó porque los fakes de los tests no lo disparan) (H-115).
-  - Bajo: `Close` repetido en `earlyCloseBody` (H-114); de 1 a 5 allocs más por request, estimado (H-115); `Expect: 100-continue` suma hasta 1 s no cubierto por `timeout_ms` (H-116).
-- **Ponytail:** `/ponytail:ponytail-review` no está disponible en la nube. Queda para correrlo en local sobre `2c32a5c..HEAD`.
+Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confirmado.
+- **General (`revisor`):** B-46 y T-96 cumplen CA-23.1, CA-23.2, CA-04.5 y CA-04.8 en el camino normal.
+  - Alto: B-47 quitó los timeouts del dial y del handshake TLS creyendo que el contexto de la request los corta, pero `net/http` hace el dial con `context.WithoutCancel` (`transport.go:1596` de go1.27): el intento devuelve 502 a tiempo y el dial sigue. Un upstream que acepta TCP y no contesta deja sockets y goroutines para siempre; con un SYN descartado, hasta ~127 s. La nota de B-47 ("el plazo de la request sigue acotando todo") es incorrecta. Confirmado en proceso y en el compose (H-141).
+  - Bajo: `GET /gateway/audit?target=%00` da 500 (H-143); un `AddRequestHeader` del operador con un nombre de CA-04.8 se pisa en silencio (H-144); los trailers gRPC de request no pasan por el saneo de CA-04.8 y llegan con valor vacío (H-145).
+- **Tests (`revisor-tests`):** 32 mutaciones sobre B-46 a B-48 y T-96 (`scratchpad/v23/tests/`): 22 mueren, 4 sobreviven y son equivalentes, 6 sobreviven con hueco real. Docker anduvo: la integración corrió contra Postgres real. Los tests nuevos, estables: `-race -count=50 -shuffle=on -cpu 1,4`, integración `-count=5 -shuffle=on` y el realnet de 10,5 s `-count=3`.
+  - Medio: C01 (sin la guarda de UTF-8 inválido de `serviceWrite`) sobrevive, porque el único caso con UTF-8 inválido usa el token readonly, que se rechaza antes del registro. Sin la guarda, `DELETE /gateway/services/x%FF` con admin vuelve a dar 500. Confirmé el test propuesto: pasa en HEAD y con C01 da 500 (H-149).
+  - Medio: ningún test hace un dial que tarde (todos los listeners locales aceptan al instante): sobreviven un dialer con `Timeout` de 50 ms (P04) y el dial de 30 s de antes (P02). Propone `TestCA_13_7_DialGetsAllOfTimeoutMS` con un listener de backlog 0 que descarta los SYN (H-150).
+  - Bajo: `TLSHandshakeTimeout` finito mayor que `timeout_ms` no se detecta (P03); falta el caso de proxy confiable sin XFF; la cadena del test de proxy confiable no distingue "primera IP" de "primera no confiable desde la derecha"; el comentario de `TestCA_29_4_UpstreamErrorReasons` atribuye a B-47 un caso que ya pasaba con B-43 (H-151).
+- **Seguridad (`auditor-seguridad`):** sin Críticos ni Altos (a la fuga la califica Medio; la registro como Alto, ver H-141). `govulncheck`: ninguna vulnerabilidad; sin secretos en el diff, el historial ni los archivos versionados. La IP del rate limit y `X-Real-IP` no se pueden falsear.
+  - Medio: el mismo de H-141, con PoC.
+  - Medio: CA-04.8 es una lista cerrada; 18 headers de reenvío o de IP fuera de ella llegan con el valor del cliente (`Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `CF-Connecting-IP`, `X-Forwarded-Uri`, `-Method`, `X-Original-Host`, `X-Host`, `Front-End-Https`…). Un forward-auth que lea `X-Forwarded-Uri` o `-Method` decide sobre algo falso (H-142).
+  - Bajo: desde un proxy confiable se conserva lo que el proxy deja pasar (nginx-ingress no toca `True-Client-IP`) y `-Proto` toma el primer valor (H-146); `clipTarget` deja pasar caracteres de formato Unicode como U+202E (H-147); trailers gRPC (H-145).
+- **Rendimiento (`auditor-rendimiento`):** solo pudo leer; sin benchmarks.
+  - Medio: el mismo de H-141, desde la operación: no ocupa el pool (`MaxConnsPerHost` 0), pero cada intento que vence conectando pierde una o dos goroutines y un descriptor, y crece sin techo hasta `ulimit -n`.
+  - Bajos: `X-Real-IP` no está en forma canónica (un alloc por request), `RemoteAddr` se parsea 3 veces y `ClientIP` corre dos veces detrás de un proxy confiable, y el recorrido de headers contra dos listas; todo estimado (H-148). B-46 sin costo.
+- **Ponytail:** `/ponytail:ponytail-review` no está disponible en la nube. Queda para correrlo en local sobre `35f8a1b..HEAD`.
 
 ## 5. Hallazgos
 ### 5.1 Nuevos
 | ID | Severidad | Descripción | Evidencia | Propuesta |
 |---|---|---|---|---|
-| H-109 | Alto | Con body, `timeout_ms` no cubre la conexión al upstream. El timer arranca cuando el transport lee el EOF del body (T-94), y el transport conecta antes de leerlo. Si la instancia no acepta la conexión (SYN descartado, partición, TLS colgado), no hay timer por intento: el dial de `DefaultTransport` es de 30 s, más que el plazo de 15 s. Resultado: 1 solo intento, 504 a los 15 s, sin resultado para el breaker (`i == 0`) y sin reporte a la expulsión pasiva (el contexto ya está cancelado), así que la instancia sigue recibiendo POST/PUT. Incumple CA-13.1 ("error de red/timeout → 3 intentos" con body ≤ 1 MB). Antes de C-12 andaba. S-41 no lo cubre: habla de un upstream que no lee el body | `PUT /hang/x` en el compose: 504 a los 15,00 s; `GET`: 502 en 1,05 s. `TestReview_DialHangWithBody`. `transport.go:285-295`, `proxy.go:23` | B-xx: la conexión cuenta en `timeout_ms` como "error de conexión con el upstream" (RN-11): un `DialContext` con timeout `attemptTimeout(r)` en el transport, o arrancar el timer en `ConnectStart` y reiniciarlo en `GotConn`. Test con dial colgado y body (3 intentos, 502, falla y expulsión). Si se prefiere un timeout de conexión distinto de `timeout_ms`, `/cambio` |
-| H-110 | Medio | Carrera entre `timeout_ms` y los headers. El callback de `AfterFunc` no mira `h.done`: si dispara mientras `RoundTrip` devuelve la respuesta, `stop` puede dar `fired=false` (o `true` con `err == nil`, que no se mira) y el contexto queda cancelado. La respuesta se usa igual: el cliente recibe 200 con el body cortado (la conexión se aborta), el log dice INFO 200 y el breaker cuenta éxito. Le pasa a cualquier upstream con latencia cercana a `timeout_ms` | `TestV20_HeadersRaceRealTransport`: 197 de 2000 requests con 200 cortado; `TestReview_HeadersAtTheTimeout` (determinista). `transport.go:299-316`, `:330-349` | B-xx: el callback no cancela si `done`; `fired` se marca bajo el mismo lock antes de cancelar; si `stop` encuentra el timer ya disparado (`Stop` da `false`) aunque `err == nil`, se cierra `resp` y se trata como timeout. Test con el transport real (el de §3, con una aserción) |
-| H-111 | Medio | Un dato del cliente puede contar como falla del upstream. `InjectUserHeaders` pone `sub` y los scopes del JWT (o el nombre de la API key) sin `validHeader`, a diferencia de `AddRequestHeader`. Con un carácter de control, `http.Transport` falla antes de conectar, y `outcome` (`err != nil` → `Failure`) y `report` lo cuentan contra el servicio y la instancia: unas pocas requests con ese token abren el circuito y expulsan instancias sanas. RN-11 dice "error de conexión con el upstream", no cualquier error | stdlib confirmada (`invalid header field value` antes del dial); el resto, por lectura. `filters.go:34-38`, `transport.go:207`, `:375` | B-xx: validar en `InjectUserHeaders` (400 o 401 si el valor es inválido, sin llamar al upstream) y que un error del transport antes de conectar sea sin resultado y no se reporte al ejector. Test por tabla de `outcome` |
-| H-112 | Medio | Huecos de test de B-38, B-39 y T-94. Sobreviven M3 (plazo después de una falla deja de ser falla; CA-14.5, RN-11), M7 (borde "restante = 0" de CA-13.6), M11 (el EOF después de los headers arranca `timeout_ms` y corta la respuesta; streaming y gRPC) y M12 (`GetBody` envuelto). Ningún test de T-94 usa el `http.Transport` real. Bajos: M22, M23, la aserción del ejector debilitada en `breaker_test.go:347`, los 3 intentos de `TestC12_HangingUpstreamOpensWithTheDefaults`, la línea `request` en el camino de B-39, y la red real en `TestC10_T11_RefusedConnection…` | Mutaciones en `scratchpad/v20/tests/` (M3, M7, M11 y M12 en verde con la suite; M3, M7 y M11 en rojo con los tests propuestos) | Sumar `proposed_test.go` y `real_test.go` (M3, M7, M11, transport real) con H-109 y H-110 en la v1.0; M12 con H-109; los Bajos en la v1.1 con H-105 |
-| H-113 | Bajo | Sin body, el timer arranca antes del `RoundTrip`, así que el dial y el TLS entran en `timeout_ms`. CA-13.7, `03-arquitectura.md:476` y D-27 dicen "desde que le envió los headers". El código es más estricto; lo anota la nota de T-94, pero no los documentos | `transport.go:285-286` | Al resolver H-109, alinear CA-13.7 y D-27 con el código como corrección de detalle (la conexión cuenta en `timeout_ms`, con o sin body) |
-| H-114 | Bajo | `earlyCloseBody.Close` no tiene guarda de "ya cerrado": con el body pendiente, cada `Close` (el del transport y el de `ReverseProxy`) lanza una goroutine, también en el camino exitoso. Quedan vivas hasta el `ReadTimeout` (10 s). El apagado espera esas conexiones: 10,4 s con un cliente que no manda el resto del body, dentro de la gracia de 15 s | Compose (§3); `proxy.go:158-164`; lectura de la stdlib | `atomic.Bool` con `CompareAndSwap` para lanzar una sola goroutine. v1.1 |
-| H-115 | Bajo | Costo de T-94 sin medir: `sentBody` oculta el `bytes.Reader` del body guardado y `net/http` deja de mandar headers y body en un solo write (un write y un segmento TCP más por intento con reintento); de 1 a 5 allocs más por request (estimado) | Auditor de rendimiento, por lectura (`net/http/transfer.go:107`, `transport.go:288`) | Medir con un benchmark de handler (GET, POST streaming, POST con reintento) contra `2c32a5c` y contar writes por conexión. Si se confirma, arrancar el timer con `httptrace.WroteRequest`. v1.1, con H-91 |
-| H-116 | Bajo | Dos esperas no cubiertas por `timeout_ms`: un handshake WebSocket con body atrasa el inicio del timer hasta el `ReadTimeout` (ocupa el lugar del probe hasta 10 s, como S-40), y con `Expect: 100-continue` el transport espera hasta 1 s antes de mandar el body | Auditores de seguridad y rendimiento, por lectura (`websocket.go:34-36`) | 400 a un handshake WebSocket con body; medir `Expect: 100-continue`. v1.1 |
-| H-117 | Bajo | `bodyPending` depende de que `ReverseProxy` le pase `outreq` al `ErrorHandler` en los errores del transport, y el comentario no lo dice; `deadline` nombra tres cosas distintas en `transport.go` | Revisor, `proxy.go:138-148`, `transport.go:90`, `:138` | Comentario y renombrar la closure a `deadlineErr`, solo si se toca ese código |
+| H-141 | Alto | Regresión de B-47: el pool ya no tiene timeout de dial ni de handshake TLS, y `net/http` hace el dial con `context.WithoutCancel` (solo `CloseIdleConnections` lo cancela, y el gateway no la llama). `timeout_ms` y el plazo cortan el intento a tiempo, pero el dial y el handshake siguen: un upstream `https://` que acepta TCP y no contesta deja un socket y dos o tres goroutines **para siempre** por cada intento que llegó a conectar; con un SYN descartado, hasta el tope del kernel (~127 s, antes 30 s). El breaker no frena las requests ya en vuelo: una ráfaga contra un upstream colgado retiene un descriptor por request, y cada sondeo del semiabierto suma otro. Con el tiempo agota `ulimit -n` y tumba todas las rutas. Lo califica Alto el revisor y Medio los auditores; queda Alto por no tener techo | Compose §3: 15 → 116 descriptores, sin bajar a los 3 min. `TestV23_HangingHandshakeLeak` (HEAD: 10 goroutines vivas a los 12 s; con los timeouts de antes, 0 a los 10 s), `TestReviewerHandshakeLeak`, `TestPoC23_TLSHandshakeRetention` (30 sockets y 93 goroutines a los 14 s). `proxy.go:30-31` | B-xx (v1.0): `Dialer.Timeout` y `TLSHandshakeTimeout` con un tope ≥ cualquier `timeout_ms` efectivo: el plazo de la request (`Options.RequestDeadline`, ningún intento vive más) o el máximo de `timeout_ms` (300 s, pasando la constante a `config`). Así CA-13.7 y CA-29.4 siguen como están y el dial huérfano termina. Test con el pool real que mida goroutines y sockets después del tope. Corregir la nota de B-47 y D-08 |
+| H-142 | Medio | CA-04.8 es una lista cerrada, y otros 18 headers de reenvío o de IP llegan al upstream con el valor del cliente, también con `_`: de IP (`Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `CF-Connecting-IP`, `Fastly-Client-IP`, `X-ProxyUser-Ip`, `X-Original-Forwarded-For`, `X-Forwarded`, `Forwarded-For`, `X-Forwarded-By`), de host (`X-Original-Host`, `X-Host`), de URL y método (`X-Forwarded-Uri`, `-Path`, `-Method`) y de esquema (`X-Forwarded-Protocol`, `X-Url-Scheme`, `Front-End-Https`). Cumple la letra de CA-04.8 | Compose §3 (`X-Client-IP`, `X-Forwarded-Uri`, `X-Original-Host`), `TestPoC23_UnlistedForwardingHeaders` | `/cambio` de CA-04.8: regla por patrón (todo nombre con `forwarded`, `client-ip`, `real-ip` o `connecting-ip`, todo `x-original-*`, más `x-host`, `x-url-scheme`, `front-end-https` y `x-proxyuser-ip`), conservando solo los canónicos de `proxyHeaders` desde un proxy confiable |
+| H-143 | Bajo | `GET /gateway/audit?target=%00` (o `%FF`, también en `actor` y `action`) da 500: el filtro llega crudo a Postgres (22021). Y como el `target` se guarda saneado o recortado, filtrar por el valor original no encuentra la fila | Compose §3; revisor (`admin/audit.go:146`, `audit/query.go:66`) | Aplicar `clipTarget` al filtro (así coincide con lo guardado), o 400 si no es UTF-8 válido |
+| H-144 | Bajo | `applyFilters` corre antes que `setForwarded`: un `AddRequestHeader` del operador con un nombre de CA-04.8 se borra o se pisa en silencio, y un `RemoveRequestHeader X-Real-IP` no tiene efecto. CA-04.8 habla del valor "del cliente" | Revisor (`proxy.go:64`, `:219-228`) | Rechazar esos nombres al validar los filtros (CA-11.4) o documentar que los fija el gateway |
+| H-145 | Bajo | En gRPC, los trailers de request solo pierden los de identidad: `X-Real-IP`, `X-Forwarded-For`, `X_Forwarded_Proto`… llegan al upstream como claves con valor vacío. Hoy no es explotable porque `Clone` no propaga los valores, lo que además indica que los trailers gRPC de request no llegan con su valor (a revisar contra CA-41.3) | Revisor (`trailer_test.go`) y auditor de seguridad (`TestPoC23_GRPCTrailerForwarded`); `proxy.go:67-72` | En gRPC, aplicar a los trailers el borrado de `gatewayHeaders` y `proxyHeaders`; revisar el reenvío de trailers |
+| H-146 | Bajo | Desde un proxy confiable se conservan `True-Client-IP`, `X-Forwarded-Port` y demás con todos sus valores (nginx-ingress no toca `True-Client-IP`, así que llega el del cliente), y `X-Forwarded-Proto` toma el primer valor: un proxy que agrega en vez de pisar deja ganar al cliente. Riesgo aceptado por la spec | Auditor de seguridad (`proxy.go:223-226`, `:245`) | Documentar en S-06 que el proxy debe pisar estos headers; para `-Proto`, tomar el último valor |
+| H-147 | Bajo | `clipTarget` usa `unicode.IsControl` (solo Cc): U+202E, U+2066 a U+2069, U+200B, U+2028 y U+2029 se guardan crudos y sirven para filas engañosas en una vista o exportación | Auditor de seguridad (`audit/write.go:64`) | Reemplazar también `unicode.Cf`, `Zl` y `Zp` por U+FFFD |
+| H-149 | Medio | La guarda de UTF-8 inválido de `serviceWrite` (B-46) no tiene test: su único caso usa el token readonly y no llega al registro. Sin la guarda, `DELETE /gateway/services/x%FF` con `ADMIN_TOKEN` da 500, el síntoma de H-127. El código hoy es correcto | Revisor de tests (C01); el test propuesto pasa en HEAD y con C01 da 500, lo corrí yo | Sumar a `TestCA_23_1_UnstorableTargetIsAudited` los casos 404 de admin con `%FF` y con `%C3%28` en `deactivate` (`scratchpad/v23/tests/prop/`). Con la tarea de H-141 |
+| H-150 | Medio | Ningún test hace un dial que tarde: un dialer con `Timeout` de 50 ms o el de 30 s de antes de B-47 pasan toda la suite. CA-13.7 (la conexión cuenta en `timeout_ms`) solo está probado para el handshake TLS | Revisor de tests (P02, P04) | `TestCA_13_7_DialGetsAllOfTimeoutMS` (listener de backlog 0, `//go:build linux`, `t.Skip` si el kernel no descarta el SYN) y un unitario que fije los timeouts de `newTransport`. Con la tarea de H-141, que cambia esos mismos valores |
+| H-151 | Bajo | Más huecos de test: un `TLSHandshakeTimeout` finito mayor que `timeout_ms` no se detecta (P03); falta proxy confiable sin XFF (XFF y `X-Real-IP` = peer); la cadena `198.51.100.1, 10.0.0.9` no distingue la primera IP de la primera no confiable desde la derecha; un comentario de `TestCA_29_4_UpstreamErrorReasons` atribuye a B-47 un caso de B-43 | Revisor de tests | v1.1, salvo lo que entre con la tarea de H-141 |
+| H-148 | Bajo | Costo de T-96 sin medir: `X-Real-IP` no está en forma canónica (un alloc), `RemoteAddr` se parsea 3 veces y `ClientIP` corre dos veces por request anónima detrás de un proxy confiable; de 2 a 3 allocs más por request, estimado | Auditor de rendimiento, por lectura (`proxy.go:216`, `:236-239`, `ratelimit.go:36`) | Escribir `X-Real-Ip`; medir con el benchmark del informe del auditor y, si pesa, calcular la IP una vez. v1.1, con H-124 y H-136 |
 
 ### 5.2 Siguen de verificaciones anteriores
 | ID | Severidad | Estado |
 |---|---|---|
-| H-100 | — | Cerrado por T-94 (C-12): la PoC da 200 con el circuito cerrado y el POST chunked de 3 s con `timeout_ms` 1000 da 200 en el compose |
-| H-101 | — | Cerrado por B-38 (`TestCA_13_6_NoAttemptWhenNothingIsLeft`). Queda el borde exacto sin test (M7, H-112) |
-| H-102 | — | Cerrado por B-39: 503 en 0,00 s con `latency_ms` 0 y probe chunked contra `echo:9` con 502 al instante y el circuito reabierto (§3). Queda H-114 |
-| H-105 | Medio | Parcial: M1 y M2 mueren (T-91 en la v1.0) y M3 de la decimonovena (`Connection: close` sin body) muere con `TestC10_T06_NoBodyKeepsTheConnection`. El resto va a la v1.1, con H-112 |
-| H-107 | Bajo | El doc se corrigió en la arquitectura v2.2; el doble recorrido de headers sigue para la v1.1 |
-| H-103, H-104, H-106, H-108 | Bajo | Siguen; van a la v1.1 |
+| H-127 | — | Cerrado por B-46 (compose §3). Quedan H-143 y H-147 |
+| H-128 | — | Cerrado por B-48 |
+| H-129, H-130 | — | Cerrados por T-96 (C-13) para la lista de CA-04.8 (compose §3). Queda H-142 |
+| H-131 | — | Cerrado por B-47, que trajo H-141 |
+| H-137, H-138, H-139 | — | Cerrados (B-46, B-47, B-48) |
+| H-132 a H-136, H-140 | Bajo/Medio | Siguen; van a la v1.1 |
+| H-126 | — | La parte del `reason` se cerró con B-43 para `timeout_ms` ≤ 10 s (ver H-131). El resto va a la v1.1 |
+| H-38 | — | Cerrado (B-44 a B-46). La retención queda en T-95 (v1.1, bloqueada hasta `/cambio` de RN-14) |
+| H-119 a H-124 | Bajo/Medio | Siguen; van a la v1.1 |
+| H-112, H-114 a H-117 | Bajo | Siguen; van a la v1.1 |
+| H-105 | Medio | Parcial; el resto va a la v1.1 |
+| H-103, H-104, H-106, H-107, H-108 | Bajo | Siguen; van a la v1.1 |
 | H-99 | Bajo | Parcial; sigue `PatternShape` en el registro |
 | H-89 | Medio | Riesgo aceptado por el usuario y anotado en S-39 |
 | H-97, H-98 | Bajo/Medio | Siguen; van a la v1.1 |
 | H-91, H-92, H-93, H-94 a | Medio/Bajo | Siguen; van a la v1.1 |
 | H-82, H-83, H-84, H-85, H-86 a–e | Medio/Bajo | Siguen; van a la v1.1 |
 | H-73, H-74 | Medio | Siguen; van con H-84 a la v1.1 |
-| H-75 a | Medio | Sigue (necesita `/cambio` o riesgo aceptado) |
+| H-75 a | Medio | Riesgo para la v1.1, por el criterio del usuario (Medios y Bajos a la v1.1) |
 | H-76, H-77, H-78 | Bajo | Siguen; van a la v1.1 |
 | H-64 | Medio | Parcial; sigue el lookup de API key antes del rate limit |
-| H-34, H-35, H-37 a H-39, H-42, H-43, H-46 | Medio | Siguen. H-38 y H-46 esperan la decisión del usuario |
-| H-05, H-06, H-10, H-11, H-13, H-15, H-16, H-18 a H-21, H-23 a H-26, H-44, H-45, H-47 | Bajo/Medio | Siguen como estaban |
+| H-34, H-35, H-37, H-39, H-42, H-43, H-46 | Medio | Siguen; van a la v1.1 por el criterio del usuario (H-46 incluido) |
+| H-05, H-06, H-11, H-13, H-15, H-16, H-18 a H-21, H-23 a H-26, H-44, H-45 | Bajo/Medio | Siguen como estaban |
 
 ## 6. Conclusión
-**NO APTO**: hay 2 ❌ (CA-13.1 por H-109 y CA-13.7 por H-110) y 1 Alto abierto (H-109).
-- **Lo que se cerró:** H-100 (T-94), H-101 (B-38) y H-102 (B-39), confirmados contra el compose. CA-13.6 vuelve a ✅.
-- **Alto, nuevo:** H-109. T-94 movió el inicio de `timeout_ms` al fin del body, y con eso la conexión al upstream quedó sin timeout por intento cuando hay body. Es una regresión de CA-13.1, de la expulsión pasiva y del breaker frente a una instancia que no acepta conexiones.
-- **❌ por un bug, nuevo:** CA-13.7 (H-110), la carrera del timer de headers.
-- **Medios para la v1.0 (propuesta):** H-111 (un error local del transport cuenta como falla) y la parte de H-112 que cubre M3, M7, M11 y el transport real.
-- **Para la v1.1:** H-113 (con H-109, como detalle de doc), H-114 a H-116, H-117 y los Bajos de H-112.
+**NO APTO**: la matriz no tiene ❌ ni ⚠️ (49 ✅), pero hay 1 Alto abierto (H-141). Con el criterio del usuario, alcanza con que se cierre H-141 para que el resto (Medios y Bajos) vaya a la v1.1 y la versión quede APTA para `/entregar` 1.0.0.
+- **Lo que se cerró:** H-127 (B-46), H-128 (B-48), H-129 y H-130 (T-96), H-131 (B-47) y los huecos de test de H-137 a H-139. Confirmado contra el compose.
+- **Alto, nuevo:** H-141. B-47 quitó los timeouts de conexión del pool suponiendo que el contexto de la request corta el dial, y `net/http` no lo hace: un upstream colgado retiene descriptores y goroutines sin techo. Es una regresión con evidencia en proceso y en el compose, y se arregla con un tope en el pool sin tocar la spec.
+- **Medios, nuevos:** H-142 (headers de reenvío fuera de la lista de CA-04.8), que pide `/cambio`, y H-149 y H-150 (huecos de test de B-46 y B-47), que conviene sumar a la tarea de H-141.
+- **Para la v1.1, por el criterio del usuario:** H-142 a H-148, H-151 y todos los Medios y Bajos de §5.2. Eso incluye los que esperaban decisión: H-46 y H-75 a quedan como riesgo para la v1.1.
 
 **Plan decidido por el usuario:**
 
 | Hallazgo | Severidad | Decisión |
 |---|---|---|
-| H-109 + H-113 | Alto / Bajo (❌ de CA-13.1) | B-40 (v1.0): el tiempo de conexión cuenta dentro de `timeout_ms`, con o sin body, y un timeout de conexión es falla del upstream (suma al breaker y a la expulsión pasiva). CA-13.7 y D-27 se alinean como detalle |
-| H-110 | Medio (❌ de CA-13.7) | B-41 (v1.0) |
-| H-111 | Medio | B-42 (v1.0) |
-| H-112 (M3, M7, M11, M12, M23, transport real) | Medio | Dentro de B-40 a B-42 |
-| Tests de B-40 a B-42 | — | Con el `http.Transport` real contra un servidor de verdad, sin fakes, también los que dejó el revisor de tests |
-| H-114 a H-117 y el resto de H-112 | Bajo | v1.1 |
+| H-141, con H-149 y H-150 | Alto | B-49 (v1.0): tope de dial y de `TLSHandshakeTimeout` del pool = `REQUEST_DEADLINE_MS` (lo máximo que vive una request), no el `timeout_ms` de la ruta. Con un test permanente de fugas: goroutines y descriptores contra un upstream que acepta TCP y no contesta, que vuelven a la base después del tope |
+| H-142 a H-148, H-151 | Medio / Bajo | v1.1 (H-142 con su `/cambio` de CA-04.8) |
+| Medios y Bajos de §5.2 (H-46 y H-75 a incluidos) | Medio / Bajo | v1.1 |
 
-Para volver a APTO: B-40, B-41 y B-42 hechas, y una nueva `/verificar`.
+Para volver a APTO: B-49 hecha y una nueva `/verificar`.
 
 **Condiciones de entrega** (si se entregara así):
-- Siguen: revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a); el requisito de S-39 (upstreams con el override de método desactivado, H-89); revisar a mano las duplicadas de antes de C-08 con `pinned_fields` antes de re-registrar (H-97).
-- Se levanta la de la decimonovena (rate limit en las rutas `none` con body y `timeout_ms` holgado): T-94 cierra H-100.
-- Se suma, hasta resolver H-109: `health_fail_threshold` bajo en los servicios con POST/PUT críticos, porque el health poller es lo único que saca de rotación una instancia que no acepta conexiones.
+- Siguen: revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a); el requisito de S-39 (upstreams con el override de método desactivado, H-89); revisar a mano las duplicadas de antes de C-08 con `pinned_fields` antes de re-registrar (H-97); el 9090 solo desde la red de administración (H-135).
+- En Kubernetes, `TRUSTED_PROXIES` con el CIDR del Ingress o del balanceador (S-06).
+- Se levanta la del proxy que descarte los `X-Forwarded-*` no estándar y `X-Real-IP` (T-96), salvo para los headers de H-142: hasta su `/cambio`, upstreams que no los lean o un proxy que los descarte.
+- Se suma, hasta resolver H-141: monitorear `process_open_fds` y `go_goroutines` del gateway, y reiniciarlo si crecen con un upstream caído.

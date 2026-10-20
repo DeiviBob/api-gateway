@@ -4,6 +4,8 @@ package admin_test
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -225,11 +227,10 @@ func TestCA_23_2_RejectedWritesAreAudited(t *testing.T) {
 		})
 	}
 
-	// Reads and other errors are not rejected writes.
+	// Reads and paths that are no write endpoint are not audited (the other failed writes are, B-45).
 	for i, c := range []struct{ token, method, path, body string }{
 		{"", "GET", "/gateway/routes", ""},
 		{auditRegisterTok, "GET", "/gateway/audit", ""},
-		{auditAdminTok, "PATCH", "/gateway/routes/00000000-0000-0000-0000-000000000000/weight", `{"weight":1}`},
 		{"", "POST", "/gateway/nothing", ""},
 	} {
 		reqID := fmt.Sprintf("not-audited-%d", i)
@@ -371,5 +372,128 @@ func TestCA_23_5_RowsOutliveTheService(t *testing.T) {
 	got := e.page(t, auditAdminTok, "target=orders").Items
 	if len(got) != 2 || got[0].Action != "service.delete" || got[1].Action != "service.register" {
 		t.Errorf("rows after delete = %+v", got)
+	}
+}
+
+// B-44 (H-38): a target past the btree limit of audit_log_target_idx (~2.7 kB) made the INSERT fail and
+// left the write without a row (RN-14). It is cut to 128 characters, marked with "…".
+func TestCA_23_1_LongTargetIsCutAndAudited(t *testing.T) {
+	e := newAuditEnv(t)
+	// Random, so that Postgres cannot compress it under the limit (3000 "a" would fit).
+	b := make([]byte, 1500)
+	_, _ = rand.Read(b)
+	long := hex.EncodeToString(b)
+	want := long[:128] + "…"
+	for i, c := range []struct{ name, token string }{{"401 without token", ""}, {"403 readonly", auditReadonlyTok}} {
+		t.Run(c.name, func(t *testing.T) {
+			reqID := fmt.Sprintf("long-%d", i)
+			if w := e.send(t, c.token, reqID, "DELETE", "/gateway/services/"+long, ""); w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+				t.Fatalf("status %d %q", w.Code, w.Body.String())
+			}
+			items := e.byRequestID(t, reqID)
+			if len(items) != 1 || items[0].Target != want || items[0].Result != "denied" {
+				t.Fatalf("%d rows; want one denied row with the target cut to 128 characters and …", len(items))
+			}
+		})
+	}
+}
+
+// B-45 (H-38): a write that fails past authentication is audited too (RN-14): 4xx as denied, 5xx as error.
+func TestCA_23_1_FailedWritesAreAudited(t *testing.T) {
+	e := newAuditEnv(t)
+	e.mustSend(t, 201, "setup", "POST", "/gateway/register", `{"name":"orders","upstream_url":"http://orders:8000","auto_discover":false}`)
+	e.mustSend(t, 201, "setup-2", "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/r/{id}","allowed_methods":["GET"]}`)
+	noSpec := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }))
+	t.Cleanup(noSpec.Close)
+	missing := "00000000-0000-0000-0000-000000000000"
+	cases := []struct {
+		name, method, path, body string
+		status                   int
+		action, target, result   string
+	}{
+		{"404 route", "PATCH", "/gateway/routes/" + missing + "/weight", `{"weight":1}`, 404, "route.update_weight", missing, "denied"},
+		{"404 service", "DELETE", "/gateway/services/ghost", "", 404, "service.delete", "ghost", "denied"},
+		{"409 ambiguous", "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/r/{a}.{b}","allowed_methods":["GET"],"auth_type":"none"}`, 409, "route.create", "", "denied"},
+		{"413 body", "POST", "/gateway/routes", `{"service_name":"` + strings.Repeat("x", 1<<20) + `"}`, 413, "route.create", "", "denied"},
+		{"502 discovery", "POST", "/gateway/register", `{"name":"spec","upstream_url":"` + noSpec.URL + `"}`, 502, "service.register", "spec", "error"},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			reqID := fmt.Sprintf("failed-%d", i)
+			if w := e.send(t, auditAdminTok, reqID, c.method, c.path, c.body); w.Code != c.status {
+				t.Fatalf("status %d %q, want %d", w.Code, w.Body.String(), c.status)
+			}
+			items := e.byRequestID(t, reqID)
+			if len(items) != 1 {
+				t.Fatalf("%d rows; want 1", len(items))
+			}
+			if it := items[0]; it.Actor != "admin" || it.Action != c.action || it.Target != c.target || it.Result != c.result || !isNull(it.Before) || !isNull(it.After) {
+				t.Errorf("row = %+v", it)
+			}
+		})
+	}
+}
+
+// B-45, S-04: the 500 of a failed table rebuild already has its row, turned to error: no second one.
+func TestCA_18_9_RebuildFailureHasOneAuditRow(t *testing.T) {
+	pool := dbtest.Start(t)
+	ctx := context.Background()
+	reg := catalog.NewRegistry(pool, 1<<20)
+	f := false
+	if _, err := reg.Register(ctx, catalog.RegisterInput{Name: "orders", UpstreamURL: "http://orders:8000", AutoDiscover: &f}, "admin", "r"); err != nil {
+		t.Fatal(err)
+	}
+	rl := routing.NewReloader(func(ctx context.Context) (int64, []catalog.Route, error) { return catalog.LoadActive(ctx, pool) })
+	if err := rl.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := admin.NewHandler(admin.Deps{
+		Tokens: admin.Tokens{Admin: auditAdminTok}, Registry: reg, Tables: brokenReload{rl}, DB: pool,
+		Audit: audit.NewStore(pool), MaxBodyBytes: 1 << 20, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	e := auditEnv{h: h, pool: pool, reg: reg}
+	if w := e.send(t, auditAdminTok, "rebuild", "POST", "/gateway/routes", `{"service_name":"orders","path_pattern":"/orders"}`); w.Code != 500 {
+		t.Fatalf("%d %q", w.Code, w.Body.String())
+	}
+	var rows int
+	var result string
+	if err := pool.QueryRow(ctx, `SELECT count(*), min(result) FROM audit_log WHERE request_id = 'rebuild'`).Scan(&rows, &result); err != nil || rows != 1 || result != "error" {
+		t.Fatalf("%d rows, result %q (err %v); want the one turned to error", rows, result, err)
+	}
+}
+
+// B-46 (H-127): Postgres keeps neither NUL nor invalid UTF-8 in text, so such a target made the INSERT
+// fail: a client could try tokens with %00 in the path and leave no row (RN-14, CA-23.2). Controls and
+// invalid bytes are stored as U+FFFD, and a service name that cannot be stored is not found (404).
+func TestCA_23_1_UnstorableTargetIsAudited(t *testing.T) {
+	e := newAuditEnv(t)
+	long := strings.Repeat("ñ", 3000)
+	cases := []struct {
+		name, token, method, path, body string
+		status                          int
+		target, result                  string
+	}{
+		{"401 NUL", "", "DELETE", "/gateway/services/x%00y", "", 401, "x\uFFFDy", "denied"},
+		{"401 0xFF", "", "DELETE", "/gateway/services/x%FFy", "", 401, "x\uFFFDy", "denied"},
+		{"403 invalid UTF-8", auditReadonlyTok, "DELETE", "/gateway/services/x%C3%28", "", 403, "x\uFFFD(", "denied"},
+		{"401 newline", "", "POST", "/gateway/services/a%0Aadmin/deactivate", "", 401, "a\uFFFDadmin", "denied"},
+		{"400 register NUL name", auditRegisterTok, "POST", "/gateway/register", `{"name":"a\u0000b","upstream_url":"http://a:1"}`, 400, "a\uFFFDb", "denied"},
+		{"404 admin NUL", auditAdminTok, "DELETE", "/gateway/services/x%00y", "", 404, "x\uFFFDy", "denied"},
+		{"404 admin long", auditAdminTok, "DELETE", "/gateway/services/" + long, "", 404, strings.Repeat("ñ", 128) + "…", "denied"},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			reqID := fmt.Sprintf("unstorable-%d", i)
+			if w := e.send(t, c.token, reqID, c.method, c.path, c.body); w.Code != c.status {
+				t.Fatalf("status %d %q, want %d", w.Code, w.Body.String(), c.status)
+			}
+			items := e.byRequestID(t, reqID)
+			if len(items) != 1 {
+				t.Fatalf("%d rows; want 1", len(items))
+			}
+			if items[0].Target != c.target || items[0].Result != c.result {
+				t.Errorf("target %q, result %q; want %q, %q", items[0].Target, items[0].Result, c.target, c.result)
+			}
+		})
 	}
 }

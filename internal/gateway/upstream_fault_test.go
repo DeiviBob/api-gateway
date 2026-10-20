@@ -37,6 +37,7 @@ func (b *lateBody) Read(p []byte) (int, error) {
 type readingUpstream struct{ d time.Duration }
 
 func (u readingUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	traceConn(req)
 	if req.Body != nil {
 		if _, err := io.ReadAll(req.Body); err != nil {
 			return nil, err
@@ -159,6 +160,7 @@ func TestC12_DeadlineOnASingleAttemptHasNoResult(t *testing.T) {
 type slowBodyUpstream struct{ d time.Duration }
 
 func (u slowBodyUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	traceConn(req)
 	return &http.Response{
 		StatusCode: http.StatusOK, Header: http.Header{}, Request: req,
 		Body: io.NopCloser(&ctxBody{req: req, d: u.d}),

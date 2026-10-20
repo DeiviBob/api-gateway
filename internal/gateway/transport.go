@@ -39,6 +39,7 @@ var (
 	errCircuitOpen = errors.New("circuit open")
 	errExhausted   = errors.New("upstream attempts exhausted")
 	errLocal       = errors.New("request refused before connecting") // by net/http itself (B-42)
+	errConnect     = errors.New("connect timeout")                   // timeout_ms ran out before a connection (B-43)
 )
 
 // What ErrorHandler turns into 400 `invalid request body` and 408 `request timeout`: the client's body
@@ -221,6 +222,8 @@ func failReason(resp *http.Response, err error) string {
 		return obs.Reason5xx
 	case err == nil:
 		return ""
+	case errors.Is(err, errConnect):
+		return obs.ReasonConnection
 	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):
 		return obs.ReasonTimeout
 	}
@@ -284,8 +287,11 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 	spanCtx, span := startSpan(req.Context(), "upstream", trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("gateway.instance", inst)))
 	ctx, cancel := context.WithCancel(spanCtx)
-	var asked atomic.Bool // the transport asked for a connection: what fails from there is the upstream's
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GetConn: func(string) { asked.Store(true) }})
+	var asked, connected atomic.Bool // the transport asked for a connection: what fails from there is the upstream's
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { asked.Store(true) },
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
 	timeout := headerTimeout{d: attemptTimeout(r), cancel: cancel}
 	timeout.start() // connecting is the upstream's part too (B-40)
 	out := req.Clone(ctx)
@@ -308,9 +314,14 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 			_ = resp.Body.Close()
 			resp = nil
 		}
-		if err == nil || errors.Is(err, context.Canceled) {
+		switch {
+		case !connected.Load(): // a timed out connection is a connection error (CA-13.7, CA-29.4)
+			err = fmt.Errorf("upstream %s: %w: %w", inst, errConnect, context.DeadlineExceeded)
+		case err == nil || errors.Is(err, context.Canceled):
 			err = fmt.Errorf("upstream %s: %w", inst, context.DeadlineExceeded)
 		}
+	} else if err != nil && asked.Load() && !connected.Load() && req.Context().Err() == nil {
+		err = fmt.Errorf("%w: %w", errConnect, err) // the transport's own dial or TLS error, timeouts included (B-47)
 	}
 	if err == nil {
 		span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))

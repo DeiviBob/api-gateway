@@ -91,6 +91,13 @@ func TestCA_14_7_BreakerSharedByTheServiceRoutes(t *testing.T) {
 	})
 }
 
+// tlsTimeout is the error net/http gives when its TLSHandshakeTimeout runs out: a net.Error timeout.
+type tlsTimeout struct{}
+
+func (tlsTimeout) Error() string   { return "net/http: TLS handshake timeout" }
+func (tlsTimeout) Timeout() bool   { return true }
+func (tlsTimeout) Temporary() bool { return true }
+
 func TestCA_29_4_UpstreamErrorReasons(t *testing.T) {
 	cases := []struct {
 		reason string
@@ -101,6 +108,9 @@ func TestCA_29_4_UpstreamErrorReasons(t *testing.T) {
 	}{
 		{"timeout", &fakeUpstream{block: true}, func(r *catalog.Route) { r.TimeoutMS = 50 }, Options{}, http.StatusBadGateway},
 		{"connection", &fakeUpstream{answer: always(0)}, nil, Options{}, http.StatusBadGateway},
+		// B-47 (H-131): timeout_ms or the transport's own timeout before a connection is a connection error.
+		{"connection", &fakeUpstream{block: true, noConn: true}, func(r *catalog.Route) { r.TimeoutMS = 50 }, Options{}, http.StatusBadGateway},
+		{"connection", &fakeUpstream{noConn: true, err: tlsTimeout{}}, nil, Options{}, http.StatusBadGateway},
 		{"5xx", &fakeUpstream{answer: always(500)}, nil, Options{}, http.StatusInternalServerError},
 		{"deadline", &fakeUpstream{block: true}, nil, Options{RequestDeadline: 100 * time.Millisecond}, http.StatusGatewayTimeout},
 		{"circuit_open", &fakeUpstream{answer: always(200)}, func(r *catalog.Route) { r.CBMaxFailures = 1 }, Options{}, http.StatusServiceUnavailable},
@@ -263,6 +273,7 @@ func (r *trickleReader) Read(p []byte) (int, error) {
 type stallingUpstream struct{}
 
 func (stallingUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	traceConn(req)
 	if req.Body != nil {
 		_, _ = req.Body.Read(make([]byte, 1))
 	}
@@ -273,6 +284,11 @@ func (stallingUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
 type bodyUpstream struct{ read, answer bool }
 
 func (u bodyUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	if u.read {
+		traceConn(req)
+	} else {
+		askConn(req) // a body never read is a connection that never came (B-40)
+	}
 	done := make(chan error, 1)
 	switch {
 	case u.read && req.Body == nil: // ReverseProxy drops an empty body
@@ -379,6 +395,7 @@ func TestCA_14_5_SlowClientBodyIsNotAFailure(t *testing.T) {
 type upstreamCalls struct{ posts, others *atomic.Int32 }
 
 func (u upstreamCalls) RoundTrip(req *http.Request) (*http.Response, error) {
+	traceConn(req)
 	if req.Method != http.MethodPost {
 		u.others.Add(1)
 		<-req.Context().Done()
@@ -396,6 +413,7 @@ type postsUpstream struct {
 }
 
 func (u postsUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	traceConn(req)
 	if req.Method == http.MethodPost {
 		u.posts.Add(1)
 		b, _ := io.ReadAll(req.Body)
@@ -475,6 +493,7 @@ func TestCA_14_2_AbandonedRequestDoesNotFreeAProbeStillInFlight(t *testing.T) {
 type hungUpstream struct{ calls *atomic.Int32 }
 
 func (u hungUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	askConn(req)
 	u.calls.Add(1)
 	<-req.Context().Done()
 	return nil, req.Context().Err()

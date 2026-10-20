@@ -112,6 +112,10 @@ func TestCA_13_1_ConnectTimeoutIsRetriedWithABody(t *testing.T) {
 			if code != http.StatusBadGateway || took > 2*time.Second || accepted.Load() != 3 {
 				t.Fatalf("%d after %v with %d connections; want 502 after 3 attempts of 100 ms", code, took, accepted.Load())
 			}
+			if out := scrape(t, e.metrics); !strings.Contains(out, `gateway_upstream_errors_total{reason="connection",service="svc"} 3`) ||
+				strings.Contains(out, `reason="timeout"`) {
+				t.Fatalf("a connect timeout is a connection error (CA-13.7, CA-29.4):\n%s", grep(out, "gateway_upstream_errors_total"))
+			}
 			if !e.ejector.Ejected(inst) {
 				req() // 6 attempts: past the 5 errors of CA-03.2
 			}
@@ -304,6 +308,96 @@ func TestCA_13_7_RealTransportTimesTheHeadersFromTheEndOfTheBody(t *testing.T) {
 			if code != http.StatusBadGateway || took > time.Second {
 				t.Fatalf("%d after %v; want 502 after timeout_ms", code, took)
 			}
+			if out := scrape(t, e.metrics); !strings.Contains(out, `gateway_upstream_errors_total{reason="timeout",service="svc"} 1`) ||
+				strings.Contains(out, `reason="connection"`) {
+				t.Fatalf("headers that do not come are a timeout, not a connection error (CA-29.4):\n%s", grep(out, "gateway_upstream_errors_total"))
+			}
+		})
+	}
+}
+
+// noContinue is an upstream that ignores Expect: 100-continue, as RFC 9110 §10.1.1 allows: it waits for
+// the body and answers 200 at once. It counts the requests.
+func noContinue(t *testing.T) (string, *atomic.Int32) {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var n atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				for {
+					req, err := http.ReadRequest(br)
+					if err != nil {
+						return
+					}
+					_, _ = io.Copy(io.Discard, req.Body)
+					n.Add(1)
+					_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+				}
+			}()
+		}
+	}()
+	return "http://" + ln.Addr().String(), &n
+}
+
+// B-43, H-118: a client's Expect: 100-continue is no failure of a healthy upstream. Waiting for a 100
+// the upstream never sends is not connecting, and the body is not sent yet (CA-13.7, CA-14.5, S-41).
+// The client goes through the gateway's public server, which answers it the 100.
+func TestCA_13_7_ExpectContinueWaitIsNotTheUpstreamsFailure(t *testing.T) {
+	silent, silentHits := noContinue(t)
+	var goHits atomic.Int32
+	goUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(50 * time.Millisecond) // the 100 goes out when the handler reads the body
+		_, _ = io.Copy(io.Discard, r.Body)
+		goHits.Add(1)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	t.Cleanup(goUp.Close)
+	for _, c := range []struct {
+		name string
+		inst string
+		hits *atomic.Int32
+	}{{"no 100", silent, silentHits}, {"100 on reading", goUp.URL, &goHits}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newRealNet(t, 5*time.Second, realRoute(2, 300, c.inst))
+			pub := httptest.NewServer(e.h)
+			t.Cleanup(pub.Close)
+			client := &http.Client{Transport: &http.Transport{ExpectContinueTimeout: 2 * time.Second}}
+			t.Cleanup(client.CloseIdleConnections)
+			for i := range 6 { // past cb_max_failures (5)
+				req, err := http.NewRequestWithContext(t.Context(), "PUT", pub.URL+"/a", strings.NewReader("0123456789"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Expect", "100-continue")
+				start := time.Now()
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusOK || string(b) != "ok" || time.Since(start) > time.Second {
+					t.Fatalf("request %d: %d %q after %v; want 200 from the healthy upstream", i, resp.StatusCode, b, time.Since(start))
+				}
+			}
+			if c.hits.Load() != 6 || e.breakers.State("s1") != resilience.Closed || e.ejector.Ejected(c.inst) {
+				t.Fatalf("%d requests at the upstream, breaker %v, ejected %v; want 6 (one per PUT), closed, in rotation",
+					c.hits.Load(), e.breakers.State("s1"), e.ejector.Ejected(c.inst))
+			}
+			if out := scrape(t, e.metrics); strings.Contains(out, "gateway_upstream_errors_total{") {
+				t.Fatalf("upstream errors counted:\n%s", grep(out, "gateway_upstream_errors_total"))
+			}
 		})
 	}
 }
@@ -437,5 +531,79 @@ func TestCA_13_6_NoAttemptWithExactlyNothingLeft(t *testing.T) {
 	}
 	if out := scrape(t, m); !strings.Contains(out, `gateway_upstream_errors_total{reason="deadline",service="svc"} 50`) {
 		t.Fatalf("deadline not counted:\n%s", grep(out, "gateway_upstream_errors_total"))
+	}
+}
+
+// B-43, A3 of H-125: only a route with InjectUserHeaders sends the identity in a header, so any other
+// route takes a valid token whatever its claims carry (CA-11.2).
+func TestCA_11_2_NoInjectUserHeadersAcceptsAnyIdentity(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	t.Cleanup(up.Close)
+	reg := auth.NewRegistry()
+	reg.Register(auth.JWT, auth.NewJWT(auth.JWTConfig{Secret: secret}))
+	route := realRoute(0, 1000, up.URL)
+	route.AuthType, route.Filters = auth.JWT, json.RawMessage(`[]`)
+	h, _ := newHandlerOpts(t, Options{Auth: reg}, route)
+	s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": "ana\nx", "scopes": []string{"read\r"}, "exp": time.Now().Add(time.Hour).Unix(),
+	}).SignedString(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := do(h, "GET", "/a", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+s) }); w.Code != http.StatusOK || hits.Load() != 1 {
+		t.Fatalf("%d with %d requests at the upstream; want 200 from it: the identity goes in no header", w.Code, hits.Load())
+	}
+}
+
+// B-43, M1 of H-125: a request the transport refuses before connecting is refused the same way on every
+// attempt, so it is not retried and counts in no upstream metric (RN-11, CA-29.4).
+func TestRN_11_LocalErrorWithRetriesIsNotRetried(t *testing.T) {
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	t.Cleanup(up.Close)
+	m := obs.NewMetrics(nil)
+	breakers, ejector := resilience.NewBreakers(time.Now), resilience.NewEjector(time.Now)
+	tr := newRoundTripper(Options{RequestDeadline: 2 * time.Second, Breakers: breakers, Ejector: ejector, Metrics: m})
+	r := realRoute(2, 100, up.URL)
+	r.ServiceActive = true
+	route := routing.NewTable(1, []catalog.Route{r}).Entries()[0]
+	for range 5 {
+		req := httptest.NewRequestWithContext(context.WithValue(t.Context(), matchKey{}, match{route: &route}), "GET", "/a", nil)
+		req.Header.Set("X-Bad", "a\nb")
+		start := time.Now()
+		resp, err := tr.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			t.Fatal("no error")
+		}
+		if time.Since(start) > 50*time.Millisecond { // a retry waits its backoff first
+			t.Fatalf("took %v: the local error was retried", time.Since(start))
+		}
+	}
+	out := scrape(t, m)
+	if hits.Load() != 0 || strings.Contains(out, "gateway_upstream_errors_total{") || strings.Contains(out, "gateway_retries_total{") {
+		t.Fatalf("%d requests at the upstream; local error counted:\n%s\n%s", hits.Load(),
+			grep(out, "gateway_upstream_errors_total"), grep(out, "gateway_retries_total"))
+	}
+	if breakers.State("s1") != resilience.Closed || ejector.Ejected(up.URL) {
+		t.Fatalf("breaker %v, ejected %v; want closed, in rotation", breakers.State("s1"), ejector.Ejected(up.URL))
+	}
+}
+
+// B-47 (H-131): the pool inherited DefaultTransport's 10 s TLSHandshakeTimeout, so with a timeout_ms past
+// it a hanging handshake was cut at 10 s by net/http, as a timeout. timeout_ms is the one limit, and its
+// end before a connection is a connection error (CA-13.7, CA-29.4). Real time: it takes timeout_ms.
+func TestCA_29_4_HandshakePastTenSecondsIsAConnectionError(t *testing.T) {
+	t.Parallel()
+	inst, _ := hangingTLS(t)
+	e := newRealNet(t, 15*time.Second, realRoute(0, 10500, inst))
+	code, took := timed(func() int { return do(e.h, "GET", "/a").Code })
+	if code != http.StatusBadGateway || took < 10400*time.Millisecond || took > 12*time.Second {
+		t.Fatalf("%d after %v; want 502 at timeout_ms (10.5 s)", code, took)
+	}
+	if out := scrape(t, e.metrics); !strings.Contains(out, `gateway_upstream_errors_total{reason="connection",service="svc"} 1`) {
+		t.Fatalf("a hanging handshake is a connection error:\n%s", grep(out, "gateway_upstream_errors_total"))
 	}
 }
