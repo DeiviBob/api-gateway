@@ -167,7 +167,16 @@ Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confi
 - **Medio, nuevo:** H-125 (A3 y M1 sin test), propuesto para la v1.0 con H-118.
 - **Para la v1.1 (propuesta):** H-119 a H-124 y H-126.
 
-**Propuesta para volver a APTO** (pendiente de decisión del usuario): B-43 en la v1.0 para H-118, con el test con el pool real y un upstream que no manda 100 (y otro con un upstream Go que lo manda al leer el body), más los tests de H-125. Después, una nueva `/verificar`.
+**Plan decidido por el usuario:**
+
+| Hallazgo | Severidad | Decisión |
+|---|---|---|
+| H-118 | Alto (❌ de CA-13.7 y CA-14.5) | B-43 (v1.0) |
+| H-125 | Medio | Tests dentro de B-43 |
+| H-126: `reason` del timeout de conexión | Bajo | Dentro de B-43: `reason="connection"`, como dice CA-13.7; `timeout` queda para los headers que no llegan |
+| H-119 a H-124 y el resto de H-126 | Bajo | v1.1 |
+
+Para volver a APTO: B-43 hecha y una nueva `/verificar`.
 
 **Condiciones de entrega** (si se entregara así):
 - Siguen: revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a); el requisito de S-39 (upstreams con el override de método desactivado, H-89); revisar a mano las duplicadas de antes de C-08 con `pinned_fields` antes de re-registrar (H-97).

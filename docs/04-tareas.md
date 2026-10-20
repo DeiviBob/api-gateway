@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 2.2 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v2.2 · 03-arquitectura.md v2.2
 
-**Progreso:** 119 / 136 tareas (T y B)
+**Progreso:** 119 / 137 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -742,6 +742,19 @@ Bugs `B-xx` registrados por `/arreglar`.
 
 - [x] **B-42** — Un error local del transport contaba como falla del upstream: un claim con un carácter de control abría el circuito y expulsaba instancias sanas (H-111 de la vigésima verificación, CA-11.2, RN-09, RN-11, CA-03.2) · causa: `InjectUserHeaders` ponía `sub` y los scopes sin `validHeader`; `http.Transport` rechazaba el header antes de pedir conexión, y `outcome` (`err != nil` → `Failure`) y `report` lo contaban contra el servicio y la instancia · reproducido: `TestCA_11_1_IdentityThatCannotBeAHeaderIs401` (502 en vez de 401) y `TestRN_11_TransportErrorsBeforeConnectingHaveNoResult/invalid_header` (circuito abierto e instancia expulsada) · arreglo: `authenticate` responde 401 `invalid token` sin llamar al upstream si la ruta tiene `InjectUserHeaders` y la identidad no puede ir en un header (`sendable`). En `attempt`, un error del transport antes de `GetConn` (de `httptrace`) que no sea del cliente ni de un contexto se envuelve en `errLocal`: no se reintenta, no se cuenta en métricas ni se reporta a la expulsión pasiva, y `outcome` da `Abandoned`. Supuestos: 401 `invalid token` (la spec no fijaba el status; anotado en CA-11.2 como detalle) y el 502 de siempre para `errLocal`. `fakeUpstream` llama a `GetConn` como lo hace net/http. CA-11.2 y D-27 corregidos como detalle · test: `internal/gateway/realnet_test.go`, con el pool real contra `httptest.Server`: `TestCA_11_1_IdentityThatCannotBeAHeaderIs401` (JWT HS256 real con `\n` en `sub`, `\r` en `scopes` y `\x00` en `scope`: 401 ×10 cada uno, 0 requests al upstream, circuito cerrado e instancia en rotación; con tab, 200), `TestRN_11_TransportErrorsBeforeConnectingHaveNoResult` (por tabla: conexión rechazada y timeout de conexión abren y expulsan; header inválido, ni una cosa ni la otra) y `TestCA_13_6_NoAttemptWithExactlyNothingLeft` (M7 y M23 de H-112: con `Options.Now` y un rate limiter que gasta justo el plazo, 50 requests dan 504 sin abrir ninguna conexión al upstream y con `reason="deadline"` 50; con M7 se abren de 4 a 12 conexiones). Mutaciones en rojo: M7, M23, sin `sendable`, sin `errLocal` y sin `errLocal` en `outcome`
 
+- [ ] **B-43** — Con `Expect: 100-continue`, un upstream sano falla: la espera del `100 Continue` cuenta en `timeout_ms` · S · causa: `Rewrite` reenvía `Expect` (no es hop-by-hop), el transport manda los headers y espera el 100 hasta `ExpectContinueTimeout` (1 s, de `DefaultTransport.Clone()`) antes de leer el body, y B-40 arranca el timer al empezar el intento y lo pausa recién en la primera lectura del body (H-118 de la vigesimoprimera verificación, regresión de B-40; CA-13.7, CA-14.5, RN-11, S-41, CA-03.2) · reproducido: compose con un upstream que no manda 100 (`scratchpad/v21/manual/nocontinue.py`), `retry_count` 2 y `timeout_ms` 300: 5 `PUT` con `Expect` dan 502 a 1,06 s, abren el circuito y el upstream procesa los 15 intentos; en proceso, `TestRev_ExpectContinueIsNotTheUpstreamsFailure` y `TestProbe_ExpectContinueWaitIsNotTimeout` (rojos en HEAD, verdes en `acf0add`)
+  - Qué: que la espera del 100 no cuente en `timeout_ms` ni sea falla del upstream. Opción preferida: `pr.Out.Header.Del("Expect")` en `Rewrite` (como nginx; el server del gateway ya le contesta 100 al cliente cuando el transport lee el body, y con el body leído el upstream no necesita el header). Alternativa, si se elige conservarlo: pausar el timer en `httptrace.WroteHeaders` cuando la request lleva `Expect`.
+  - Qué (H-126, decidido por el usuario): el timeout de conexión (dial y handshake TLS) sube `gateway_upstream_errors_total{reason="connection"}`, como dice CA-13.7 ("un timeout de conexión es un error de conexión"); `reason="timeout"` queda para los headers que no llegan dentro de `timeout_ms` desde el fin del body. Hoy `failReason` da `timeout` para los dos.
+  - Docs: CA-29.4, D-27 y el README, si nombran el `reason` del timeout de conexión, como corrección de detalle con su historial.
+  - Tests: con el `http.Transport` real (el pool de RNF-10) contra un servidor de verdad, sin RoundTrippers falsos (regla de la vigésima verificación).
+    - `TestCA_13_7_ExpectContinueWaitIsNotTheUpstreamsFailure`: upstream HTTP/1.1 que no manda 100 y contesta 200 al recibir el body; `PUT` con `Expect: 100-continue`, `timeout_ms` 300, `retry_count` 2 y `cb_max_failures` 5: 6 requests dan 200, circuito cerrado, instancia en rotación, una sola request por `PUT` en el upstream. Base: `scratchpad/v21/tests/probe/probe_test.go` y `scratchpad/v21/revisor/expect_test.go`.
+    - Lo mismo con un upstream Go (`httptest.Server`) que manda el 100 recién cuando el handler lee el body: 200.
+    - H-125 (A3): `TestCA_11_2_NoInjectUserHeadersAcceptsAnyIdentity`: JWT con `sub: "ana\nx"` en una ruta sin `InjectUserHeaders` → 200 (base: `TestProbe_NoInjectUserHeadersAcceptsAnyIdentity`).
+    - H-125 (M1): `TestRN_11_LocalErrorWithRetriesIsNotRetried`: header inválido con `retry_count` 2 y métricas: un solo intento, sin `gateway_upstream_errors_total` ni `gateway_retries_total` (base: `TestProbe_LocalErrorWithRetriesIsNotRetried`).
+    - H-126: en `TestCA_13_1_ConnectTimeoutIsRetriedWithABody`, `reason="connection"` por cada intento; en un test de headers que no llegan, `reason="timeout"`.
+  - Cubre: CA-13.7, CA-14.5, RN-11, CA-03.2, CA-11.2, CA-29.4 · `docs/05-verificacion.md` (H-118, H-125 y la decisión de H-126)
+  - Archivos: `internal/gateway/proxy.go`, `transport.go`, tests en `internal/gateway/`; `docs/02-spec.md`, `docs/03-arquitectura.md` y `README.md` si corresponde
+  - Hecho cuando: los tests de arriba en verde, rojos sin el arreglo (y A3 y M1 mueren), y tests, lint y build en verde.
 
 ## Fase 8 · Refinamiento
 Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan en la matriz de `docs/05-verificacion.md`.
@@ -758,6 +771,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 - Decimoctava verificación: B-34 a B-37 confirmadas (B-36 y B-37 contra el compose); se levantan las condiciones de `post` en minúsculas y del semiabierto retenido por POST lentos. H-89 queda como riesgo aceptado en S-39 (decidido por el usuario): la condición de los upstreams con override de método activo sigue y lo cubre. Se suma, hasta T-91 (C-10, H-95 y H-96): un servicio que solo recibe bodies chunked o de más de 1 MB no sale de Open sin una request sin body (por ejemplo, un `GET` a mano). Antes de re-registrar, revisar a mano las duplicadas de antes de C-08 con `pinned_fields` (H-97). H-97, H-98 y H-99 van a la v1.1.
 - Decimonovena verificación: T-91 y T-93 confirmadas contra el compose; se levanta la condición del servicio que solo recibe bodies en streaming. Se suma, hasta T-94 (C-12, H-100): rate limit en las rutas `none` con body de los servicios críticos y `timeout_ms` holgado respecto de la latencia del upstream. Siguen las de H-94 a, S-39 (H-89) y H-97. B-38 (H-101) y B-39 (H-102) van a la v1.0. Los Bajos (H-103, H-104, H-106, H-107 en el código, H-108) y el resto de H-105 van a la v1.1.
 - Vigésima verificación: B-38, B-39 y T-94 confirmadas contra el compose; se levanta la condición de la decimonovena (rate limit en las rutas `none` con body y `timeout_ms` holgado). Se suma, hasta B-40 (H-109): `health_fail_threshold` bajo en los servicios con POST/PUT críticos, porque el health poller es lo único que saca de rotación una instancia que no acepta conexiones. Siguen las de H-94 a, S-39 (H-89) y H-97. B-40 (H-109, H-113), B-41 (H-110) y B-42 (H-111) van a la v1.0, con los tests de H-112 (M3, M7, M11, M12, M23 y el transport real). Los Bajos (H-114 a H-117 y el resto de H-112: M22, la aserción del ejector en `breaker_test.go:347`, los 3 intentos de `TestC12_HangingUpstreamOpensWithTheDefaults`, la línea `request` en el camino de B-39 y la red real de `TestC10_T11_RefusedConnection…`) van a la v1.1.
+- Vigesimoprimera verificación: B-40, B-41 y B-42 confirmadas (B-40 y B-42 contra el compose); se levanta la condición de la vigésima (`health_fail_threshold` bajo). Se suma, hasta B-43 (H-118): no exponer a internet rutas con body y `timeout_ms` < 1000 delante de upstreams que no mandan `100 Continue`, salvo que un proxy delante del gateway quite `Expect`. Siguen las de H-94 a, S-39 (H-89) y H-97. B-43 (H-118, H-125 y el `reason` de H-126) va a la v1.0; H-119 a H-124 y el resto de H-126 van a la v1.1.
 
 - [x] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
@@ -982,7 +996,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-01.12, CA-01.13 | T-84 |
 | CA-02.1 – CA-02.5 | T-15 (CA-02.1 también T-83 y T-84) |
 | CA-03.1, 03.3, 03.4, 03.5 | T-38 |
-| CA-03.2 | T-37, T-38, B-40, B-42 |
+| CA-03.2 | T-37, T-38, B-40, B-42, B-43 |
 | CA-03.6, 03.7 | T-42 |
 | CA-04.1 – CA-04.7 | T-12 |
 | CA-05.1 – CA-05.6 | T-43 |
@@ -995,18 +1009,18 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-08.2, 08.3, 08.7 | T-28 (CA-08.5 con JWKS también T-28) |
 | CA-09.1 – CA-09.9 | T-31 |
 | CA-10.1 – CA-10.5 | T-25 |
-| CA-11.1 – CA-11.4 | T-26 (CA-11.1 también B-42) |
+| CA-11.1 – CA-11.4 | T-26 (CA-11.2 también B-42 y B-43) |
 | CA-12.1, 12.2, 12.3 | T-34 |
 | CA-12.5 | T-34, T-35 |
 | CA-12.4, 12.6, 12.7, 12.8 | T-35 |
 | CA-13.1 – CA-13.5, 13.9, 13.10 | T-39 (CA-13.1 también T-94 y B-40) |
 | CA-13.6 | T-39, T-91 (C-10), B-38, T-94 (C-12), B-42 |
-| CA-13.7 | T-38, T-94 (C-12), B-40, B-41 |
+| CA-13.7 | T-38, T-94 (C-12), B-40, B-41, B-43 |
 | CA-13.8 | T-37, T-39 |
 | CA-14.1 | T-36, T-40, T-91, B-39 |
 | CA-14.2, 14.3, 14.4 | T-36, T-91 (C-10) |
 | CA-14.6 | T-36 |
-| CA-14.5 | T-40, T-91, T-94 (C-12), B-40, B-41, B-42 |
+| CA-14.5 | T-40, T-91, T-94 (C-12), B-40, B-41, B-42, B-43 |
 | CA-14.7 | T-40 |
 | CA-15.1, 15.2, 15.5, 15.7, 15.8 | T-41 |
 | CA-15.3, 15.4, 15.6 | T-42 |
@@ -1047,7 +1061,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-28.4 | T-07 |
 | CA-28.5 | T-43, T-45 |
 | CA-29.1, 29.2, 29.3, 29.6 | T-33 |
-| CA-29.4 | T-40 |
+| CA-29.4 | T-40, B-43 |
 | CA-29.5 | T-40, T-42 |
 | CA-30.1 – CA-30.4 | T-48 |
 | CA-31.1 – CA-31.4 | T-46 |
@@ -1107,3 +1121,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 2.1 | 2026-10-19 | C-11: referencias a spec y arquitectura v2.1; se agrega T-93 (400 ante `X-Original-URL` y `X-Rewrite-URL`, v1.0); cobertura de CA-07.7; se corrige el progreso. |
 | 2.2 | 2026-10-19 | Decimonovena `/verificar` (NO APTO por H-100 y CA-13.6) y C-12: referencias a spec y arquitectura v2.2; se agregan B-38 (H-101), B-39 (H-102) y T-94 (falla atribuible al upstream, v1.0); los Bajos van a la v1.1; nueva condición de entrega; cobertura de CA-13.x, CA-14.1 y CA-14.5; se corrige el progreso. |
 | 2.2 | 2026-10-20 | Detalle: vigésima `/verificar` (NO APTO por H-109, CA-13.1 y CA-13.7): se agregan B-40 (H-109: la conexión cuenta en `timeout_ms` y su timeout es falla, decidido por el usuario), B-41 (H-110) y B-42 (H-111) para la v1.0, con los tests de H-112 y la regla de usuario de probarlas con el transport real contra un servidor de verdad; nueva condición de entrega; los Bajos van a la v1.1; cobertura de CA-13.x; se corrige el progreso. |
+| 2.2 | 2026-10-20 | Detalle: vigesimoprimera `/verificar` (NO APTO por H-118, CA-13.7 y CA-14.5): se agrega B-43 (H-118, con los tests de H-125 y el `reason="connection"` del timeout de conexión de H-126, decidido por el usuario) para la v1.0; nueva condición de entrega; H-119 a H-124 y el resto de H-126 van a la v1.1; se corrige el progreso. |
