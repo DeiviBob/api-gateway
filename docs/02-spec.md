@@ -1,6 +1,6 @@
 # Especificación — API Gateway
 
-> Estado: APROBADO | Versión: 2.2 | Fecha: 2026-10-19
+> Estado: APROBADO | Versión: 2.3 | Fecha: 2026-10-20
 > Basada en: 01-relevamiento.md v1.0 · Fuente: `docs/fuente/especificacion-api-gateway.md` (cita como "fuente §n")
 
 ## 1. Resumen
@@ -115,7 +115,11 @@ Origen: Pipeline Proxy (fuente §4.8, §6.4) · Prioridad: Debe
 - **CA-04.2** — Dado que el path resultante queda vacío, cuando se reenvía, entonces se envía `/`.
 - **CA-04.3** — Dado `strip_prefix = false`, cuando se reenvía, entonces el path va completo.
 - **CA-04.4** — Dado un servicio sin `public_prefix`, o un path que no empieza con él, cuando se reenvía con `strip_prefix = true`, entonces el path va sin cambios.
-- **CA-04.5** — Dado cualquier request, cuando se reenvía, entonces lleva `X-Forwarded-For` (IP del cliente agregada a la cadena existente), `X-Forwarded-Host` (= `Host` recibido) y `X-Forwarded-Proto`, y no lleva headers hop-by-hop en ninguna dirección (salvo la excepción gRPC, CA-41.3).
+- **CA-04.5** — Dado cualquier request, cuando se reenvía, entonces lleva `X-Forwarded-Host` (= `Host` recibido), `X-Forwarded-Proto` (CA-04.6) y estos, que fija el gateway (C-13), y no lleva headers hop-by-hop en ninguna dirección (salvo la excepción gRPC, CA-41.3):
+  - `X-Forwarded-For`: desde una IP de `TRUSTED_PROXIES`, la cadena recibida con el peer agregado; desde cualquier otra, solo el peer.
+  - `X-Real-IP`: la IP del cliente, resuelta como en el rate limit (CA-12.7), con o sin proxy confiable.
+  - `X-Forwarded-Prefix`: el `public_prefix` del servicio si la ruta tiene `strip_prefix` y el path empezaba con él; si no, no se manda. Con o sin proxy confiable.
+- **CA-04.8** — *Seguridad.* Dado un request con `X-Real-IP`, `X-Forwarded-Prefix`, `X-Forwarded-For`, `X-Forwarded-Port`, `X-Forwarded-Ssl`, `X-Forwarded-Scheme`, `X-Forwarded-Server` o `True-Client-IP`, en cualquier grafía (mayúsculas, minúsculas o con `_`), entonces el upstream no recibe el valor del cliente, salvo la cadena de `X-Forwarded-For` y los `X-Forwarded-Port`, `-Ssl`, `-Scheme`, `-Server` y `True-Client-IP` que vienen de una IP de `TRUSTED_PROXIES`, que se conservan (C-13, H-129, H-130). Ejemplo: desde un peer no confiable, `X-Forwarded-For: 6.6.6.6`, `X-Real-IP: 6.6.6.6` y `X-Forwarded-Prefix: //evil.example` llegan como `<peer>`, `<peer>` y sin prefijo.
 - **CA-04.6** — Dado `X-Forwarded-Proto` entrante con valor `http` o `https` desde una IP de `TRUSTED_PROXIES`, entonces se conserva; en cualquier otro caso se envía `http`.
 - **CA-04.7** — Dado una respuesta del upstream, cuando vuelve al cliente, entonces conserva status, headers (menos hop-by-hop y `Access-Control-*`) y body sin modificar.
 
@@ -707,7 +711,7 @@ No hay interfaz gráfica. Puntos de entrada:
 | S-03 | `created_at` en rutas para desempatar cuando la suma de pesos es 0. | CA-02.3 |
 | S-04 | Fallo de reconstrucción tras guardar: 500 `table rebuild failed`, el cambio queda, reintento por la recarga de respaldo, auditoría `error`. Fallo de base: 500 `internal error`, sin cambios. | CA-18.9 |
 | S-05 | `CORS_ALLOW_HEADERS` (opcional, separada por coma) se suma a los headers fijos. | CA-06.3 |
-| S-06 | `X-Forwarded-Proto` entrante se respeta solo desde `TRUSTED_PROXIES`; si no, `http`. `X-Forwarded-Host` = `Host` recibido. Las grafías con `_` de `Forwarded`, `X-Forwarded-For`, `-Host` y `-Proto` que manda el cliente no llegan al upstream (B-48). | CA-04.6 |
+| S-06 | `X-Forwarded-Proto` entrante se respeta solo desde `TRUSTED_PROXIES`; si no, `http`. `X-Forwarded-Host` = `Host` recibido. Las grafías con `_` de `Forwarded`, `X-Forwarded-For`, `-Host` y `-Proto` que manda el cliente no llegan al upstream (B-48). Los demás headers de reenvío y de IP del cliente, como dice CA-04.8 (C-13). **Riesgo aceptado:** un upstream que lea la primera IP de `X-Forwarded-For` detrás de un proxy que no está en `TRUSTED_PROXIES` ve la IP de ese proxy. En Kubernetes, `TRUSTED_PROXIES` lleva el CIDR del Ingress o del balanceador que está delante del gateway: si no, la IP de la conexión es la del Ingress para todos los clientes, y el rate limit por IP (CA-12.7) y los upstreams (`X-Forwarded-For`, `X-Real-IP`) ven a todos con la misma IP. | CA-04.5, CA-04.6, CA-04.8 |
 | S-07 | JWKS caído: se usan las claves anteriores; sin claves nunca descargadas, 401 `unauthorized: invalid token`. Timeout de descarga 5 s. No afecta arranque ni `/readyz`. | CA-08.7 |
 | S-08 | Redis caído al arrancar: arranca degradado, reintenta en segundo plano, `/readyz` 200. Los avisos van por PostgreSQL (arquitectura D-05), así que la propagación no depende de Redis. | CA-26.2 |
 | S-09 | Sin Redis el poller no corre y el balanceo usa el último estado leído; sin dato, la instancia se considera sana. | CA-15.8 |
@@ -785,3 +789,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 2.2 | 2026-10-20 | Detalle (B-42, H-111): en CA-11.2, una identidad que no puede ir en un header da 401 `invalid token` sin llamar al upstream. |
 | 2.2 | 2026-10-20 | Detalle (B-43, H-126 de la vigesimoprimera verificación, decidido por el usuario): en CA-29.4, un timeout de conexión cuenta como `reason="connection"` y `timeout` queda para los headers que no llegan. |
 | 2.2 | 2026-10-20 | Detalle (B-48, H-128 de la vigesimosegunda verificación, decidido por el usuario): en S-06, las grafías con `_` de los headers de reenvío del cliente no llegan al upstream. |
+| 2.3 | 2026-10-20 | C-13 (H-129 y H-130 de la vigesimosegunda verificación): CA-04.5 fija `X-Forwarded-For` (solo el peer desde un peer no confiable), `X-Real-IP` y `X-Forwarded-Prefix`; se agrega CA-04.8 (ningún header de reenvío o de IP del cliente llega al upstream, en ninguna grafía, salvo los que conserva un proxy confiable); S-06 suma el riesgo de los proxies no declarados y la nota de Kubernetes. |

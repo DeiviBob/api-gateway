@@ -1,9 +1,9 @@
 # Plan de tareas — API Gateway
 
-> Estado: APROBADO | Versión: 2.2 | Fecha: 2026-10-19
-> Basado en: 02-spec.md v2.2 · 03-arquitectura.md v2.2
+> Estado: APROBADO | Versión: 2.3 | Fecha: 2026-10-20
+> Basado en: 02-spec.md v2.3 · 03-arquitectura.md v2.3
 
-**Progreso:** 125 / 143 tareas (T y B)
+**Progreso:** 125 / 144 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -770,7 +770,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 - Decimonovena verificación: T-91 y T-93 confirmadas contra el compose; se levanta la condición del servicio que solo recibe bodies en streaming. Se suma, hasta T-94 (C-12, H-100): rate limit en las rutas `none` con body de los servicios críticos y `timeout_ms` holgado respecto de la latencia del upstream. Siguen las de H-94 a, S-39 (H-89) y H-97. B-38 (H-101) y B-39 (H-102) van a la v1.0. Los Bajos (H-103, H-104, H-106, H-107 en el código, H-108) y el resto de H-105 van a la v1.1.
 - Vigésima verificación: B-38, B-39 y T-94 confirmadas contra el compose; se levanta la condición de la decimonovena (rate limit en las rutas `none` con body y `timeout_ms` holgado). Se suma, hasta B-40 (H-109): `health_fail_threshold` bajo en los servicios con POST/PUT críticos, porque el health poller es lo único que saca de rotación una instancia que no acepta conexiones. Siguen las de H-94 a, S-39 (H-89) y H-97. B-40 (H-109, H-113), B-41 (H-110) y B-42 (H-111) van a la v1.0, con los tests de H-112 (M3, M7, M11, M12, M23 y el transport real). Los Bajos (H-114 a H-117 y el resto de H-112: M22, la aserción del ejector en `breaker_test.go:347`, los 3 intentos de `TestC12_HangingUpstreamOpensWithTheDefaults`, la línea `request` en el camino de B-39 y la red real de `TestC10_T11_RefusedConnection…`) van a la v1.1.
 - Vigesimoprimera verificación: B-40, B-41 y B-42 confirmadas (B-40 y B-42 contra el compose); se levanta la condición de la vigésima (`health_fail_threshold` bajo). Se suma, hasta B-43 (H-118): no exponer a internet rutas con body y `timeout_ms` < 1000 delante de upstreams que no mandan `100 Continue`, salvo que un proxy delante del gateway quite `Expect`. Siguen las de H-94 a, S-39 (H-89) y H-97. B-43 (H-118, H-125 y el `reason` de H-126) va a la v1.0; H-119 a H-124 y el resto de H-126 van a la v1.1. H-38 (decidido por el usuario): B-44 (recorte de `target`) y B-45 (auditar toda escritura con status ≥ 400) van a la v1.0; T-95 (retención de `audit_log`, 90 días por defecto) va a la v1.1, bloqueada hasta un `/cambio` de RN-14.
-- Vigesimosegunda verificación: B-43, B-44 y B-45 confirmadas contra el compose; se levanta la condición de la vigesimoprimera (`Expect` con `timeout_ms` < 1000). B-46 (H-127, con H-137 y H-138), B-47 (H-131, con los fakes de H-139) y B-48 (H-128, con el test de `X-Forwarded-Host` de H-139) van a la v1.0, decidido por el usuario, y quedaron hechas el 2026-10-20; falta que la próxima `/verificar` lo confirme. Hasta H-129 y H-130 (`/cambio` de CA-04.5): un proxy delante del gateway que descarte los `X-Forwarded-*` no estándar y `X-Real-IP` del cliente, o upstreams que no los lean. El 9090 solo desde la red de administración (H-135). H-132 a H-136 y H-140 van a la v1.1.
+- Vigesimosegunda verificación: B-43, B-44 y B-45 confirmadas contra el compose; se levanta la condición de la vigesimoprimera (`Expect` con `timeout_ms` < 1000). B-46 (H-127, con H-137 y H-138), B-47 (H-131, con los fakes de H-139) y B-48 (H-128, con el test de `X-Forwarded-Host` de H-139) van a la v1.0, decidido por el usuario, y quedaron hechas el 2026-10-20; falta que la próxima `/verificar` lo confirme. Hasta H-129 y H-130 (`/cambio` de CA-04.5): un proxy delante del gateway que descarte los `X-Forwarded-*` no estándar y `X-Real-IP` del cliente, o upstreams que no los lean. El 9090 solo desde la red de administración (H-135). H-132 a H-136 y H-140 van a la v1.1. C-13 (H-129, H-130) va a la v1.0 como T-96: hasta que esté hecha, sigue la condición del proxy que descarte los `X-Forwarded-*` no estándar y `X-Real-IP`. En cualquier entrega a Kubernetes, `TRUSTED_PROXIES` lleva el CIDR del Ingress o del balanceador: si no, el rate limit por IP y los upstreams ven a todos los clientes con la misma IP (S-06).
 
 - [x] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
@@ -991,6 +991,21 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Archivos: `internal/audit`, `internal/config`, `cmd/gateway`, `.env.example`, `README.md`, tests de integración
   - Hecho cuando: con `now` inyectable, una fila de 91 días se borra y una de 89 no; con dos instancias borra una sola; la variable inválida no deja arrancar.
   - Depende de: `/cambio` de RN-14
+- [ ] **T-96** — Headers de reenvío y de IP según CA-04.5 v2.3 y CA-04.8 · S · v1.0 · C-13
+  - Qué (H-129, H-130): en `setForwarded` (`gateway/proxy.go`), con el mismo recorrido de B-48 (`equalFoldDash`, toda grafía):
+    - Siempre borra los del cliente: `Forwarded`, `X-Forwarded-Host`, `-Proto`, `X-Real-IP` y `X-Forwarded-Prefix`. Desde un peer que no está en `TRUSTED_PROXIES`, también `X-Forwarded-For`, `X-Forwarded-Port`, `-Ssl`, `-Scheme`, `-Server` y `True-Client-IP`; desde un proxy confiable, esos se conservan (solo el nombre canónico).
+    - Fija `X-Forwarded-For` (desde un proxy confiable, la cadena recibida + el peer; si no, solo el peer), `X-Real-IP` = `httpx.ClientIP(pr.In, trusted)` y `X-Forwarded-Prefix` = `public_prefix` si la ruta tiene `strip_prefix` y el path empezaba con él (lo que ya calcula `upstreamPath`); si no, no lo manda.
+  - Docs: README (sección de `TRUSTED_PROXIES` o de headers de reenvío) con la nota de Kubernetes de S-06; `.env.example`, comentario de `TRUSTED_PROXIES` con la misma nota.
+  - Tests (con el transport real contra `httptest.Server`):
+    - Peer no confiable: `X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Prefix`, `-Port`, `-Ssl`, `-Scheme`, `-Server` y `True-Client-IP` del cliente, en canónico, minúsculas y con `_`: llegan solo el peer en XFF y en `X-Real-IP`, ningún otro de esos y un solo valor de cada uno de los que fija el gateway.
+    - Proxy confiable: la cadena de XFF se conserva con el peer agregado; `X-Real-IP` es la IP de CA-12.7 (la primera no confiable desde la derecha); `-Port`, `-Ssl`, `-Scheme`, `-Server` y `True-Client-IP` canónicos se conservan y sus grafías con `_` no.
+    - `X-Forwarded-Prefix` con `strip_prefix` y un path bajo el prefijo → `public_prefix`; con `strip_prefix = false`, o un path que no empieza con él, o sin prefijo → ausente; el del cliente nunca llega.
+    - `X-Real-IP` coincide con la clave del rate limit (CA-12.7) en los dos casos.
+    - Se adaptan `TestCA_04_5_ForwardedHeadersAndNoHopByHop` (desde un peer no confiable, XFF = solo el peer) y el caso `X-Forwarded-Prefix` de `TestCA_07_7_…` (sigue sin dar 400; el header que llega es el del gateway).
+  - Cubre: CA-04.5, CA-04.8, S-06, CA-12.7 · `docs/05-verificacion.md` (H-129, H-130)
+  - Archivos: `internal/gateway/proxy.go`, `internal/gateway/gateway_test.go`, `README.md`, `.env.example`
+  - Hecho cuando: los tests de arriba en verde, rojos sin el cambio, y tests, lint y build en verde.
+  - Depende de: B-48
 
 ## Cobertura de criterios de aceptación
 
@@ -1003,7 +1018,8 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-03.1, 03.3, 03.4, 03.5 | T-38 |
 | CA-03.2 | T-37, T-38, B-40, B-42, B-43 |
 | CA-03.6, 03.7 | T-42 |
-| CA-04.1 – CA-04.7 | T-12 (CA-04.5 y CA-04.6 también B-48) |
+| CA-04.1 – CA-04.7 | T-12 (CA-04.5 y CA-04.6 también B-48; CA-04.5 también T-96) |
+| CA-04.8 | T-96 |
 | CA-05.1 – CA-05.6 | T-43 |
 | CA-06.1 – CA-06.6 | T-24 |
 | CA-07.1 – CA-07.3 | T-24 |
@@ -1129,3 +1145,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 2.2 | 2026-10-20 | Detalle: vigesimoprimera `/verificar` (NO APTO por H-118, CA-13.7 y CA-14.5): se agrega B-43 (H-118, con los tests de H-125 y el `reason="connection"` del timeout de conexión de H-126, decidido por el usuario) para la v1.0; nueva condición de entrega; H-119 a H-124 y el resto de H-126 van a la v1.1; se corrige el progreso. |
 | 2.2 | 2026-10-20 | Detalle: decisión de H-38 (CA-23.1, RN-14, opción 1): se agregan B-44 (recorte de `target` a 128 caracteres con `…`) y B-45 (auditar toda escritura de administración con status ≥ 400) para la v1.0, y T-95 (retención de `audit_log`, v1.1, bloqueada hasta `/cambio` de RN-14); se corrige el progreso. |
 | 2.2 | 2026-10-20 | Detalle: vigesimosegunda `/verificar` (NO APTO por H-127 y H-131): se agregan y quedan hechas B-46 (H-127), B-47 (H-131) y B-48 (H-128), decididas por el usuario para la v1.0; nueva condición de entrega; se corrige el progreso. |
+| 2.3 | 2026-10-20 | C-13: referencias a spec y arquitectura v2.3; se agrega T-96 (headers de reenvío y de IP según CA-04.5 v2.3 y CA-04.8, v1.0); cobertura de CA-04.5 y CA-04.8; condición de entrega de Kubernetes (`TRUSTED_PROXIES` con el CIDR del Ingress); se corrige el progreso. |

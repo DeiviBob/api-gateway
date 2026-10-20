@@ -1,7 +1,7 @@
 # Arquitectura — API Gateway
 
-> Estado: APROBADO | Versión: 2.2 | Fecha: 2026-10-19
-> Basada en: 02-spec.md v2.2 · Fuente: `docs/fuente/especificacion-api-gateway.md`
+> Estado: APROBADO | Versión: 2.3 | Fecha: 2026-10-20
+> Basada en: 02-spec.md v2.3 · Fuente: `docs/fuente/especificacion-api-gateway.md`
 
 ## 1. Resumen de la solución
 
@@ -335,7 +335,7 @@ El listener usa una conexión dedicada del pool. Al reconectar, recarga ambas co
 - **JWT:** el método se fija con `WithValidMethods` (`HS256`, o `RS256`+`ES256` si hay JWKS) y se rechaza `none`. Además: `WithExpirationRequired`, `WithLeeway(60s)`, `WithIssuer` y `WithAudience`: con JWKS siempre (`config` garantiza que existen, CA-27.9); con HMAC, solo si están configurados.
 - **API keys:** 32 bytes de `crypto/rand`, y en la base solo queda SHA-256 hex (alcanza por la entropía de 256 bits; no hace falta un hash lento). La clave en claro se muestra una vez. `?api_key=` se quita de la query antes de reenviar y nunca se loguea.
 - **Entradas:** path normalizado y `%2F`/`%2E`, `;`/`\` crudos, `%5C` y `%00` → 400 antes de enrutar (RN-25, C-03); el upstream recibe los demás reservados codificados tal como llegaron (B-16). Bodies limitados con `MaxBytesReader` en ambos puertos. JSON validado campo por campo en `catalog` y `apikeys`. URLs solo `http`/`https`. CIDR con `netip.ParsePrefix`. `host` sin `*`.
-- **Suplantación:** se borran `X-User-ID` y `X-User-Scopes` del cliente (RN-09). `X-Forwarded-For` y `-Proto` solo se toman en cuenta si la conexión viene de `TRUSTED_PROXIES`, y las grafías con `_` de los headers de reenvío del cliente se borran (B-48).
+- **Suplantación:** se borran `X-User-ID` y `X-User-Scopes` del cliente (RN-09). `X-Forwarded-For` y `-Proto` solo se toman en cuenta si la conexión viene de `TRUSTED_PROXIES`, y las grafías con `_` de los headers de reenvío del cliente se borran (B-48). `setForwarded` borra, en cualquier grafía, `X-Real-IP`, `X-Forwarded-Prefix` y, desde un peer no confiable, también la cadena de `X-Forwarded-For` y los `X-Forwarded-Port`, `-Ssl`, `-Scheme`, `-Server` y `True-Client-IP`; después fija `X-Forwarded-For`, `X-Real-IP` (con `httpx.ClientIP`, la misma IP del rate limit) y `X-Forwarded-Prefix` (el `public_prefix` quitado por `strip_prefix`) (C-13, CA-04.5, CA-04.8).
 - **Smuggling:** el servidor de Go rechaza requests con CL/TE ambiguos y el proxy quita los headers hop-by-hop.
 - **Prefijos entre servicios (RN-27, C-04):** `catalog` rechaza con `ErrConflict` (409) una ruta cuyo prefijo estático queda anidado con el de otro servicio (también cuando el más corto termina dentro de un segmento con `{` y es prefijo textual del otro; la `/` final no cuenta; C-07), en `Register` y en el alta y edición de rutas, con un solo chequeo compartido dentro de la transacción y después del `UPDATE config_state` (S-35). Riesgo aceptado: otro servicio con el mismo prefijo exacto entra al reparto por peso con su `initial_weight`; el rol `register` es de confianza, como en el SSRF.
 - **Ambigüedad entre patrones (RN-29, C-08):** `catalog/pattern.go` suma `contains(a, b)` y `overlaps(a, b)` sobre los segmentos ya parseados (literal, o `{…}` con texto anterior y posterior), sin regex. Un chequeo `checkAmbiguity`, junto a `checkPrefixConflicts` (misma transacción, después de `bumpVersion`), compara las rutas del servicio que se escribe contra las de todos los servicios y devuelve `ErrConflict` (409) si dos ambiguas, o con la misma forma, comparten algún método y difieren en `auth_type` o `auth_scopes`. Corre en POST y PATCH de rutas y en `Register`; DELETE no puede crear ambigüedad. El discovery identifica cada operación por forma y métodos (CA-17.7, CA-17.9) y rechaza con 502 dos operaciones de la misma forma con métodos en común (CA-17.5). `path_pattern`, `public_prefix` y `health_path` con `//`, `.` o `..` dan 400 (502 en el discovery).
@@ -454,6 +454,7 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 - **Kubernetes (para la etapa de entrega):**
   - Deployment con ≥ 2 réplicas y `RollingUpdate`, probes en `/healthz` y `/readyz`, y `terminationGracePeriodSeconds: 25` con `preStop` de 5 s (el balanceador deja de mandar tráfico antes del cierre).
   - Service público vía Ingress o LB con h2c hacia el pod; 9090 como `ClusterIP` + NetworkPolicy.
+  - En Kubernetes, `TRUSTED_PROXIES` lleva el CIDR del Ingress o del balanceador que está delante del gateway: si no, la IP de la conexión es la del Ingress para todos los clientes, y el rate limit por IP (CA-12.7) y los upstreams (`X-Forwarded-For`, `X-Real-IP`) ven a todos con la misma IP. (C-13).
   - Postgres y Redis administrados.
 - **Respaldos:** Postgres administrado con backup diario + PITR de 7 días; restauración probada antes de producción. Redis no se respalda: su contenido es efímero (RN-05).
 - **Volver atrás:**
@@ -603,3 +604,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 2.2 | 2026-10-20 | Detalle (B-46, H-127): en D-15, los controles y el UTF-8 inválido del `target` se guardan como U+FFFD. |
 | 2.2 | 2026-10-20 | Detalle (B-47, H-131): en D-08, el pool sin timeout propio de dial ni de handshake TLS; un error antes de la conexión es de conexión. |
 | 2.2 | 2026-10-20 | Detalle (B-48, H-128): en Suplantación, se borran las grafías con `_` de los headers de reenvío del cliente. |
+| 2.3 | 2026-10-20 | C-13: referencia a la spec v2.3; en Suplantación, los headers de reenvío y de IP que fija o borra `setForwarded` (CA-04.5, CA-04.8); en Kubernetes, `TRUSTED_PROXIES` con el CIDR del Ingress o del balanceador. |

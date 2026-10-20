@@ -183,10 +183,10 @@ Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confi
 | H-127, con H-137 y H-138 | Alto (❌ de CA-23.1/23.2) | B-46 (v1.0) |
 | H-131, con los fakes de H-139 | Bajo (❌ de CA-29.4) | B-47 (v1.0) |
 | H-128, con el test de `X-Forwarded-Host` de H-139 | Medio | B-48 (v1.0) |
-| H-129, H-130 | Medio / Bajo | `/cambio` de CA-04.5, pendiente |
+| H-129, H-130 | Medio / Bajo | C-13 (spec v2.3: CA-04.5 y CA-04.8), aprobado: T-96 (v1.0). En Kubernetes, `TRUSTED_PROXIES` con el CIDR del Ingress o del balanceador |
 | H-132 a H-136, H-140 | Bajo / Medio | v1.1 |
 
-B-46, B-47 y B-48 quedaron hechas el 2026-10-20. Para volver a APTO falta una nueva `/verificar`.
+B-46, B-47 y B-48 quedaron hechas el 2026-10-20. Para volver a APTO faltan T-96 y una nueva `/verificar`.
 
 **Condiciones de entrega** (si se entregara así):
 - Siguen: revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a); el requisito de S-39 (upstreams con el override de método desactivado, H-89); revisar a mano las duplicadas de antes de C-08 con `pinned_fields` antes de re-registrar (H-97).
