@@ -38,6 +38,7 @@ var (
 	errDeadline    = errors.New("request deadline exceeded")
 	errCircuitOpen = errors.New("circuit open")
 	errExhausted   = errors.New("upstream attempts exhausted")
+	errLocal       = errors.New("request refused before connecting") // by net/http itself (B-42)
 )
 
 // What ErrorHandler turns into 400 `invalid request body` and 408 `request timeout`: the client's body
@@ -161,6 +162,8 @@ func (t *transport) attempts(req *http.Request, r *routing.Route, probe bool) (*
 		}
 		resp, err := t.attempt(ar, r, inst)
 		switch {
+		case errors.Is(err, errLocal): // another attempt would be refused the same way
+			return nil, err
 		case clientBodyErr(req) != nil: // over MAX_BODY_BYTES, cut or too slow: the client's fault (B-23)
 			closeBody(resp)
 			return nil, clientBodyErr(req)
@@ -202,7 +205,7 @@ func outcome(req *http.Request, resp *http.Response, err error) resilience.Outco
 	switch {
 	case req.Context().Err() != nil || clientBodyErr(req) != nil:
 		return resilience.Abandoned
-	case errors.Is(err, errDeadline) && !errors.Is(err, errExhausted): // C-12
+	case errors.Is(err, errDeadline) && !errors.Is(err, errExhausted), errors.Is(err, errLocal): // C-12, B-42
 		return resilience.Abandoned
 	case err != nil || resp.StatusCode >= http.StatusInternalServerError:
 		return resilience.Failure
@@ -281,6 +284,8 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 	spanCtx, span := startSpan(req.Context(), "upstream", trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("gateway.instance", inst)))
 	ctx, cancel := context.WithCancel(spanCtx)
+	var asked atomic.Bool // the transport asked for a connection: what fails from there is the upstream's
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GetConn: func(string) { asked.Store(true) }})
 	timeout := headerTimeout{d: attemptTimeout(r), cancel: cancel}
 	timeout.start() // connecting is the upstream's part too (B-40)
 	out := req.Clone(ctx)
@@ -311,6 +316,10 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 		span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
 	}
 	endSpan(span, err)
+	if err != nil && !asked.Load() && clientBodyErr(req) == nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		cancel() // net/http refused the request itself (an invalid header): nothing about the instance (B-42)
+		return nil, fmt.Errorf("%w: %w", errLocal, err)
+	}
 	t.report(req, inst, resp, err)
 	if err != nil {
 		cancel()

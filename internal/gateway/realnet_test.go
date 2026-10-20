@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -13,9 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/catalog"
 	"github.com/deivi/api-gateway/internal/obs"
+	"github.com/deivi/api-gateway/internal/ratelimit"
 	"github.com/deivi/api-gateway/internal/resilience"
+	"github.com/deivi/api-gateway/internal/routing"
 )
 
 // These tests go through the real upstream pool (Options.Upstream nil) to servers on real sockets: what
@@ -298,5 +305,137 @@ func TestCA_13_7_RealTransportTimesTheHeadersFromTheEndOfTheBody(t *testing.T) {
 				t.Fatalf("%d after %v; want 502 after timeout_ms", code, took)
 			}
 		})
+	}
+}
+
+// B-42: an identity that cannot travel in a header is answered 401 before the upstream, so a token whose
+// claims carry control characters can neither reach the upstream nor count against it (CA-11.1, RN-11).
+func TestCA_11_1_IdentityThatCannotBeAHeaderIs401(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	t.Cleanup(up.Close)
+	reg := auth.NewRegistry()
+	reg.Register(auth.JWT, auth.NewJWT(auth.JWTConfig{Secret: secret}))
+	route := realRoute(0, 1000, up.URL)
+	route.AuthType, route.Filters = auth.JWT, json.RawMessage(`[{"name":"InjectUserHeaders"}]`)
+	breakers, ejector := resilience.NewBreakers(time.Now), resilience.NewEjector(time.Now)
+	h, _ := newHandlerOpts(t, Options{Auth: reg, Breakers: breakers, Ejector: ejector}, route)
+	token := func(c jwt.MapClaims) func(*http.Request) {
+		c["exp"] = time.Now().Add(time.Hour).Unix()
+		s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+s) }
+	}
+	for name, c := range map[string]jwt.MapClaims{
+		"sub":    {"sub": "ana\nX-Admin: 1"},
+		"scopes": {"sub": "ana", "scopes": []string{"read\r"}},
+		"scope":  {"sub": "ana", "scope": "read \x00write"},
+	} {
+		for range 2 * route.CBMaxFailures {
+			if w := do(h, "GET", "/a", token(c)); w.Code != http.StatusUnauthorized {
+				t.Fatalf("%s: %d %q; want 401", name, w.Code, w.Body.String())
+			}
+		}
+	}
+	if hits.Load() != 0 || breakers.State("s1") != resilience.Closed || ejector.Ejected(up.URL) {
+		t.Fatalf("%d requests reached the upstream, breaker %v, ejected %v; want none, closed, in rotation",
+			hits.Load(), breakers.State("s1"), ejector.Ejected(up.URL))
+	}
+	if w := do(h, "GET", "/a", token(jwt.MapClaims{"sub": "ana", "scope": "read\twrite"})); w.Code != http.StatusOK || hits.Load() != 1 {
+		t.Fatalf("valid identity: %d; want 200 from the upstream", w.Code)
+	}
+}
+
+// B-42: what the breaker and the passive ejection make of the real transport's errors. Refused or timed
+// out connections are the upstream's; a request the transport rejects before connecting is not (RN-11,
+// CA-03.2).
+func TestRN_11_TransportErrorsBeforeConnectingHaveNoResult(t *testing.T) {
+	hanging, _ := hangingTLS(t)
+	cases := []struct {
+		name    string
+		inst    string
+		header  string // an outgoing header value net/http refuses to send
+		state   resilience.State
+		ejected bool
+	}{
+		{"refused", "http://127.0.0.1:1", "", resilience.Open, true},
+		{"connect timeout", hanging, "", resilience.Open, true},
+		{"invalid header", "http://127.0.0.1:1", "a\nb", resilience.Closed, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			breakers, ejector := resilience.NewBreakers(time.Now), resilience.NewEjector(time.Now)
+			tr := newRoundTripper(Options{RequestDeadline: 2 * time.Second, Breakers: breakers, Ejector: ejector})
+			r := realRoute(0, 100, c.inst)
+			r.ServiceActive = true
+			route := routing.NewTable(1, []catalog.Route{r}).Entries()[0]
+			for range 5 {
+				req := httptest.NewRequestWithContext(context.WithValue(t.Context(), matchKey{}, match{route: &route}), "GET", "/a", nil)
+				if c.header != "" {
+					req.Header.Set("X-Bad", c.header)
+				}
+				if resp, err := tr.RoundTrip(req); err == nil {
+					_ = resp.Body.Close()
+					t.Fatal("no error")
+				}
+			}
+			if s := breakers.State("s1"); s != c.state || ejector.Ejected(c.inst) != c.ejected {
+				t.Fatalf("breaker %v, ejected %v; want %v, %v", s, ejector.Ejected(c.inst), c.state, c.ejected)
+			}
+		})
+	}
+}
+
+// clock is a time the pipeline moves: the rate limit stage spends exactly the deadline.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+
+type spendingLimiter struct {
+	c *clock
+	d time.Duration
+}
+
+func (l spendingLimiter) Allow(context.Context, time.Time, string, ...ratelimit.Limit) (ratelimit.Decision, error) {
+	l.c.mu.Lock()
+	l.c.t = l.c.t.Add(l.d)
+	l.c.mu.Unlock()
+	return ratelimit.Decision{Allowed: true}, nil
+}
+
+// B-42, M7 and M23 of H-112: with exactly nothing left of the deadline, no attempt (CA-13.6): not even
+// a connection is opened. Counted as a deadline (CA-29.4).
+func TestCA_13_6_NoAttemptWithExactlyNothingLeft(t *testing.T) {
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	var conns atomic.Int32
+	up.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	up.Start()
+	t.Cleanup(up.Close)
+	c := &clock{t: time.Unix(1_000_000, 0)}
+	route := realRoute(0, 1000, up.URL)
+	route.RateLimitRPM = 1000
+	m := obs.NewMetrics(nil)
+	h, _ := newHandlerOpts(t, Options{Now: c.now, RequestDeadline: time.Second, RateLimiter: spendingLimiter{c, time.Second}, Metrics: m}, route)
+	for range 50 {
+		if w := do(h, "GET", "/a"); w.Code != http.StatusGatewayTimeout {
+			t.Fatalf("%d; want 504", w.Code)
+		}
+	}
+	time.Sleep(50 * time.Millisecond) // a dial that started would be accepted by now
+	if conns.Load() != 0 {
+		t.Fatalf("%d connections to the upstream; want none", conns.Load())
+	}
+	if out := scrape(t, m); !strings.Contains(out, `gateway_upstream_errors_total{reason="deadline",service="svc"} 50`) {
+		t.Fatalf("deadline not counted:\n%s", grep(out, "gateway_upstream_errors_total"))
 	}
 }

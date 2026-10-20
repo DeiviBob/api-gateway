@@ -204,7 +204,7 @@ Como **servicio**, quiero recibir la identidad del llamador en headers confiable
 Origen: Pipeline Filters (fuente §4.7) · Prioridad: Debe
 
 - **CA-11.1** — Dado un cliente que envía `X-User-ID` o `X-User-Scopes`, cuando la request se reenvía, entonces esos headers se eliminan antes de aplicar filtros.
-- **CA-11.2** — Dado el filtro `InjectUserHeaders` y usuario autenticado, cuando se reenvía, entonces lleva `X-User-ID` y `X-User-Scopes`; sin usuario autenticado no los lleva.
+- **CA-11.2** — Dado el filtro `InjectUserHeaders` y usuario autenticado, cuando se reenvía, entonces lleva `X-User-ID` y `X-User-Scopes`; sin usuario autenticado no los lleva. Si la identidad tiene caracteres que no pueden ir en un header (de control, salvo el tab), 401 `invalid token` sin llamar al upstream (B-42).
 - **CA-11.3** — Dado `AddRequestHeader` / `RemoveRequestHeader`, cuando se reenvía, entonces fija/quita el header indicado, en el orden declarado.
 - **CA-11.4** — Dado un filtro de nombre desconocido, cuando se aplica, entonces se ignora sin error.
 
@@ -782,3 +782,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 2.1 | 2026-10-19 | C-11 (H-94 c de la decimoséptima verificación): 400 `url override not allowed` ante `X-Original-URL` o `X-Rewrite-URL`, en el mismo chequeo que CA-07.6. Se agrega CA-07.7; cambia S-39. |
 | 2.2 | 2026-10-19 | C-12 (H-100 y H-101 de la decimonovena verificación): solo es falla del breaker lo atribuible al upstream; `timeout_ms` cuenta desde el fin del body hasta los headers de respuesta; el plazo vencido mientras el cliente manda el body o antes de llamar al upstream queda sin resultado, y esperando los headers cuenta solo si un intento anterior ya falló por el upstream; con el tiempo agotado no empieza ni el primer intento. Cambian CA-13.6, CA-13.7, CA-14.5, RN-11 y la definición de resultado de HU-14; se agrega S-41. |
 | 2.2 | 2026-10-20 | Detalle (B-40, H-109 y H-113 de la vigésima verificación, decidido por el usuario): en CA-13.7, `timeout_ms` también cubre la conexión al upstream, con o sin body, y su timeout es un error de conexión (reintento, falla del breaker y de la instancia); en S-41 (2), el upstream que se cuelga después de empezar a leer el body. |
+| 2.2 | 2026-10-20 | Detalle (B-42, H-111): en CA-11.2, una identidad que no puede ir en un header da 401 `invalid token` sin llamar al upstream. |
