@@ -34,7 +34,7 @@ func Write(ctx context.Context, tx Querier, e Entry) (string, error) {
 	var id string
 	err := tx.QueryRow(ctx, `INSERT INTO audit_log (actor, action, target, before, after, result, request_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-		e.Actor, e.Action, e.Target, e.Before, e.After, e.Result, e.RequestID).Scan(&id)
+		e.Actor, e.Action, clipTarget(e.Target), e.Before, e.After, e.Result, e.RequestID).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("audit: write %s: %w", e.Action, err)
 	}
@@ -47,4 +47,20 @@ func MarkError(ctx context.Context, tx pgx.Tx, id string) error {
 		return fmt.Errorf("audit: mark error: %w", err)
 	}
 	return nil
+}
+
+// maxTarget is the longest target kept: the path comes from the client, and a value past the btree limit
+// of audit_log_target_idx (~2.7 kB) would make the INSERT fail and leave the write unaudited (B-44).
+const maxTarget = 128
+
+// clipTarget cuts target to maxTarget characters, never in the middle of one, and marks the cut with "…".
+func clipTarget(target string) string {
+	n := 0
+	for i := range target {
+		if n == maxTarget {
+			return target[:i] + "…"
+		}
+		n++
+	}
+	return target
 }

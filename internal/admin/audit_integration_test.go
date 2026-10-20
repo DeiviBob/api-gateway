@@ -4,6 +4,8 @@ package admin_test
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -371,5 +373,28 @@ func TestCA_23_5_RowsOutliveTheService(t *testing.T) {
 	got := e.page(t, auditAdminTok, "target=orders").Items
 	if len(got) != 2 || got[0].Action != "service.delete" || got[1].Action != "service.register" {
 		t.Errorf("rows after delete = %+v", got)
+	}
+}
+
+// B-44 (H-38): a target past the btree limit of audit_log_target_idx (~2.7 kB) made the INSERT fail and
+// left the write without a row (RN-14). It is cut to 128 characters, marked with "…".
+func TestCA_23_1_LongTargetIsCutAndAudited(t *testing.T) {
+	e := newAuditEnv(t)
+	// Random, so that Postgres cannot compress it under the limit (3000 "a" would fit).
+	b := make([]byte, 1500)
+	_, _ = rand.Read(b)
+	long := hex.EncodeToString(b)
+	want := long[:128] + "…"
+	for i, c := range []struct{ name, token string }{{"401 without token", ""}, {"403 readonly", auditReadonlyTok}} {
+		t.Run(c.name, func(t *testing.T) {
+			reqID := fmt.Sprintf("long-%d", i)
+			if w := e.send(t, c.token, reqID, "DELETE", "/gateway/services/"+long, ""); w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+				t.Fatalf("status %d %q", w.Code, w.Body.String())
+			}
+			items := e.byRequestID(t, reqID)
+			if len(items) != 1 || items[0].Target != want || items[0].Result != "denied" {
+				t.Fatalf("%d rows; want one denied row with the target cut to 128 characters and …", len(items))
+			}
+		})
 	}
 }
