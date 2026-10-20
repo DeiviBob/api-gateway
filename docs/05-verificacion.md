@@ -109,7 +109,10 @@ Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confi
 - **General (`revisor`):** B-46 y T-96 cumplen CA-23.1, CA-23.2, CA-04.5 y CA-04.8 en el camino normal.
   - Alto: B-47 quitó los timeouts del dial y del handshake TLS creyendo que el contexto de la request los corta, pero `net/http` hace el dial con `context.WithoutCancel` (`transport.go:1596` de go1.27): el intento devuelve 502 a tiempo y el dial sigue. Un upstream que acepta TCP y no contesta deja sockets y goroutines para siempre; con un SYN descartado, hasta ~127 s. La nota de B-47 ("el plazo de la request sigue acotando todo") es incorrecta. Confirmado en proceso y en el compose (H-141).
   - Bajo: `GET /gateway/audit?target=%00` da 500 (H-143); un `AddRequestHeader` del operador con un nombre de CA-04.8 se pisa en silencio (H-144); los trailers gRPC de request no pasan por el saneo de CA-04.8 y llegan con valor vacío (H-145).
-- **Tests (`revisor-tests`):** PENDIENTE
+- **Tests (`revisor-tests`):** 32 mutaciones sobre B-46 a B-48 y T-96 (`scratchpad/v23/tests/`): 22 mueren, 4 sobreviven y son equivalentes, 6 sobreviven con hueco real. Docker anduvo: la integración corrió contra Postgres real. Los tests nuevos, estables: `-race -count=50 -shuffle=on -cpu 1,4`, integración `-count=5 -shuffle=on` y el realnet de 10,5 s `-count=3`.
+  - Medio: C01 (sin la guarda de UTF-8 inválido de `serviceWrite`) sobrevive, porque el único caso con UTF-8 inválido usa el token readonly, que se rechaza antes del registro. Sin la guarda, `DELETE /gateway/services/x%FF` con admin vuelve a dar 500. Confirmé el test propuesto: pasa en HEAD y con C01 da 500 (H-149).
+  - Medio: ningún test hace un dial que tarde (todos los listeners locales aceptan al instante): sobreviven un dialer con `Timeout` de 50 ms (P04) y el dial de 30 s de antes (P02). Propone `TestCA_13_7_DialGetsAllOfTimeoutMS` con un listener de backlog 0 que descarta los SYN (H-150).
+  - Bajo: `TLSHandshakeTimeout` finito mayor que `timeout_ms` no se detecta (P03); falta el caso de proxy confiable sin XFF; la cadena del test de proxy confiable no distingue "primera IP" de "primera no confiable desde la derecha"; el comentario de `TestCA_29_4_UpstreamErrorReasons` atribuye a B-47 un caso que ya pasaba con B-43 (H-151).
 - **Seguridad (`auditor-seguridad`):** sin Críticos ni Altos (a la fuga la califica Medio; la registro como Alto, ver H-141). `govulncheck`: ninguna vulnerabilidad; sin secretos en el diff, el historial ni los archivos versionados. La IP del rate limit y `X-Real-IP` no se pueden falsear.
   - Medio: el mismo de H-141, con PoC.
   - Medio: CA-04.8 es una lista cerrada; 18 headers de reenvío o de IP fuera de ella llegan con el valor del cliente (`Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `CF-Connecting-IP`, `X-Forwarded-Uri`, `-Method`, `X-Original-Host`, `X-Host`, `Front-End-Https`…). Un forward-auth que lea `X-Forwarded-Uri` o `-Method` decide sobre algo falso (H-142).
@@ -130,6 +133,9 @@ Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confi
 | H-145 | Bajo | En gRPC, los trailers de request solo pierden los de identidad: `X-Real-IP`, `X-Forwarded-For`, `X_Forwarded_Proto`… llegan al upstream como claves con valor vacío. Hoy no es explotable porque `Clone` no propaga los valores, lo que además indica que los trailers gRPC de request no llegan con su valor (a revisar contra CA-41.3) | Revisor (`trailer_test.go`) y auditor de seguridad (`TestPoC23_GRPCTrailerForwarded`); `proxy.go:67-72` | En gRPC, aplicar a los trailers el borrado de `gatewayHeaders` y `proxyHeaders`; revisar el reenvío de trailers |
 | H-146 | Bajo | Desde un proxy confiable se conservan `True-Client-IP`, `X-Forwarded-Port` y demás con todos sus valores (nginx-ingress no toca `True-Client-IP`, así que llega el del cliente), y `X-Forwarded-Proto` toma el primer valor: un proxy que agrega en vez de pisar deja ganar al cliente. Riesgo aceptado por la spec | Auditor de seguridad (`proxy.go:223-226`, `:245`) | Documentar en S-06 que el proxy debe pisar estos headers; para `-Proto`, tomar el último valor |
 | H-147 | Bajo | `clipTarget` usa `unicode.IsControl` (solo Cc): U+202E, U+2066 a U+2069, U+200B, U+2028 y U+2029 se guardan crudos y sirven para filas engañosas en una vista o exportación | Auditor de seguridad (`audit/write.go:64`) | Reemplazar también `unicode.Cf`, `Zl` y `Zp` por U+FFFD |
+| H-149 | Medio | La guarda de UTF-8 inválido de `serviceWrite` (B-46) no tiene test: su único caso usa el token readonly y no llega al registro. Sin la guarda, `DELETE /gateway/services/x%FF` con `ADMIN_TOKEN` da 500, el síntoma de H-127. El código hoy es correcto | Revisor de tests (C01); el test propuesto pasa en HEAD y con C01 da 500, lo corrí yo | Sumar a `TestCA_23_1_UnstorableTargetIsAudited` los casos 404 de admin con `%FF` y con `%C3%28` en `deactivate` (`scratchpad/v23/tests/prop/`). Con la tarea de H-141 |
+| H-150 | Medio | Ningún test hace un dial que tarde: un dialer con `Timeout` de 50 ms o el de 30 s de antes de B-47 pasan toda la suite. CA-13.7 (la conexión cuenta en `timeout_ms`) solo está probado para el handshake TLS | Revisor de tests (P02, P04) | `TestCA_13_7_DialGetsAllOfTimeoutMS` (listener de backlog 0, `//go:build linux`, `t.Skip` si el kernel no descarta el SYN) y un unitario que fije los timeouts de `newTransport`. Con la tarea de H-141, que cambia esos mismos valores |
+| H-151 | Bajo | Más huecos de test: un `TLSHandshakeTimeout` finito mayor que `timeout_ms` no se detecta (P03); falta proxy confiable sin XFF (XFF y `X-Real-IP` = peer); la cadena `198.51.100.1, 10.0.0.9` no distingue la primera IP de la primera no confiable desde la derecha; un comentario de `TestCA_29_4_UpstreamErrorReasons` atribuye a B-47 un caso de B-43 | Revisor de tests | v1.1, salvo lo que entre con la tarea de H-141 |
 | H-148 | Bajo | Costo de T-96 sin medir: `X-Real-IP` no está en forma canónica (un alloc), `RemoteAddr` se parsea 3 veces y `ClientIP` corre dos veces por request anónima detrás de un proxy confiable; de 2 a 3 allocs más por request, estimado | Auditor de rendimiento, por lectura (`proxy.go:216`, `:236-239`, `ratelimit.go:36`) | Escribir `X-Real-Ip`; medir con el benchmark del informe del auditor y, si pesa, calcular la IP una vez. v1.1, con H-124 y H-136 |
 
 ### 5.2 Siguen de verificaciones anteriores
@@ -153,20 +159,20 @@ Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confi
 | H-91, H-92, H-93, H-94 a | Medio/Bajo | Siguen; van a la v1.1 |
 | H-82, H-83, H-84, H-85, H-86 a–e | Medio/Bajo | Siguen; van a la v1.1 |
 | H-73, H-74 | Medio | Siguen; van con H-84 a la v1.1 |
-| H-75 a | Medio | Sigue (necesita `/cambio` o riesgo aceptado) |
+| H-75 a | Medio | Riesgo para la v1.1, por el criterio del usuario (Medios y Bajos a la v1.1) |
 | H-76, H-77, H-78 | Bajo | Siguen; van a la v1.1 |
 | H-64 | Medio | Parcial; sigue el lookup de API key antes del rate limit |
-| H-34, H-35, H-37, H-39, H-42, H-43, H-46 | Medio | Siguen. H-46 espera la decisión del usuario |
+| H-34, H-35, H-37, H-39, H-42, H-43, H-46 | Medio | Siguen; van a la v1.1 por el criterio del usuario (H-46 incluido) |
 | H-05, H-06, H-11, H-13, H-15, H-16, H-18 a H-21, H-23 a H-26, H-44, H-45 | Bajo/Medio | Siguen como estaban |
 
 ## 6. Conclusión
 **NO APTO**: la matriz no tiene ❌ ni ⚠️ (49 ✅), pero hay 1 Alto abierto (H-141). Con el criterio del usuario, alcanza con que se cierre H-141 para que el resto (Medios y Bajos) vaya a la v1.1 y la versión quede APTA para `/entregar` 1.0.0.
 - **Lo que se cerró:** H-127 (B-46), H-128 (B-48), H-129 y H-130 (T-96), H-131 (B-47) y los huecos de test de H-137 a H-139. Confirmado contra el compose.
 - **Alto, nuevo:** H-141. B-47 quitó los timeouts de conexión del pool suponiendo que el contexto de la request corta el dial, y `net/http` no lo hace: un upstream colgado retiene descriptores y goroutines sin techo. Es una regresión con evidencia en proceso y en el compose, y se arregla con un tope en el pool sin tocar la spec.
-- **Medio, nuevo:** H-142 (headers de reenvío fuera de la lista de CA-04.8), que pide `/cambio`.
-- **Para la v1.1, por el criterio del usuario:** H-142 a H-148 y todos los Medios y Bajos de §5.2. Eso incluye los que esperaban decisión: H-46 y H-75 a quedan como riesgo para la v1.1.
+- **Medios, nuevos:** H-142 (headers de reenvío fuera de la lista de CA-04.8), que pide `/cambio`, y H-149 y H-150 (huecos de test de B-46 y B-47), que conviene sumar a la tarea de H-141.
+- **Para la v1.1, por el criterio del usuario:** H-142 a H-148, H-151 y todos los Medios y Bajos de §5.2. Eso incluye los que esperaban decisión: H-46 y H-75 a quedan como riesgo para la v1.1.
 
-**Propuesta para volver a APTO** (pendiente de decisión del usuario): B-49 en la v1.0 para H-141 (tope de dial y de handshake ≥ el plazo de la request, con un test que mida goroutines y sockets), y una nueva `/verificar`.
+**Propuesta para volver a APTO** (pendiente de decisión del usuario): B-49 en la v1.0 para H-141 (tope de dial y de handshake ≥ el plazo de la request, con un test que mida goroutines y sockets), con los tests de H-149 y H-150, y una nueva `/verificar`.
 
 **Condiciones de entrega** (si se entregara así):
 - Siguen: revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a); el requisito de S-39 (upstreams con el override de método desactivado, H-89); revisar a mano las duplicadas de antes de C-08 con `pinned_fields` antes de re-registrar (H-97); el 9090 solo desde la red de administración (H-135).
