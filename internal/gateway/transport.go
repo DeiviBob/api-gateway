@@ -268,8 +268,9 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// attempt sends req to inst. timeout_ms runs from the end of the body to the response headers, like
-// ResponseHeaderTimeout: the client's pace is not the upstream's fault (CA-13.7, C-12, D-27).
+// attempt sends req to inst. timeout_ms covers connecting and then runs from the end of the body to the
+// response headers, like ResponseHeaderTimeout: the client's pace is not the upstream's fault, a
+// connection that does not come is (CA-13.7, C-12, D-27, B-40).
 func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*http.Response, error) {
 	target, err := url.Parse(inst)
 	if err != nil { // validated at register; this is a safety net
@@ -281,15 +282,16 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 		trace.WithAttributes(attribute.String("gateway.instance", inst)))
 	ctx, cancel := context.WithCancel(spanCtx)
 	timeout := headerTimeout{d: attemptTimeout(r), cancel: cancel}
+	timeout.start() // connecting is the upstream's part too (B-40)
 	out := req.Clone(ctx)
-	if out.Body == nil || out.Body == http.NoBody {
-		timeout.start()
-	} else {
-		out.Body = &sentBody{ReadCloser: out.Body, sent: timeout.start}
+	if out.Body != nil && out.Body != http.NoBody {
+		// The transport reads the body once connected: the client's pace pauses the timeout, which starts
+		// again at the body's end.
+		out.Body = &sentBody{ReadCloser: out.Body, timeout: &timeout}
 		if getBody := out.GetBody; getBody != nil { // the transport resends it on a stale connection
 			out.GetBody = func() (io.ReadCloser, error) {
 				b, err := getBody()
-				return &sentBody{ReadCloser: b, sent: timeout.start}, err
+				return &sentBody{ReadCloser: b, timeout: &timeout}, err
 			}
 		}
 	}
@@ -317,7 +319,8 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 	return resp, nil
 }
 
-// headerTimeout is timeout_ms of one attempt: started once the body is sent, stopped at the headers.
+// headerTimeout is timeout_ms of one attempt: started for connecting and once the body is sent, paused
+// while the body is sent, stopped at the headers.
 type headerTimeout struct {
 	d      time.Duration
 	cancel func()
@@ -340,6 +343,15 @@ func (h *headerTimeout) start() {
 	}
 }
 
+// pause stops the timer until the next start, unless it already fired.
+func (h *headerTimeout) pause() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.timer != nil && h.timer.Stop() {
+		h.timer = nil
+	}
+}
+
 // stop ends the timeout and reports whether it fired.
 func (h *headerTimeout) stop() bool {
 	h.mu.Lock()
@@ -351,17 +363,23 @@ func (h *headerTimeout) stop() bool {
 	return h.fired
 }
 
-// sentBody calls sent once the upstream transport has read the whole body, which it does to the end even
-// with a Content-Length.
+// sentBody pauses the timeout when the upstream transport, connected, starts reading the body, and
+// starts it again once the transport has read the whole body, which it does to the end even with a
+// Content-Length.
 type sentBody struct {
 	io.ReadCloser
-	sent func()
+	timeout *headerTimeout
+	reading bool
 }
 
 func (b *sentBody) Read(p []byte) (int, error) {
+	if !b.reading {
+		b.reading = true
+		b.timeout.pause()
+	}
 	n, err := b.ReadCloser.Read(p)
 	if err == io.EOF { //nolint:errorlint // Read returns io.EOF itself, never wrapped
-		b.sent()
+		b.timeout.start()
 	}
 	return n, err
 }

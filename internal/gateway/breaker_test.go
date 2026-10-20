@@ -258,6 +258,18 @@ func (r *trickleReader) Read(p []byte) (int, error) {
 // bodyUpstream reads the body the way http.Transport's write loop does: in its own goroutine and, when
 // the attempt ends, it waits for that read to return before failing. read=false never reads it;
 // answer=false reads it all and then never answers.
+// stallingUpstream reads the first bytes of the body and then stops reading, without answering: the
+// transport stays blocked on the body until the attempt ends (S-41).
+type stallingUpstream struct{}
+
+func (stallingUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_, _ = req.Body.Read(make([]byte, 1))
+	}
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
 type bodyUpstream struct{ read, answer bool }
 
 func (u bodyUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -297,14 +309,15 @@ func (u bodyUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestCA_14_5_SlowClientBodyIsNotAFailure(t *testing.T) {
 	// B-27: the request's time running out while the upstream waits for the client's body says nothing
 	// about the upstream; since C-12 timeout_ms starts once the body is sent, so a body slower than it
-	// passes. A slow upstream with the whole body still fails (RN-11); one that never reads it has no
-	// headers timer, and the deadline that cuts it has no result (S-41).
+	// passes. A slow upstream with the whole body still fails (RN-11), and so does a transport that never
+	// starts the body, since it never connected (B-40); one that stops reading it midway has no headers
+	// timer, and the deadline that cuts it has no result (S-41).
 	ws := func(r *http.Request) { r.Header.Set("Upgrade", "websocket"); r.Header.Set("Connection", "Upgrade") }
 	trickle := func() io.Reader { return &trickleReader{n: 100} } // 2 s, past every timeout below
 	full := func() io.Reader { return strings.NewReader("whole body") }
 	cases := []struct {
 		name     string
-		up       bodyUpstream
+		up       http.RoundTripper
 		body     func() io.Reader
 		timeout  int           // timeout_ms
 		deadline time.Duration // REQUEST_DEADLINE_MS
@@ -317,7 +330,8 @@ func TestCA_14_5_SlowClientBodyIsNotAFailure(t *testing.T) {
 		{"websocket handshake with a trickling body", bodyUpstream{true, true}, trickle, 100, time.Minute, true, http.StatusOK, resilience.Closed},
 		{"websocket handshake with a cut body", bodyUpstream{true, true}, func() io.Reader { return &cutReader{n: 3} }, 100, time.Minute, true, http.StatusBadRequest, resilience.Closed},
 		{"upstream that never answers", bodyUpstream{true, false}, full, 100, time.Minute, false, http.StatusBadGateway, resilience.Open},
-		{"upstream that never reads the body", bodyUpstream{false, false}, full, 100, time.Second, false, http.StatusGatewayTimeout, resilience.Closed},
+		{"transport that never starts the body", bodyUpstream{false, false}, full, 100, time.Minute, false, http.StatusBadGateway, resilience.Open},
+		{"upstream that stops reading the body", stallingUpstream{}, full, 100, time.Second, false, http.StatusGatewayTimeout, resilience.Closed},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
