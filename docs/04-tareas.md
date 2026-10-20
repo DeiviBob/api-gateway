@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 2.2 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v2.2 · 03-arquitectura.md v2.2
 
-**Progreso:** 119 / 137 tareas (T y B)
+**Progreso:** 119 / 140 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -756,6 +756,20 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Archivos: `internal/gateway/proxy.go`, `transport.go`, tests en `internal/gateway/`; `docs/02-spec.md`, `docs/03-arquitectura.md` y `README.md` si corresponde
   - Hecho cuando: los tests de arriba en verde, rojos sin el arreglo (y A3 y M1 mueren), y tests, lint y build en verde.
 
+- [ ] **B-44** — Un `target` largo hace fallar el `INSERT` de auditoría: la escritura queda sin fila · S · causa: `audit_log.target` tiene un índice btree (`audit_log_target_idx`), que rechaza valores de más de ~2,7 kB; `target` sale del path (`{id}`, `{name}`) sin tope (H-38 de verificaciones anteriores, RN-14, CA-23.1)
+  - Qué (decidido por el usuario): `audit.Write` (el único punto de inserción, también para los rechazos de `Store.Write`) recorta `target` a 128 caracteres (runas, sin cortar un UTF-8 a la mitad) y lo marca como recortado agregando `…` (U+2026) al final. Supuesto: la marca es el sufijo `…`, sin columna nueva ni migración.
+  - Tests (integración, Postgres real): un `target` de 3 kB (por ejemplo `DELETE /gateway/routes/<3 kB>` con `ADMIN_TOKEN`, y un 401 sin token al mismo path) deja su fila con `target` de 128 caracteres + `…` y el resultado que corresponde; en rojo sin el recorte (el `INSERT` falla y no hay fila). Un `target` de 128 caracteres exactos no lleva la marca; uno con caracteres multibyte en el borde queda en UTF-8 válido.
+  - Cubre: CA-23.1, RN-14 · `docs/05-verificacion.md` (H-38)
+  - Archivos: `internal/audit/write.go`, tests de integración de `audit` o `admin`
+  - Hecho cuando: los tests de arriba en verde, y tests, lint y build en verde.
+
+- [ ] **B-45** — Las escrituras de administración que fallan con 404, 409, 413 o 5xx no dejan fila de auditoría · S · causa: `trackWrite` solo audita 400, 401 y 403 (D-15); RN-14 pide auditar también las "fallidas" (H-38 de verificaciones anteriores, CA-23.1)
+  - Qué (decidido por el usuario, opción 1): `trackWrite` audita toda escritura que termina con status ≥ 400: los 4xx con `result = denied` y los 5xx con `result = error`. Excepción: el 500 `table rebuild failed` de S-04 ya tiene su fila (marcada `error` con `MarkError`), así que no se inserta otra; el handler lo avisa por el contexto (como `targetKey`). Si la base está caída, el `INSERT` del middleware también falla y queda en el log, como hoy. D-15 se corrige como detalle.
+  - Tests (integración, Postgres real): con `ADMIN_TOKEN`, `PATCH /gateway/routes/<id inexistente>` → 404 y fila `denied`; una ruta ambigua (RN-29) → 409 y fila `denied`; un body de más del tope → 413 y fila `denied`; el 500 de S-04 → una sola fila, `error`; un 500 `internal error` (base que falla en la transacción, si el test lo puede provocar) → fila `error`. Siguen en verde los de 400, 401 y 403 (CA-23.2).
+  - Cubre: CA-23.1, RN-14 · `docs/05-verificacion.md` (H-38)
+  - Archivos: `internal/admin/audit.go` (`trackWrite`), el handler del rebuild (`catalog/routes.go` o `admin`), tests de integración de `admin`; `docs/03-arquitectura.md` (D-15)
+  - Hecho cuando: los tests de arriba en verde, y tests, lint y build en verde.
+
 ## Fase 8 · Refinamiento
 Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan en la matriz de `docs/05-verificacion.md`.
 
@@ -771,7 +785,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 - Decimoctava verificación: B-34 a B-37 confirmadas (B-36 y B-37 contra el compose); se levantan las condiciones de `post` en minúsculas y del semiabierto retenido por POST lentos. H-89 queda como riesgo aceptado en S-39 (decidido por el usuario): la condición de los upstreams con override de método activo sigue y lo cubre. Se suma, hasta T-91 (C-10, H-95 y H-96): un servicio que solo recibe bodies chunked o de más de 1 MB no sale de Open sin una request sin body (por ejemplo, un `GET` a mano). Antes de re-registrar, revisar a mano las duplicadas de antes de C-08 con `pinned_fields` (H-97). H-97, H-98 y H-99 van a la v1.1.
 - Decimonovena verificación: T-91 y T-93 confirmadas contra el compose; se levanta la condición del servicio que solo recibe bodies en streaming. Se suma, hasta T-94 (C-12, H-100): rate limit en las rutas `none` con body de los servicios críticos y `timeout_ms` holgado respecto de la latencia del upstream. Siguen las de H-94 a, S-39 (H-89) y H-97. B-38 (H-101) y B-39 (H-102) van a la v1.0. Los Bajos (H-103, H-104, H-106, H-107 en el código, H-108) y el resto de H-105 van a la v1.1.
 - Vigésima verificación: B-38, B-39 y T-94 confirmadas contra el compose; se levanta la condición de la decimonovena (rate limit en las rutas `none` con body y `timeout_ms` holgado). Se suma, hasta B-40 (H-109): `health_fail_threshold` bajo en los servicios con POST/PUT críticos, porque el health poller es lo único que saca de rotación una instancia que no acepta conexiones. Siguen las de H-94 a, S-39 (H-89) y H-97. B-40 (H-109, H-113), B-41 (H-110) y B-42 (H-111) van a la v1.0, con los tests de H-112 (M3, M7, M11, M12, M23 y el transport real). Los Bajos (H-114 a H-117 y el resto de H-112: M22, la aserción del ejector en `breaker_test.go:347`, los 3 intentos de `TestC12_HangingUpstreamOpensWithTheDefaults`, la línea `request` en el camino de B-39 y la red real de `TestC10_T11_RefusedConnection…`) van a la v1.1.
-- Vigesimoprimera verificación: B-40, B-41 y B-42 confirmadas (B-40 y B-42 contra el compose); se levanta la condición de la vigésima (`health_fail_threshold` bajo). Se suma, hasta B-43 (H-118): no exponer a internet rutas con body y `timeout_ms` < 1000 delante de upstreams que no mandan `100 Continue`, salvo que un proxy delante del gateway quite `Expect`. Siguen las de H-94 a, S-39 (H-89) y H-97. B-43 (H-118, H-125 y el `reason` de H-126) va a la v1.0; H-119 a H-124 y el resto de H-126 van a la v1.1.
+- Vigesimoprimera verificación: B-40, B-41 y B-42 confirmadas (B-40 y B-42 contra el compose); se levanta la condición de la vigésima (`health_fail_threshold` bajo). Se suma, hasta B-43 (H-118): no exponer a internet rutas con body y `timeout_ms` < 1000 delante de upstreams que no mandan `100 Continue`, salvo que un proxy delante del gateway quite `Expect`. Siguen las de H-94 a, S-39 (H-89) y H-97. B-43 (H-118, H-125 y el `reason` de H-126) va a la v1.0; H-119 a H-124 y el resto de H-126 van a la v1.1. H-38 (decidido por el usuario): B-44 (recorte de `target`) y B-45 (auditar toda escritura con status ≥ 400) van a la v1.0; T-95 (retención de `audit_log`, 90 días por defecto) va a la v1.1, bloqueada hasta un `/cambio` de RN-14.
 
 - [x] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
@@ -986,6 +1000,12 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
     - Siguen en verde CA-13.x, T1 a T13, CA-13.9, CA-13.10 y los de WebSocket y gRPC (RN-26).
   - Depende de: B-38
   - Nota: `attempt` arma `timeout_ms` con un `headerTimeout` que arranca cuando el transport lee el EOF del body (`sentBody`, también en el `GetBody` de un reenvío; sin body, al empezar el intento) y para al llegar los headers; la respuesta ya no la cubre (`cancelBody` solo cancela). No se usó `httptrace.WroteRequest` porque los upstreams falsos de los tests no lo disparan; `http.Transport` lee el body hasta el EOF aunque tenga `Content-Length`. `attempts` devuelve `errDeadline` envuelto con `errExhausted` cuando el plazo vence después de un intento fallido, y `outcome` da `Abandoned` al `errDeadline` solo. El ejector no cambia: no cuenta el intento que corta el plazo. Tests: `internal/gateway/upstream_fault_test.go` (`TestC12_…`: body que termina 5 ms antes de `timeout_ms` → 200 sin abrir; 5 ms antes del plazo → 504 sin resultado en cerrado y semiabierto; timeout desde el fin del body; upstream colgado con los valores por defecto → abre; un solo intento cortado por el plazo → sin resultado; respuesta más lenta que `timeout_ms` → llega entera). Se actualizan a C-12: T11 (el plazo pasa a T12 y entra el timeout de headers), `TestCA_14_5_SlowClientBodyIsNotAFailure` (el goteo más largo que `timeout_ms` da 200; el upstream que no lee el body da 504 sin resultado, S-41) y `TestCA_14_5_UpstreamHungDuringATrickleIsBlamedOnTheClient`, que pasa a `TestCA_14_5_UpstreamHungAfterATrickleFails` (502 y abre). La PoC de H-100 de la decimonovena da 200 y el circuito cerrado. Mutaciones en rojo: el plazo nunca falla y el timer desde el inicio del intento. Compose: POST chunked de 3 s con `timeout_ms` 1000 → 200 (antes 408). README actualizado. Sin atajos `ponytail:`.
+- [ ] **T-95** — Retención configurable de `audit_log` · S · v1.1 · bloqueada hasta `/cambio`
+  - Qué (decidido por el usuario): borrar las filas de `audit_log` más viejas que una retención configurable, por defecto 90 días (variable de entorno, validada al iniciar y en `.env.example`), con una tarea periódica en un solo nodo (lock de Postgres, como el poller) y por lotes. Bloqueada: RN-14 dice que la auditoría "no se borra nunca", así que antes hace falta un `/cambio` de RN-14 (y de CA-23.x y la configuración de CA-27.x si corresponde). Cubre también los 401 anónimos que llenan la tabla (H-38).
+  - Cubre: RN-14 (después del `/cambio`), CA-27.x
+  - Archivos: `internal/audit`, `internal/config`, `cmd/gateway`, `.env.example`, `README.md`, tests de integración
+  - Hecho cuando: con `now` inyectable, una fila de 91 días se borra y una de 89 no; con dos instancias borra una sola; la variable inválida no deja arrancar.
+  - Depende de: `/cambio` de RN-14
 
 ## Cobertura de criterios de aceptación
 
@@ -1044,7 +1064,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-20.1 – CA-20.4 | T-19 |
 | CA-21.1 – CA-21.4 | T-30 |
 | CA-22.1 – CA-22.4 | T-32 |
-| CA-23.1 | T-09, T-44 |
+| CA-23.1 | T-09, T-44, B-44, B-45 |
 | CA-23.2 – CA-23.5 | T-44 |
 | CA-24.1 – CA-24.7 | T-13 |
 | CA-25.1 | T-13, T-14 |
@@ -1122,3 +1142,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 2.2 | 2026-10-19 | Decimonovena `/verificar` (NO APTO por H-100 y CA-13.6) y C-12: referencias a spec y arquitectura v2.2; se agregan B-38 (H-101), B-39 (H-102) y T-94 (falla atribuible al upstream, v1.0); los Bajos van a la v1.1; nueva condición de entrega; cobertura de CA-13.x, CA-14.1 y CA-14.5; se corrige el progreso. |
 | 2.2 | 2026-10-20 | Detalle: vigésima `/verificar` (NO APTO por H-109, CA-13.1 y CA-13.7): se agregan B-40 (H-109: la conexión cuenta en `timeout_ms` y su timeout es falla, decidido por el usuario), B-41 (H-110) y B-42 (H-111) para la v1.0, con los tests de H-112 y la regla de usuario de probarlas con el transport real contra un servidor de verdad; nueva condición de entrega; los Bajos van a la v1.1; cobertura de CA-13.x; se corrige el progreso. |
 | 2.2 | 2026-10-20 | Detalle: vigesimoprimera `/verificar` (NO APTO por H-118, CA-13.7 y CA-14.5): se agrega B-43 (H-118, con los tests de H-125 y el `reason="connection"` del timeout de conexión de H-126, decidido por el usuario) para la v1.0; nueva condición de entrega; H-119 a H-124 y el resto de H-126 van a la v1.1; se corrige el progreso. |
+| 2.2 | 2026-10-20 | Detalle: decisión de H-38 (CA-23.1, RN-14, opción 1): se agregan B-44 (recorte de `target` a 128 caracteres con `…`) y B-45 (auditar toda escritura de administración con status ≥ 400) para la v1.0, y T-95 (retención de `audit_log`, v1.1, bloqueada hasta `/cambio` de RN-14); se corrige el progreso. |

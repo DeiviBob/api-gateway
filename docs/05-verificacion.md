@@ -57,7 +57,7 @@ Notas del entorno:
 | CA-19.1 a 19.5 | `hot_test.go`, integración, e2e | ✅ | |
 | CA-20.1 a 20.4 | `services_integration_test.go` | ✅ | |
 | CA-21.1 a 21.4, 22.1 a 22.4 | `apikeys_integration_test.go`, `rotate_integration_test.go` | ✅ | Sigue H-44 |
-| CA-23.1, RN-14 | `audit_integration_test.go` | ⚠️ | Sigue H-38 (decisión del usuario) |
+| CA-23.1, RN-14 | `audit_integration_test.go` | ⚠️ | H-38: decidido por el usuario (opción 1); lo cierran B-44 y B-45 |
 | CA-23.2 a 23.5 | `audit_integration_test.go` | ✅ | |
 | CA-24.1 a 24.7 | `TestCA_24_*` | ✅ | |
 | CA-25.1 a 25.6 | `reloader_test.go`, `poll_test.go`, e2e | ✅ | |
@@ -157,7 +157,7 @@ Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confi
 | H-75 a | Medio | Sigue (necesita `/cambio` o riesgo aceptado) |
 | H-76, H-77, H-78 | Bajo | Siguen; van a la v1.1 |
 | H-64 | Medio | Parcial; sigue el lookup de API key antes del rate limit |
-| H-34, H-35, H-37 a H-39, H-42, H-43, H-46 | Medio | Siguen. H-38 y H-46 esperan la decisión del usuario |
+| H-34, H-35, H-37 a H-39, H-42, H-43, H-46 | Medio | Siguen. H-38: decidido (B-44, B-45, T-95). H-46 espera la decisión del usuario |
 | H-05, H-06, H-10, H-11, H-13, H-15, H-16, H-18 a H-21, H-23 a H-26, H-44, H-45, H-47 | Bajo/Medio | Siguen como estaban |
 
 ## 6. Conclusión
@@ -175,8 +175,9 @@ Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confi
 | H-125 | Medio | Tests dentro de B-43 |
 | H-126: `reason` del timeout de conexión | Bajo | Dentro de B-43: `reason="connection"`, como dice CA-13.7; `timeout` queda para los headers que no llegan |
 | H-119 a H-124 y el resto de H-126 | Bajo | v1.1 |
+| H-38 (CA-23.1, RN-14) | Medio | Opción 1: B-44 (recorte de `target` a 128 caracteres con `…`, v1.0), B-45 (auditar toda escritura con status ≥ 400: 4xx `denied`, 5xx `error`, v1.0) y T-95 (retención de `audit_log`, 90 días por defecto, v1.1, bloqueada hasta `/cambio` de RN-14) |
 
-Para volver a APTO: B-43 hecha y una nueva `/verificar`.
+Para volver a APTO: B-43 hecha y una nueva `/verificar`. Con B-44 y B-45, CA-23.1 pasa a ✅.
 
 **Condiciones de entrega** (si se entregara así):
 - Siguen: revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a); el requisito de S-39 (upstreams con el override de método desactivado, H-89); revisar a mano las duplicadas de antes de C-08 con `pinned_fields` antes de re-registrar (H-97).
