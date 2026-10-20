@@ -75,7 +75,7 @@ func NewHandler(tables Tables, opts Options, log *slog.Logger) http.Handler {
 // newRoundTripper is the proxy's transport over opts.Upstream, or over the RNF-10 pool.
 func newRoundTripper(opts Options) *transport {
 	if opts.Upstream == nil {
-		opts.Upstream = newTransport()
+		opts.Upstream = newTransport(cmp.Or(opts.RequestDeadline, defaultRequestDeadline))
 	}
 	if opts.Ejector == nil {
 		opts.Ejector = resilience.NewEjector(time.Now)
