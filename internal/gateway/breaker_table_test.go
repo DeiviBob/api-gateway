@@ -394,3 +394,69 @@ func TestC10_T06_RealServerAnswersWithoutWaitingForTheBody(t *testing.T) {
 		})
 	}
 }
+
+func TestCA_13_6_NoAttemptWhenNothingIsLeft(t *testing.T) {
+	// B-38: a pipeline slower than the deadline leaves nothing for the upstream: 504 without an attempt,
+	// and no result for the breaker (C-12), so a closed circuit stays closed and a probe frees its slot.
+	for _, half := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			route := cbRoute("a", 0)
+			route.RateLimitRPM = 1000
+			opts := Options{RequestDeadline: time.Second, RateLimiter: slowLimiter{1100 * time.Millisecond}, Metrics: obs.NewMetrics(nil)}
+			e := breakerHandler(t, &fakeUpstream{answer: always(200)}, opts, route)
+			if half {
+				open(t, e.breakers, true)
+			}
+			for i := range 5 { // cbRoute opens after 5 failures
+				if w := do(e.h, "GET", "/a"); w.Code != http.StatusGatewayTimeout {
+					t.Fatalf("half-open %v, request %d: %d, want 504", half, i+1, w.Code)
+				}
+			}
+			if n := e.f.attempts(); n != 0 {
+				t.Fatalf("half-open %v: %d attempts with no time left, want 0", half, n)
+			}
+			want := resilience.Closed
+			if half {
+				want = resilience.HalfOpen
+			}
+			if s := e.breakers.State("s1"); s != want {
+				t.Fatalf("breaker %v, want %v: the deadline spent before the upstream has no result", s, want)
+			}
+		})
+	}
+}
+
+// calledUpstream notes each call before the fake reads the body.
+type calledUpstream struct {
+	calls atomic.Int32
+	*fakeUpstream
+}
+
+func (u *calledUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	u.calls.Add(1)
+	return u.fakeUpstream.RoundTrip(req)
+}
+
+func TestC10_T07_ProbeStreamsAKnownBodyEvenWithRetries(t *testing.T) {
+	// D-23: a probe never keeps its body, even one ≤ 1 MB on a route with retries; it calls the upstream
+	// before the body is whole.
+	synctest.Test(t, func(t *testing.T) {
+		up := &calledUpstream{fakeUpstream: &fakeUpstream{answer: always(200)}}
+		opts := Options{
+			Upstream: up, Metrics: obs.NewMetrics(nil), Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+		}
+		h, _ := newHandlerOpts(t, opts, cbRoute("a", 2))
+		open(t, opts.Breakers, true)
+		body := &countingBody{release: make(chan struct{}), data: "0123456789"}
+		done := make(chan int)
+		go func() { done <- do(h, "POST", "/a", withBody(body, 10)).Code }()
+		synctest.Wait()
+		if up.calls.Load() != 1 {
+			t.Fatalf("%d calls with the body still missing; want the probe to stream it", up.calls.Load())
+		}
+		close(body.release)
+		if code := <-done; code != http.StatusOK {
+			t.Fatalf("probe: %d, want 200", code)
+		}
+	})
+}

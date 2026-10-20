@@ -76,6 +76,13 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if isWebSocket(req) {
 		return t.webSocket(req, r, done)
 	}
+	// The pipeline spent the deadline: no attempt, and no result, since the upstream was not called
+	// (CA-13.6, C-12). Checked here because the timer below would fire in another goroutine.
+	if t.remaining(req) <= 0 {
+		done(resilience.Abandoned)
+		t.metrics.UpstreamError(r.ServiceName, obs.ReasonDeadline)
+		return nil, errDeadline
+	}
 	t.budgets.Request(r.ServiceID)
 	// The deadline checks the client's body before it cancels, which a context's own timer cannot.
 	ctx, cancel := context.WithCancelCause(req.Context())

@@ -179,6 +179,18 @@ func TestC10_T13_OutcomeOfAnEarlierStateIsIgnored(t *testing.T) {
 		probe(Success)
 		wantState(t, b, Closed, 0)
 	})
+	t.Run("granted while closed, fails once open", func(t *testing.T) {
+		b, c, _ := inState(t, Closed, 0)
+		late := mustAllow(t, b, false)
+		for range tableParams.MaxFailures {
+			mustAllow(t, b, false)(Failure)
+		}
+		c.advance(tableParams.Cooldown - time.Second)
+		late(Failure) // does not count, nor start the cooldown again
+		wantState(t, b, Open, 0)
+		c.advance(time.Second)
+		mustAllow(t, b, true)
+	})
 	t.Run("probe of a closed circuit fails", func(t *testing.T) {
 		b, _, probe := inState(t, HalfOpen, 0)
 		b.m["svc"].probes = 0 // a second probe, as with N = 2, so that one closes before the other ends
