@@ -707,7 +707,7 @@ No hay interfaz gráfica. Puntos de entrada:
 | S-03 | `created_at` en rutas para desempatar cuando la suma de pesos es 0. | CA-02.3 |
 | S-04 | Fallo de reconstrucción tras guardar: 500 `table rebuild failed`, el cambio queda, reintento por la recarga de respaldo, auditoría `error`. Fallo de base: 500 `internal error`, sin cambios. | CA-18.9 |
 | S-05 | `CORS_ALLOW_HEADERS` (opcional, separada por coma) se suma a los headers fijos. | CA-06.3 |
-| S-06 | `X-Forwarded-Proto` entrante se respeta solo desde `TRUSTED_PROXIES`; si no, `http`. `X-Forwarded-Host` = `Host` recibido. | CA-04.6 |
+| S-06 | `X-Forwarded-Proto` entrante se respeta solo desde `TRUSTED_PROXIES`; si no, `http`. `X-Forwarded-Host` = `Host` recibido. Las grafías con `_` de `Forwarded`, `X-Forwarded-For`, `-Host` y `-Proto` que manda el cliente no llegan al upstream (B-48). | CA-04.6 |
 | S-07 | JWKS caído: se usan las claves anteriores; sin claves nunca descargadas, 401 `unauthorized: invalid token`. Timeout de descarga 5 s. No afecta arranque ni `/readyz`. | CA-08.7 |
 | S-08 | Redis caído al arrancar: arranca degradado, reintenta en segundo plano, `/readyz` 200. Los avisos van por PostgreSQL (arquitectura D-05), así que la propagación no depende de Redis. | CA-26.2 |
 | S-09 | Sin Redis el poller no corre y el balanceo usa el último estado leído; sin dato, la instancia se considera sana. | CA-15.8 |
@@ -784,3 +784,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 2.2 | 2026-10-20 | Detalle (B-40, H-109 y H-113 de la vigésima verificación, decidido por el usuario): en CA-13.7, `timeout_ms` también cubre la conexión al upstream, con o sin body, y su timeout es un error de conexión (reintento, falla del breaker y de la instancia); en S-41 (2), el upstream que se cuelga después de empezar a leer el body. |
 | 2.2 | 2026-10-20 | Detalle (B-42, H-111): en CA-11.2, una identidad que no puede ir en un header da 401 `invalid token` sin llamar al upstream. |
 | 2.2 | 2026-10-20 | Detalle (B-43, H-126 de la vigesimoprimera verificación, decidido por el usuario): en CA-29.4, un timeout de conexión cuenta como `reason="connection"` y `timeout` queda para los headers que no llegan. |
+| 2.2 | 2026-10-20 | Detalle (B-48, H-128 de la vigesimosegunda verificación, decidido por el usuario): en S-06, las grafías con `_` de los headers de reenvío del cliente no llegan al upstream. |

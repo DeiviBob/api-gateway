@@ -176,7 +176,17 @@ Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confi
 - **`X-Forwarded-*`, lo que pidió el usuario:** `-Host` y `-Proto` se pisan como dicen CA-04.5 y CA-04.6, y `Forwarded` se borra. XFF se agrega a la cadena del cliente, como dice CA-04.5 (H-130). Las variantes con `_` (H-128) y los no estándar como `X-Forwarded-Prefix` o `X-Real-IP` (H-129) pasan intactos.
 - **Medios, propuesta:** H-128 como B-xx en la v1.0 (bug de la clase de B-25); H-138 y H-139 (tests) dentro de esas tareas; H-129 y H-130 a `/cambio` de CA-04.5; H-134 y H-135 a la v1.1.
 
-**Propuesta para volver a APTO** (pendiente de decisión del usuario): B-46 (H-127, con los tests de H-137 y H-138) y B-47 (H-131, con los fakes de H-139) en la v1.0, y B-48 (H-128, con el test de `X-Forwarded-Host` de H-139) si se decide que va en la v1.0. Después, una nueva `/verificar`.
+**Plan decidido por el usuario:**
+
+| Hallazgo | Severidad | Decisión |
+|---|---|---|
+| H-127, con H-137 y H-138 | Alto (❌ de CA-23.1/23.2) | B-46 (v1.0) |
+| H-131, con los fakes de H-139 | Bajo (❌ de CA-29.4) | B-47 (v1.0) |
+| H-128, con el test de `X-Forwarded-Host` de H-139 | Medio | B-48 (v1.0) |
+| H-129, H-130 | Medio / Bajo | `/cambio` de CA-04.5, pendiente |
+| H-132 a H-136, H-140 | Bajo / Medio | v1.1 |
+
+B-46, B-47 y B-48 quedaron hechas el 2026-10-20. Para volver a APTO falta una nueva `/verificar`.
 
 **Condiciones de entrega** (si se entregara así):
 - Siguen: revisión manual de los pares HEAD/GET de distinta auth guardados antes de C-09 (H-94 a); el requisito de S-39 (upstreams con el override de método desactivado, H-89); revisar a mano las duplicadas de antes de C-08 con `pinned_fields` antes de re-registrar (H-97).

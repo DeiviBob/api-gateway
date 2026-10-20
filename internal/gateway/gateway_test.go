@@ -152,6 +152,7 @@ func TestCA_04_5_ForwardedHeadersAndNoHopByHop(t *testing.T) {
 		r.Header.Set("X-Client-Hop", "1")
 		r.Header.Set("Keep-Alive", "timeout=5")
 		r.Header.Set("Forwarded", "for=1.2.3.4")
+		r.Header.Set("X-Forwarded-Host", "evil.example") // H-139: replaced by the Host received
 	})
 	h1 := got.Header
 	if xff := h1.Values("X-Forwarded-For"); len(xff) != 1 || xff[0] != "198.51.100.1, 198.51.100.2, 198.51.100.3, 203.0.113.9" {
@@ -160,8 +161,8 @@ func TestCA_04_5_ForwardedHeadersAndNoHopByHop(t *testing.T) {
 	if f := h1.Get("Forwarded"); f != "" {
 		t.Errorf("incoming Forwarded reached the upstream: %q", f)
 	}
-	if h1.Get("X-Forwarded-Host") != "public.example.com" || h1.Get("X-Forwarded-Proto") != "http" {
-		t.Errorf("X-Forwarded-Host/Proto = %q/%q", h1.Get("X-Forwarded-Host"), h1.Get("X-Forwarded-Proto"))
+	if xfh := h1.Values("X-Forwarded-Host"); len(xfh) != 1 || xfh[0] != "public.example.com" || h1.Get("X-Forwarded-Proto") != "http" {
+		t.Errorf("X-Forwarded-Host/Proto = %q/%q", xfh, h1.Get("X-Forwarded-Proto"))
 	}
 	for _, k := range []string{"X-Client-Hop", "Keep-Alive"} {
 		if h1.Get(k) != "" {
@@ -194,6 +195,35 @@ func TestCA_04_5_OnlyWebSocketUpgradeReachesUpstream(t *testing.T) {
 		}
 		if want == "" && (got.Header.Get("Connection") != "" || got.Header.Get("HTTP2-Settings") != "") {
 			t.Errorf("%s: upstream received Connection %q, HTTP2-Settings %q", upgrade, got.Header.Get("Connection"), got.Header.Get("HTTP2-Settings"))
+		}
+	}
+}
+
+// B-48 (H-128): WSGI, PHP and Rack read X_Forwarded_Proto as the same HTTP_X_FORWARDED_PROTO as
+// X-Forwarded-Proto, and the "_" spelling often wins: a client's spellings of the forwarding headers never
+// reach the upstream, from a trusted proxy either (S-06, CA-04.5, CA-04.6; like B-25 for the identity).
+func TestS_06_UnderscoreSpellingsOfForwardingHeadersAreDropped(t *testing.T) {
+	url, got := upstream(t)
+	trusted := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+	for _, tr := range [][]netip.Prefix{nil, trusted} {
+		*got = seen{}
+		h, _ := newHandler(t, tr, catalog.Route{ID: "a", PathPattern: "/", UpstreamURL: url})
+		do(h, "GET", "http://public.example.com/x", func(r *http.Request) {
+			for _, k := range []string{"X_forwarded_proto", "X_FORWARDED_FOR", "x_forwarded_host", "X-Forwarded_Proto"} {
+				r.Header[k] = []string{"https"}
+			}
+		})
+		for k := range got.Header {
+			canonical := k == "X-Forwarded-For" || k == "X-Forwarded-Host" || k == "X-Forwarded-Proto"
+			for _, name := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
+				if equalFoldDash(k, name) && !canonical {
+					t.Errorf("trusted=%v: the client's %s reached the upstream: %q", tr != nil, k, got.Header[k])
+				}
+			}
+		}
+		if got.Header.Get("X-Forwarded-Proto") != "http" || got.Header.Get("X-Forwarded-For") != "203.0.113.9" ||
+			got.Header.Get("X-Forwarded-Host") != "public.example.com" {
+			t.Errorf("trusted=%v: forwarded %q", tr != nil, got.Header)
 		}
 	}
 }

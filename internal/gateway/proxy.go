@@ -9,6 +9,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -192,6 +193,13 @@ func upstreamPath(path, raw, prefix string, strip bool) (string, string) {
 // setForwarded appends the peer to X-Forwarded-For and sets Host and Proto (CA-04.5, CA-04.6).
 // The incoming Proto is kept only from a trusted proxy; the gateway itself speaks plain http.
 func setForwarded(pr *httputil.ProxyRequest, trusted []netip.Prefix) {
+	// ReverseProxy drops only the canonical names, and WSGI, PHP and Rack read the "_" spellings as the
+	// same variable: none of the client's goes through (B-48, as B-25 for the identity).
+	for k := range pr.Out.Header {
+		if slices.ContainsFunc(forwardingHeaders, func(name string) bool { return equalFoldDash(k, name) }) {
+			delete(pr.Out.Header, k)
+		}
+	}
 	peer, _, err := net.SplitHostPort(pr.In.RemoteAddr)
 	if err != nil {
 		peer = pr.In.RemoteAddr
@@ -209,6 +217,8 @@ func setForwarded(pr *httputil.ProxyRequest, trusted []netip.Prefix) {
 	}
 	pr.Out.Header.Set("X-Forwarded-Proto", proto)
 }
+
+var forwardingHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"}
 
 func isTrusted(peer string, trusted []netip.Prefix) bool {
 	ip, err := netip.ParseAddr(peer)
