@@ -35,6 +35,9 @@ type fakeUpstream struct {
 var errNetwork = &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 
 func (f *fakeUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	if tr := httptrace.ContextClientTrace(req.Context()); tr != nil && tr.GetConn != nil {
+		tr.GetConn(req.URL.Host) // as net/http does before anything can fail on the network (B-42)
+	}
 	f.mu.Lock()
 	n := len(f.at)
 	f.at = append(f.at, time.Now())

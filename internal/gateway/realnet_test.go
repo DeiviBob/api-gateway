@@ -1,0 +1,441 @@
+package gateway
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/deivi/api-gateway/internal/auth"
+	"github.com/deivi/api-gateway/internal/catalog"
+	"github.com/deivi/api-gateway/internal/obs"
+	"github.com/deivi/api-gateway/internal/ratelimit"
+	"github.com/deivi/api-gateway/internal/resilience"
+	"github.com/deivi/api-gateway/internal/routing"
+)
+
+// These tests go through the real upstream pool (Options.Upstream nil) to servers on real sockets: what
+// they check depends on how net/http dials, writes the body and resends it (B-40 to B-42). They run on
+// real time, since synctest does not cover sockets, with short timeouts and wide margins.
+
+// realNet is a gateway over the RNF-10 pool, with its breakers and ejector at hand.
+type realNet struct {
+	h        http.Handler
+	breakers *resilience.Breakers
+	ejector  *resilience.Ejector
+	metrics  *obs.Metrics
+}
+
+func newRealNet(t *testing.T, deadline time.Duration, route catalog.Route) realNet {
+	t.Helper()
+	e := realNet{breakers: resilience.NewBreakers(time.Now), ejector: resilience.NewEjector(time.Now), metrics: obs.NewMetrics(nil)}
+	e.h, _ = newHandlerOpts(t, Options{RequestDeadline: deadline, Breakers: e.breakers, Ejector: e.ejector, Metrics: e.metrics}, route)
+	return e
+}
+
+// realRoute is cbRoute("a", retries) over the given instances.
+func realRoute(retries, timeoutMS int, instances ...string) catalog.Route {
+	r := cbRoute("a", retries)
+	r.UpstreamURL, r.UpstreamURLs, r.TimeoutMS = instances[0], instances, timeoutMS
+	return r
+}
+
+// hangingTLS accepts connections and never answers: a TLS handshake to it hangs, as with an instance
+// that stopped answering. It counts the connections.
+func hangingTLS(t *testing.T) (string, *atomic.Int32) {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accepted atomic.Int32
+	var mu sync.Mutex
+	var conns []net.Conn
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	return "https://" + ln.Addr().String(), &accepted
+}
+
+func putBody(body string) func(*http.Request) {
+	return withBody(strings.NewReader(body), int64(len(body)))
+}
+
+func timed(f func() int) (int, time.Duration) {
+	start := time.Now()
+	code := f()
+	return code, time.Since(start)
+}
+
+// B-40: connecting is part of timeout_ms with or without a body, and a connection that times out is the
+// upstream's failure: retried, a failure for the breaker and for the passive ejection (CA-13.1, CA-03.2).
+func TestCA_13_1_ConnectTimeoutIsRetriedWithABody(t *testing.T) {
+	for _, method := range []string{"GET", "PUT"} {
+		t.Run(method, func(t *testing.T) {
+			inst, accepted := hangingTLS(t)
+			e := newRealNet(t, 3*time.Second, realRoute(2, 100, inst))
+			req := func() int {
+				if method == "GET" {
+					return do(e.h, method, "/a").Code
+				}
+				return do(e.h, method, "/a", putBody("0123456789")).Code
+			}
+			code, took := timed(req)
+			if code != http.StatusBadGateway || took > 2*time.Second || accepted.Load() != 3 {
+				t.Fatalf("%d after %v with %d connections; want 502 after 3 attempts of 100 ms", code, took, accepted.Load())
+			}
+			if !e.ejector.Ejected(inst) {
+				req() // 6 attempts: past the 5 errors of CA-03.2
+			}
+			if !e.ejector.Ejected(inst) {
+				t.Fatal("the instance that does not connect was never ejected")
+			}
+			for range 3 {
+				req()
+			}
+			if s := e.breakers.State("s1"); s != resilience.Open {
+				t.Fatalf("breaker %v after 5 requests that could not connect; want open", s)
+			}
+		})
+	}
+}
+
+// B-40, CA-03.4: the retry of a body that could not connect goes to the other instance.
+func TestCA_03_4_ConnectTimeoutRetriesOnTheOtherInstance(t *testing.T) {
+	hanging, _ := hangingTLS(t)
+	var got atomic.Value
+	healthy := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got.Store(string(b))
+	}))
+	t.Cleanup(healthy.Close)
+	e := newRealNet(t, 3*time.Second, realRoute(2, 100, hanging, healthy.URL))
+	for range 2 { // round-robin: one of the two starts on the hanging instance
+		code, took := timed(func() int { return do(e.h, "PUT", "/a", putBody("0123456789")).Code })
+		if code != http.StatusOK || took > time.Second || got.Load() != "0123456789" {
+			t.Fatalf("%d after %v, body %q; want 200 from the healthy instance with the whole body", code, took, got.Load())
+		}
+	}
+}
+
+// staleThenSlow answers the first request of its first connection and keeps it idle; on the next request
+// it waits, then closes it without answering, so the transport resends that one on a new connection with
+// GetBody. Every later connection answers 200 after the same wait. It counts the connections.
+func staleThenSlow(t *testing.T, wait time.Duration) (string, *atomic.Int32) {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var n atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(first bool) {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				readReq := func() bool {
+					req, err := http.ReadRequest(br)
+					if err != nil {
+						return false
+					}
+					_, _ = io.Copy(io.Discard, req.Body)
+					return true
+				}
+				if !readReq() {
+					return
+				}
+				if first {
+					_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+					if readReq() {
+						time.Sleep(wait) // then close without answering
+					}
+					return
+				}
+				time.Sleep(wait)
+				_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+			}(n.Add(1) == 1)
+		}
+	}()
+	return "http://" + ln.Addr().String(), &n
+}
+
+// B-40, M12 of H-112: a body resent through GetBody on a new connection starts timeout_ms again, so
+// the wait on the stale connection is not charged to the new one.
+func TestCA_13_7_BodyResentOnANewConnectionHasItsOwnTimeout(t *testing.T) {
+	inst, conns := staleThenSlow(t, 250*time.Millisecond)
+	e := newRealNet(t, 3*time.Second, realRoute(1, 400, inst))
+	if code := do(e.h, "GET", "/a").Code; code != http.StatusOK {
+		t.Fatalf("first request %d; want 200 to leave an idle connection", code)
+	}
+	// net/http resends a body on a stale connection only for GET-like methods or with Idempotency-Key.
+	w := do(e.h, "PUT", "/a", putBody("0123456789"), func(r *http.Request) { r.Header.Set("Idempotency-Key", "k1") })
+	if w.Code != http.StatusOK || w.Body.String() != "ok" || conns.Load() != 2 {
+		t.Fatalf("%d %q over %d connections; want 200 from the resend, without a retry of the gateway", w.Code, w.Body.String(), conns.Load())
+	}
+}
+
+// B-40, M3 of H-112: a deadline that runs out in the wait between retries, after the upstream failed,
+// is a failure for the breaker (RN-11, C-12).
+func TestCA_14_5_DeadlineInTheBackoffAfterA503Fails(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(up.Close)
+	e := newRealNet(t, 120*time.Millisecond, realRoute(5, 1000, up.URL))
+	for i := range 5 {
+		if code := do(e.h, "GET", "/a").Code; code != http.StatusGatewayTimeout {
+			t.Fatalf("request %d: %d; want 504 once the deadline runs out between retries", i, code)
+		}
+	}
+	if s := e.breakers.State("s1"); s != resilience.Open {
+		t.Fatalf("breaker %v; want open after 5 deadlines that followed a 503", s)
+	}
+}
+
+// B-41: headers that arrive as timeout_ms fires are either a whole answer or a timeout, never an answer
+// whose attempt was already canceled (CA-13.7, CA-14.5, CA-28.1).
+func TestCA_13_7_HeadersAtTheTimeoutAreNeverCut(t *testing.T) {
+	body := strings.Repeat("y", 64<<10)
+	var n atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(time.Duration(15+n.Add(1)%11) * time.Millisecond) // 15 to 25 ms, around timeout_ms
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		time.Sleep(2 * time.Millisecond)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(up.Close)
+	route := realRoute(0, 20, up.URL)
+	route.CBMaxFailures = 1 << 30 // the timeouts must not open it: every request is to reach the upstream
+	e := newRealNet(t, 5*time.Second, route)
+	var whole, timedOut, cut atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 150 {
+				w := do(e.h, "GET", "/a")
+				switch {
+				case w.Code == http.StatusOK && w.Body.Len() == len(body):
+					whole.Add(1)
+				case w.Code == http.StatusBadGateway:
+					timedOut.Add(1)
+				default:
+					cut.Add(1)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	t.Logf("%d whole, %d timed out", whole.Load(), timedOut.Load())
+	if cut.Load() != 0 || whole.Load() == 0 || timedOut.Load() == 0 {
+		t.Fatalf("%d answers cut (%d whole, %d timed out); want none cut, on both sides of the timeout", cut.Load(), whole.Load(), timedOut.Load())
+	}
+}
+
+// B-41, M11 of H-112: a body that ends after the response headers starts no timeout, so an upstream that
+// answers first and then reads a slow body streams its whole answer.
+func TestCA_13_7_BodyEndingAfterTheHeadersStartsNoTimeout(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).EnableFullDuplex() // read the body after answering, as gRPC does
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		b, _ := io.ReadAll(r.Body)
+		time.Sleep(200 * time.Millisecond) // past timeout_ms, counted from the end of the body
+		_, _ = w.Write(b)
+	}))
+	t.Cleanup(up.Close)
+	e := newRealNet(t, 3*time.Second, realRoute(0, 100, up.URL))
+	w := do(e.h, "POST", "/a", func(r *http.Request) {
+		r.Body, r.ContentLength = io.NopCloser(&lateBody{d: 300 * time.Millisecond}), -1
+	})
+	if w.Code != http.StatusOK || w.Body.String() != "x" {
+		t.Fatalf("%d %q; want 200 with the whole answer", w.Code, w.Body.String())
+	}
+}
+
+// T-94 over the real transport (H-112): it reads the body to its end even with a Content-Length, which
+// starts timeout_ms; an upstream that hangs after reading it fails in timeout_ms, not at the deadline.
+func TestCA_13_7_RealTransportTimesTheHeadersFromTheEndOfTheBody(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(up.Close)
+	for name, length := range map[string]int64{"content-length": 11, "chunked": -1} {
+		t.Run(name, func(t *testing.T) {
+			e := newRealNet(t, 2*time.Second, realRoute(0, 100, up.URL))
+			code, took := timed(func() int {
+				return do(e.h, "POST", "/a", withBody(strings.NewReader("hello world"), length)).Code
+			})
+			if code != http.StatusBadGateway || took > time.Second {
+				t.Fatalf("%d after %v; want 502 after timeout_ms", code, took)
+			}
+		})
+	}
+}
+
+// B-42: an identity that cannot travel in a header is answered 401 before the upstream, so a token whose
+// claims carry control characters can neither reach the upstream nor count against it (CA-11.1, RN-11).
+func TestCA_11_1_IdentityThatCannotBeAHeaderIs401(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	t.Cleanup(up.Close)
+	reg := auth.NewRegistry()
+	reg.Register(auth.JWT, auth.NewJWT(auth.JWTConfig{Secret: secret}))
+	route := realRoute(0, 1000, up.URL)
+	route.AuthType, route.Filters = auth.JWT, json.RawMessage(`[{"name":"InjectUserHeaders"}]`)
+	breakers, ejector := resilience.NewBreakers(time.Now), resilience.NewEjector(time.Now)
+	h, _ := newHandlerOpts(t, Options{Auth: reg, Breakers: breakers, Ejector: ejector}, route)
+	token := func(c jwt.MapClaims) func(*http.Request) {
+		c["exp"] = time.Now().Add(time.Hour).Unix()
+		s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+s) }
+	}
+	for name, c := range map[string]jwt.MapClaims{
+		"sub":    {"sub": "ana\nX-Admin: 1"},
+		"scopes": {"sub": "ana", "scopes": []string{"read\r"}},
+		"scope":  {"sub": "ana", "scope": "read \x00write"},
+	} {
+		for range 2 * route.CBMaxFailures {
+			if w := do(h, "GET", "/a", token(c)); w.Code != http.StatusUnauthorized {
+				t.Fatalf("%s: %d %q; want 401", name, w.Code, w.Body.String())
+			}
+		}
+	}
+	if hits.Load() != 0 || breakers.State("s1") != resilience.Closed || ejector.Ejected(up.URL) {
+		t.Fatalf("%d requests reached the upstream, breaker %v, ejected %v; want none, closed, in rotation",
+			hits.Load(), breakers.State("s1"), ejector.Ejected(up.URL))
+	}
+	if w := do(h, "GET", "/a", token(jwt.MapClaims{"sub": "ana", "scope": "read\twrite"})); w.Code != http.StatusOK || hits.Load() != 1 {
+		t.Fatalf("valid identity: %d; want 200 from the upstream", w.Code)
+	}
+}
+
+// B-42: what the breaker and the passive ejection make of the real transport's errors. Refused or timed
+// out connections are the upstream's; a request the transport rejects before connecting is not (RN-11,
+// CA-03.2).
+func TestRN_11_TransportErrorsBeforeConnectingHaveNoResult(t *testing.T) {
+	hanging, _ := hangingTLS(t)
+	cases := []struct {
+		name    string
+		inst    string
+		header  string // an outgoing header value net/http refuses to send
+		state   resilience.State
+		ejected bool
+	}{
+		{"refused", "http://127.0.0.1:1", "", resilience.Open, true},
+		{"connect timeout", hanging, "", resilience.Open, true},
+		{"invalid header", "http://127.0.0.1:1", "a\nb", resilience.Closed, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			breakers, ejector := resilience.NewBreakers(time.Now), resilience.NewEjector(time.Now)
+			tr := newRoundTripper(Options{RequestDeadline: 2 * time.Second, Breakers: breakers, Ejector: ejector})
+			r := realRoute(0, 100, c.inst)
+			r.ServiceActive = true
+			route := routing.NewTable(1, []catalog.Route{r}).Entries()[0]
+			for range 5 {
+				req := httptest.NewRequestWithContext(context.WithValue(t.Context(), matchKey{}, match{route: &route}), "GET", "/a", nil)
+				if c.header != "" {
+					req.Header.Set("X-Bad", c.header)
+				}
+				if resp, err := tr.RoundTrip(req); err == nil {
+					_ = resp.Body.Close()
+					t.Fatal("no error")
+				}
+			}
+			if s := breakers.State("s1"); s != c.state || ejector.Ejected(c.inst) != c.ejected {
+				t.Fatalf("breaker %v, ejected %v; want %v, %v", s, ejector.Ejected(c.inst), c.state, c.ejected)
+			}
+		})
+	}
+}
+
+// clock is a time the pipeline moves: the rate limit stage spends exactly the deadline.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+
+type spendingLimiter struct {
+	c *clock
+	d time.Duration
+}
+
+func (l spendingLimiter) Allow(context.Context, time.Time, string, ...ratelimit.Limit) (ratelimit.Decision, error) {
+	l.c.mu.Lock()
+	l.c.t = l.c.t.Add(l.d)
+	l.c.mu.Unlock()
+	return ratelimit.Decision{Allowed: true}, nil
+}
+
+// B-42, M7 and M23 of H-112: with exactly nothing left of the deadline, no attempt (CA-13.6): not even
+// a connection is opened. Counted as a deadline (CA-29.4).
+func TestCA_13_6_NoAttemptWithExactlyNothingLeft(t *testing.T) {
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	var conns atomic.Int32
+	up.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	up.Start()
+	t.Cleanup(up.Close)
+	c := &clock{t: time.Unix(1_000_000, 0)}
+	route := realRoute(0, 1000, up.URL)
+	route.RateLimitRPM = 1000
+	m := obs.NewMetrics(nil)
+	h, _ := newHandlerOpts(t, Options{Now: c.now, RequestDeadline: time.Second, RateLimiter: spendingLimiter{c, time.Second}, Metrics: m}, route)
+	for range 50 {
+		if w := do(h, "GET", "/a"); w.Code != http.StatusGatewayTimeout {
+			t.Fatalf("%d; want 504", w.Code)
+		}
+	}
+	time.Sleep(50 * time.Millisecond) // a dial that started would be accepted by now
+	if conns.Load() != 0 {
+		t.Fatalf("%d connections to the upstream; want none", conns.Load())
+	}
+	if out := scrape(t, m); !strings.Contains(out, `gateway_upstream_errors_total{reason="deadline",service="svc"} 50`) {
+		t.Fatalf("deadline not counted:\n%s", grep(out, "gateway_upstream_errors_total"))
+	}
+}

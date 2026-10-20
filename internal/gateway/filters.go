@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/deivi/api-gateway/internal/auth"
@@ -38,6 +39,15 @@ func applyFilters(h http.Header, filters []routing.Filter, in *http.Request) {
 			}
 		}
 	}
+}
+
+// sendable reports whether InjectUserHeaders, if the route has it, can send id: net/http refuses a header
+// value with control characters, and the failed attempt would count against the upstream (B-42).
+func sendable(r *routing.Route, id auth.Identity) bool {
+	if !slices.ContainsFunc(r.RequestFilters(), func(f routing.Filter) bool { return f.Name == "InjectUserHeaders" }) {
+		return true
+	}
+	return validHeader(userIDHeader, id.UserID) && validHeader(userScopesHeader, strings.Join(id.Scopes, " "))
 }
 
 // isIdentityHeader also matches the "_" spellings (X_User_ID), which WSGI, PHP and Rack read as the

@@ -18,6 +18,9 @@ func authenticate(reg *auth.Registry, log *slog.Logger, next http.Handler) http.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m := r.Context().Value(matchKey{}).(match)
 		id, ok, err := authenticateTraced(reg, r, m)
+		if ok && err == nil && !sendable(m.route, id) { // checked here, since the proxy cannot refuse it (B-42)
+			err = auth.Unauthorized("invalid token")
+		}
 		var rejected *auth.Error
 		switch {
 		case errors.As(err, &rejected):
