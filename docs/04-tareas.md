@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 2.2 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v2.2 · 03-arquitectura.md v2.2
 
-**Progreso:** 115 / 133 tareas (T y B)
+**Progreso:** 116 / 133 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -951,7 +951,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
   - Hecho cuando: `TestCA_07_7_…` con los dos nombres, en mayúsculas, en minúsculas, con `_` y con valor vacío → 400 `url override not allowed`, sin llamar al upstream y con `requests_total{status="400"}`; `/a%2Fb` con `X-Original-URL` → 400 de override, no `invalid path`; una request sin esos headers pasa; los tests de CA-07.6 siguen en verde con su mensaje.
   - Depende de: —
   - Nota: `routeMatch` llama a `override(r)`, que devuelve el mensaje del 400 o `""`: primero `X-Original-URL`/`X-Rewrite-URL` (`urlOverrideHeaders`, con `equalFoldDash`) y después `methodOverride` (CA-07.6, sin cambios); con los dos a la vez gana `url override not allowed`. `TestCA_07_7_UrlOverrideIs400` (en rojo antes del arreglo) cubre los dos nombres, mayúsculas, minúsculas, `_`, valor vacío, antes de `Normalize` y los que no cuentan (`X-Original-URI`, `X-Forwarded-Prefix`, un nombre más largo). Compose: 400 con los dos headers, con `x_original_url` y con valor vacío; 200 con `X-Original-URI` y sin header. README actualizado. Sin atajos `ponytail:`.
-- [ ] **T-94** — Falla del breaker atribuible al upstream y `timeout_ms` desde el fin del body · M · C-12
+- [x] **T-94** — Falla del breaker atribuible al upstream y `timeout_ms` desde el fin del body · M · C-12
   - Qué (H-100, H-101):
     - `gateway/transport.go`: `timeout_ms` cuenta desde que el body terminó de enviarse al upstream (el `clientBody` registra el EOF; sin body, desde `WroteHeaders`) hasta los headers de respuesta, como `ResponseHeaderTimeout`; deja de cubrir el envío del body y la lectura de la respuesta (CA-13.7, D-08).
     - `outcome`: `Failure` solo por 5xx final, error de conexión con el upstream, timeout de headers o handshake WebSocket fallido; el plazo vencido esperando los headers con el body enviado entero, solo si un intento anterior de la misma request ya falló por esas causas; en los demás casos `Abandoned` (plazo vencido mientras el cliente manda el body o antes de llamar al upstream) (RN-11, CA-14.5, D-27).
@@ -963,6 +963,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
     - `TestC12_…` con synctest: upstream que no manda headers en `timeout_ms` desde el EOF → falla, aunque el body haya tardado más que `timeout_ms`; un upstream colgado con los valores por defecto (`retry_count` 2, 5 s, plazo 15 s) abre el circuito (el plazo vence en el tercer intento después de dos fallas); con un solo intento y el plazo vencido esperando los headers → sin resultado; error de conexión → falla; 5xx → falla; respuesta < 500 con un body de respuesta lento → éxito.
     - Siguen en verde CA-13.x, T1 a T13, CA-13.9, CA-13.10 y los de WebSocket y gRPC (RN-26).
   - Depende de: B-38
+  - Nota: `attempt` arma `timeout_ms` con un `headerTimeout` que arranca cuando el transport lee el EOF del body (`sentBody`, también en el `GetBody` de un reenvío; sin body, al empezar el intento) y para al llegar los headers; la respuesta ya no la cubre (`cancelBody` solo cancela). No se usó `httptrace.WroteRequest` porque los upstreams falsos de los tests no lo disparan; `http.Transport` lee el body hasta el EOF aunque tenga `Content-Length`. `attempts` devuelve `errDeadline` envuelto con `errExhausted` cuando el plazo vence después de un intento fallido, y `outcome` da `Abandoned` al `errDeadline` solo. El ejector no cambia: no cuenta el intento que corta el plazo. Tests: `internal/gateway/upstream_fault_test.go` (`TestC12_…`: body que termina 5 ms antes de `timeout_ms` → 200 sin abrir; 5 ms antes del plazo → 504 sin resultado en cerrado y semiabierto; timeout desde el fin del body; upstream colgado con los valores por defecto → abre; un solo intento cortado por el plazo → sin resultado; respuesta más lenta que `timeout_ms` → llega entera). Se actualizan a C-12: T11 (el plazo pasa a T12 y entra el timeout de headers), `TestCA_14_5_SlowClientBodyIsNotAFailure` (el goteo más largo que `timeout_ms` da 200; el upstream que no lee el body da 504 sin resultado, S-41) y `TestCA_14_5_UpstreamHungDuringATrickleIsBlamedOnTheClient`, que pasa a `TestCA_14_5_UpstreamHungAfterATrickleFails` (502 y abre). La PoC de H-100 de la decimonovena da 200 y el circuito cerrado. Mutaciones en rojo: el plazo nunca falla y el timer desde el inicio del intento. Compose: POST chunked de 3 s con `timeout_ms` 1000 → 200 (antes 408). README actualizado. Sin atajos `ponytail:`.
 
 ## Cobertura de criterios de aceptación
 

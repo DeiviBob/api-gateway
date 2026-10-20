@@ -236,19 +236,21 @@ func TestC10_T10_ProbeBelow500Closes(t *testing.T) {
 
 func TestC10_T11_ProbeFailureReopens(t *testing.T) {
 	cases := []struct {
-		name string
-		up   http.RoundTripper
-		want int
+		name    string
+		up      http.RoundTripper
+		timeout int // timeout_ms
+		want    int
 	}{
-		{"503, one attempt despite retry_count 2", &fakeUpstream{answer: always(503)}, http.StatusBadGateway},
-		{"network error", &fakeUpstream{answer: always(0)}, http.StatusBadGateway},
-		{"deadline with the body sent", bodyUpstream{read: true, answer: false}, http.StatusGatewayTimeout},
+		{"503, one attempt despite retry_count 2", &fakeUpstream{answer: always(503)}, 60_000, http.StatusBadGateway},
+		{"network error", &fakeUpstream{answer: always(0)}, 60_000, http.StatusBadGateway},
+		// A deadline that runs out first has no result (C-12): see T12.
+		{"no headers within timeout_ms after the body", bodyUpstream{read: true, answer: false}, 100, http.StatusBadGateway},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				route := cbRoute("a", 2)
-				route.TimeoutMS = 60_000
+				route.TimeoutMS = c.timeout
 				opts := Options{
 					Upstream: c.up, RequestDeadline: time.Second, Metrics: obs.NewMetrics(nil),
 					Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
@@ -298,6 +300,24 @@ func TestC10_T12_ProbeWithoutResultFreesItsSlot(t *testing.T) {
 			synctest.Wait()
 			if n, s := calls.Load(), opts.Breakers.State("s1"); n != 2 || s != resilience.HalfOpen {
 				t.Fatalf("%d calls, breaker %v; want the next request to probe", n, s)
+			}
+		})
+	})
+	t.Run("the deadline runs out waiting for the headers, before any failure", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			route := cbRoute("a", 2)
+			route.TimeoutMS = 60_000
+			opts := Options{
+				Upstream: bodyUpstream{read: true, answer: false}, RequestDeadline: time.Second, Metrics: obs.NewMetrics(nil),
+				Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+			}
+			h, _ := newHandlerOpts(t, opts, route)
+			open(t, opts.Breakers, true)
+			if w := do(h, "POST", "/a", withBody(strings.NewReader("0123456789"), 10)); w.Code != http.StatusGatewayTimeout {
+				t.Fatalf("probe: %d, want 504", w.Code)
+			}
+			if s := opts.Breakers.State("s1"); s != resilience.HalfOpen {
+				t.Fatalf("breaker %v: the deadline, not the upstream, ended the probe (C-12)", s)
 			}
 		})
 	})
