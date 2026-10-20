@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 2.2 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v2.2 · 03-arquitectura.md v2.2
 
-**Progreso:** 122 / 140 tareas (T y B)
+**Progreso:** 123 / 141 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -748,6 +748,8 @@ Bugs `B-xx` registrados por `/arreglar`.
 
 - [x] **B-45** — Las escrituras de administración que fallaban con 404, 409, 413 o 5xx no dejaban fila de auditoría (H-38 de verificaciones anteriores, CA-23.1, RN-14) · causa: `trackWrite` solo auditaba 400, 401 y 403 (D-15 antes de la decisión de H-38); en los demás errores la transacción de la escritura no llegaba a commitear (o no existía) y nadie insertaba la fila · reproducido: `TestCA_23_1_FailedWritesAreAudited` (0 filas para 404 de ruta, 404 de servicio, 409 por ambigüedad, 413 y 502 de discovery) · arreglo (decidido por el usuario, opción 1): `trackWrite` audita toda escritura con status ≥ 400, 4xx como `denied` y 5xx como `error`. El 500 `table rebuild failed` de S-04 ya tiene su fila (la que `MarkError` pasa a `error`): `written` lo avisa por el contexto (`setAudited`, como `setTarget`) y no se inserta otra. Los logs no cambian (WARN para 400, 401 y 403; los demás errores ya loguean su causa), salvo el mensaje del `INSERT` fallido, que pasa a `audit of a failed write failed`. Las API keys no responden error después de commitear (la invalidación de la caché no falla la request), así que no hay otro caso de doble fila. D-15 ya estaba corregido; README actualizado · test: `internal/admin/audit_integration_test.go`, Postgres real: `TestCA_23_1_FailedWritesAreAudited` (por tabla: los cinco casos dejan una fila con `actor`, `action`, `target` y `result` que corresponden) y `TestCA_18_9_RebuildFailureHasOneAuditRow` (una sola fila para el 500 de S-04). `TestCA_23_2_RejectedWritesAreAudited` ya no espera que un 404 quede sin auditar. Mutaciones en rojo: sin `setAudited` y con los 5xx como `denied`
 
+- [x] **B-46** — Un `target` con NUL o UTF-8 inválido hacía fallar el `INSERT` de auditoría: se podían probar tokens en el 9090 sin dejar filas (H-127 de la vigesimosegunda verificación, RN-14, CA-23.1, CA-23.2; con los tests de H-137 y H-138; en la v1.0, decidido por el usuario) · causa: B-44 acotaba el largo, pero Postgres no acepta `0x00` ni bytes UTF-8 inválidos en `text` (SQLSTATE 22021), y el `target` sale de `PathValue`, ya decodificado (`%00`, `%FF`), o del `name` del JSON. Con `ADMIN_TOKEN`, la consulta del catálogo fallaba igual: 500 en vez de 404 · reproducido: `TestCA_23_1_UnstorableTargetIsAudited` (0 filas para 401 con `%00` y `%FF`, 403 con `%C3%28` y 400 de `register` con `"a\u0000b"`; 500 para admin con `%00`; `\n` guardado crudo) · arreglo: `clipTarget` cambia cada control (C0, C1, NUL incluido) y cada byte inválido por U+FFFD (`strings.Map`, que ya convierte los bytes inválidos) antes de recortar; `serviceWrite` responde 404 sin consultar la base si el nombre no es UTF-8 válido o tiene NUL (los ids de rutas y API keys ya se validaban como UUID). README y D-15 corregidos como detalle · test: `internal/admin/audit_integration_test.go` (Postgres real: `TestCA_23_1_UnstorableTargetIsAudited`, siete casos con una fila cada uno y el `target` saneado, incluido un 404 de admin con 3000 `ñ` de H-140; `TestCA_18_9_RebuildFailureHasOneAuditRow` ahora mira `result = error`, H-137), `internal/admin/audit_test.go` (`TestCA_23_1_ServerErrorsAreAuditedAsError`, unitario con un `Auditor` falso: 500 de base en una ruta y en un servicio, 503 `routes not loaded` → una fila `error`; el 500 de S-04 y un 201 → ninguna; mata `>= 500` → `>= 502`, H-138) e `internal/audit/write_test.go` (NUL, inválido, controles y el recorte después de sanear)
+
 ## Fase 8 · Refinamiento
 Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan en la matriz de `docs/05-verificacion.md`.
 
@@ -1042,7 +1044,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-20.1 – CA-20.4 | T-19 |
 | CA-21.1 – CA-21.4 | T-30 |
 | CA-22.1 – CA-22.4 | T-32 |
-| CA-23.1 | T-09, T-44, B-44, B-45 |
+| CA-23.1 | T-09, T-44, B-44, B-45, B-46 |
 | CA-23.2 – CA-23.5 | T-44 |
 | CA-24.1 – CA-24.7 | T-13 |
 | CA-25.1 | T-13, T-14 |

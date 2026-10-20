@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,6 +30,9 @@ func (r *Registry) DeactivateService(ctx context.Context, name, actor, requestID
 // transaction: lock, change, version bump and audit row. Neither change can nest prefixes (RN-27):
 // every route of the service goes or stays.
 func (r *Registry) serviceWrite(ctx context.Context, name, action, change, actor, requestID string) (string, error) {
+	if !utf8.ValidString(name) || strings.ContainsRune(name, 0) { // Postgres would refuse the query (B-46)
+		return "", notFoundError(fmt.Sprintf("service %q not found", name))
+	}
 	var auditID string
 	err := db.InTx(ctx, r.DB, func(tx pgx.Tx) error {
 		var before, after []byte

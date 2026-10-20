@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -54,7 +57,15 @@ func MarkError(ctx context.Context, tx pgx.Tx, id string) error {
 const maxTarget = 128
 
 // clipTarget cuts target to maxTarget characters, never in the middle of one, and marks the cut with "…".
+// Control characters and invalid UTF-8 become U+FFFD first: Postgres refuses NUL and invalid bytes in
+// text, which would fail the INSERT, and a newline could pass for another row in an export (B-46).
 func clipTarget(target string) string {
+	target = strings.Map(func(r rune) rune { // Map also turns each invalid byte into RuneError
+		if unicode.IsControl(r) {
+			return utf8.RuneError
+		}
+		return r
+	}, target)
 	n := 0
 	for i := range target {
 		if n == maxTarget {

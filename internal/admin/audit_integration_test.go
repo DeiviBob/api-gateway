@@ -456,7 +456,44 @@ func TestCA_18_9_RebuildFailureHasOneAuditRow(t *testing.T) {
 		t.Fatalf("%d %q", w.Code, w.Body.String())
 	}
 	var rows int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE request_id = 'rebuild'`).Scan(&rows); err != nil || rows != 1 {
-		t.Fatalf("%d rows (err %v); want the one turned to error", rows, err)
+	var result string
+	if err := pool.QueryRow(ctx, `SELECT count(*), min(result) FROM audit_log WHERE request_id = 'rebuild'`).Scan(&rows, &result); err != nil || rows != 1 || result != "error" {
+		t.Fatalf("%d rows, result %q (err %v); want the one turned to error", rows, result, err)
+	}
+}
+
+// B-46 (H-127): Postgres keeps neither NUL nor invalid UTF-8 in text, so such a target made the INSERT
+// fail: a client could try tokens with %00 in the path and leave no row (RN-14, CA-23.2). Controls and
+// invalid bytes are stored as U+FFFD, and a service name that cannot be stored is not found (404).
+func TestCA_23_1_UnstorableTargetIsAudited(t *testing.T) {
+	e := newAuditEnv(t)
+	long := strings.Repeat("ñ", 3000)
+	cases := []struct {
+		name, token, method, path, body string
+		status                          int
+		target, result                  string
+	}{
+		{"401 NUL", "", "DELETE", "/gateway/services/x%00y", "", 401, "x\uFFFDy", "denied"},
+		{"401 0xFF", "", "DELETE", "/gateway/services/x%FFy", "", 401, "x\uFFFDy", "denied"},
+		{"403 invalid UTF-8", auditReadonlyTok, "DELETE", "/gateway/services/x%C3%28", "", 403, "x\uFFFD(", "denied"},
+		{"401 newline", "", "POST", "/gateway/services/a%0Aadmin/deactivate", "", 401, "a\uFFFDadmin", "denied"},
+		{"400 register NUL name", auditRegisterTok, "POST", "/gateway/register", `{"name":"a\u0000b","upstream_url":"http://a:1"}`, 400, "a\uFFFDb", "denied"},
+		{"404 admin NUL", auditAdminTok, "DELETE", "/gateway/services/x%00y", "", 404, "x\uFFFDy", "denied"},
+		{"404 admin long", auditAdminTok, "DELETE", "/gateway/services/" + long, "", 404, strings.Repeat("ñ", 128) + "…", "denied"},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			reqID := fmt.Sprintf("unstorable-%d", i)
+			if w := e.send(t, c.token, reqID, c.method, c.path, c.body); w.Code != c.status {
+				t.Fatalf("status %d %q, want %d", w.Code, w.Body.String(), c.status)
+			}
+			items := e.byRequestID(t, reqID)
+			if len(items) != 1 {
+				t.Fatalf("%d rows; want 1", len(items))
+			}
+			if items[0].Target != c.target || items[0].Result != c.result {
+				t.Errorf("target %q, result %q; want %q, %q", items[0].Target, items[0].Result, c.target, c.result)
+			}
+		})
 	}
 }

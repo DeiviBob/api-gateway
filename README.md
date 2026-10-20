@@ -98,7 +98,7 @@ Trazas: con `OTEL_EXPORTER_OTLP_ENDPOINT` (por ejemplo `http://otel-collector:43
 
 ## Auditoría
 
-Toda escritura de administración queda en `audit_log`, también las que no se aplican: las rechazadas o fallidas con 4xx quedan como `denied` (401 como `anonymous`; 403, 400, 404, 409 y 413 con el rol del token) y las de 5xx como `error`. Un `target` de más de 128 caracteres se guarda recortado, con `…` al final. Se consulta con el token de admin o de lectura, de la más reciente a la más vieja:
+Toda escritura de administración queda en `audit_log`, también las que no se aplican: las rechazadas o fallidas con 4xx quedan como `denied` (401 como `anonymous`; 403, 400, 404, 409 y 413 con el rol del token) y las de 5xx como `error`. Un `target` de más de 128 caracteres se guarda recortado, con `…` al final, y los caracteres de control o bytes que no son UTF-8 válido, como `�`. Se consulta con el token de admin o de lectura, de la más reciente a la más vieja:
 
 ```sh
 curl -H "Authorization: Bearer $ADMIN_TOKEN" \
