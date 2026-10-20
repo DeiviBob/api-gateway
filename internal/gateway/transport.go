@@ -11,6 +11,7 @@ import (
 	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -76,6 +77,13 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if isWebSocket(req) {
 		return t.webSocket(req, r, done)
 	}
+	// The pipeline spent the deadline: no attempt, and no result, since the upstream was not called
+	// (CA-13.6, C-12). Checked here because the timer below would fire in another goroutine.
+	if t.remaining(req) <= 0 {
+		done(resilience.Abandoned)
+		t.metrics.UpstreamError(r.ServiceName, obs.ReasonDeadline)
+		return nil, errDeadline
+	}
 	t.budgets.Request(r.ServiceID)
 	// The deadline checks the client's body before it cancels, which a context's own timer cannot.
 	ctx, cancel := context.WithCancelCause(req.Context())
@@ -125,10 +133,18 @@ func (t *transport) attempts(req *http.Request, r *routing.Route, probe bool) (*
 		total = 1
 	}
 	var failed string
+	// deadline is the error once the deadline ran out: a failure for the breaker only after an attempt of
+	// this request failed by the upstream (C-12).
+	deadline := func(afterFailure bool) error {
+		t.metrics.UpstreamError(r.ServiceName, obs.ReasonDeadline)
+		if afterFailure {
+			return fmt.Errorf("%w: %w", errDeadline, errExhausted)
+		}
+		return errDeadline
+	}
 	for i := 0; ; i++ {
 		if t.deadlineHit(req) { // no time left: no new attempt (CA-13.6)
-			t.metrics.UpstreamError(r.ServiceName, obs.ReasonDeadline)
-			return nil, errDeadline
+			return nil, deadline(i > 0)
 		}
 		if i > 0 && t.breakers.State(r.ServiceID) == resilience.Open { // another request opened it meanwhile
 			t.metrics.UpstreamError(r.ServiceName, obs.ReasonCircuitOpen)
@@ -150,8 +166,7 @@ func (t *transport) attempts(req *http.Request, r *routing.Route, probe bool) (*
 			return nil, clientBodyErr(req)
 		case t.deadlineHit(req):
 			closeBody(resp)
-			t.metrics.UpstreamError(r.ServiceName, obs.ReasonDeadline)
-			return nil, errDeadline
+			return nil, deadline(i > 0)
 		case req.Context().Err() != nil: // the client went away
 			closeBody(resp)
 			return nil, req.Context().Err()
@@ -171,8 +186,7 @@ func (t *transport) attempts(req *http.Request, r *routing.Route, probe bool) (*
 		closeBody(resp)
 		if !sleep(req.Context(), firstBackoff<<i) {
 			if t.deadlineHit(req) {
-				t.metrics.UpstreamError(r.ServiceName, obs.ReasonDeadline)
-				return nil, errDeadline
+				return nil, deadline(true)
 			}
 			return nil, req.Context().Err()
 		}
@@ -181,11 +195,14 @@ func (t *transport) attempts(req *http.Request, r *routing.Route, probe bool) (*
 	}
 }
 
-// outcome is the request's result for the breaker (RN-11): attempts exhausted or a final 5xx fail, any
-// answer below 500 succeeds, and a client that went away or failed to send its body counts neither way.
+// outcome is the request's result for the breaker (RN-11): only what the upstream is to blame for fails
+// (a final 5xx, a connection error, no headers within timeout_ms); any answer below 500 succeeds; a client
+// that went away or failed to send its body, or a deadline before any attempt failed, counts neither way.
 func outcome(req *http.Request, resp *http.Response, err error) resilience.Outcome {
 	switch {
 	case req.Context().Err() != nil || clientBodyErr(req) != nil:
+		return resilience.Abandoned
+	case errors.Is(err, errDeadline) && !errors.Is(err, errExhausted): // C-12
 		return resilience.Abandoned
 	case err != nil || resp.StatusCode >= http.StatusInternalServerError:
 		return resilience.Failure
@@ -251,8 +268,8 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// attempt sends req to inst. The timeout covers the whole attempt, body included (D-08), except for
-// a protocol switch, where it only covers the handshake.
+// attempt sends req to inst. timeout_ms runs from the end of the body to the response headers, like
+// ResponseHeaderTimeout: the client's pace is not the upstream's fault (CA-13.7, C-12, D-27).
 func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*http.Response, error) {
 	target, err := url.Parse(inst)
 	if err != nil { // validated at register; this is a safety net
@@ -263,11 +280,23 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 	spanCtx, span := startSpan(req.Context(), "upstream", trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("gateway.instance", inst)))
 	ctx, cancel := context.WithCancel(spanCtx)
-	timer := time.AfterFunc(attemptTimeout(r), func() { stall(req); cancel() })
+	timeout := headerTimeout{d: attemptTimeout(r), cancel: cancel}
 	out := req.Clone(ctx)
+	if out.Body == nil || out.Body == http.NoBody {
+		timeout.start()
+	} else {
+		out.Body = &sentBody{ReadCloser: out.Body, sent: timeout.start}
+		if getBody := out.GetBody; getBody != nil { // the transport resends it on a stale connection
+			out.GetBody = func() (io.ReadCloser, error) {
+				b, err := getBody()
+				return &sentBody{ReadCloser: b, sent: timeout.start}, err
+			}
+		}
+	}
 	(&httputil.ProxyRequest{Out: out}).SetURL(target)
 	obs.Propagator.Inject(ctx, propagation.HeaderCarrier(out.Header))
 	resp, err := t.inner.RoundTrip(out)
+	fired := timeout.stop()
 	if err == nil {
 		span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
 	}
@@ -275,18 +304,66 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 	t.report(req, inst, resp, err)
 	if err != nil {
 		cancel()
-		if timer.Stop() || !errors.Is(err, context.Canceled) {
+		if !fired || !errors.Is(err, context.Canceled) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("upstream %s: %w", inst, context.DeadlineExceeded) // our timer fired
 	}
 	if rwc, ok := resp.Body.(io.ReadWriteCloser); ok && resp.StatusCode == http.StatusSwitchingProtocols {
-		timer.Stop()
 		resp.Body = &cancelRWC{rwc, cancel}
 		return resp, nil
 	}
-	resp.Body = &cancelBody{resp.Body, func() { timer.Stop(); cancel() }}
+	resp.Body = &cancelBody{resp.Body, cancel}
 	return resp, nil
+}
+
+// headerTimeout is timeout_ms of one attempt: started once the body is sent, stopped at the headers.
+type headerTimeout struct {
+	d      time.Duration
+	cancel func()
+	mu     sync.Mutex
+	timer  *time.Timer
+	done   bool // the headers came, or the attempt ended: a body read after that starts nothing
+	fired  bool
+}
+
+func (h *headerTimeout) start() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.timer == nil && !h.done {
+		h.timer = time.AfterFunc(h.d, func() {
+			h.mu.Lock()
+			h.fired = true
+			h.mu.Unlock()
+			h.cancel()
+		})
+	}
+}
+
+// stop ends the timeout and reports whether it fired.
+func (h *headerTimeout) stop() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.done = true
+	if h.timer != nil {
+		h.timer.Stop()
+	}
+	return h.fired
+}
+
+// sentBody calls sent once the upstream transport has read the whole body, which it does to the end even
+// with a Content-Length.
+type sentBody struct {
+	io.ReadCloser
+	sent func()
+}
+
+func (b *sentBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF { //nolint:errorlint // Read returns io.EOF itself, never wrapped
+		b.sent()
+	}
+	return n, err
 }
 
 // report feeds the passive ejection: a network error, a timeout or a 5xx is an error of the instance

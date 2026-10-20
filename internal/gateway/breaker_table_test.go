@@ -236,19 +236,21 @@ func TestC10_T10_ProbeBelow500Closes(t *testing.T) {
 
 func TestC10_T11_ProbeFailureReopens(t *testing.T) {
 	cases := []struct {
-		name string
-		up   http.RoundTripper
-		want int
+		name    string
+		up      http.RoundTripper
+		timeout int // timeout_ms
+		want    int
 	}{
-		{"503, one attempt despite retry_count 2", &fakeUpstream{answer: always(503)}, http.StatusBadGateway},
-		{"network error", &fakeUpstream{answer: always(0)}, http.StatusBadGateway},
-		{"deadline with the body sent", bodyUpstream{read: true, answer: false}, http.StatusGatewayTimeout},
+		{"503, one attempt despite retry_count 2", &fakeUpstream{answer: always(503)}, 60_000, http.StatusBadGateway},
+		{"network error", &fakeUpstream{answer: always(0)}, 60_000, http.StatusBadGateway},
+		// A deadline that runs out first has no result (C-12): see T12.
+		{"no headers within timeout_ms after the body", bodyUpstream{read: true, answer: false}, 100, http.StatusBadGateway},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				route := cbRoute("a", 2)
-				route.TimeoutMS = 60_000
+				route.TimeoutMS = c.timeout
 				opts := Options{
 					Upstream: c.up, RequestDeadline: time.Second, Metrics: obs.NewMetrics(nil),
 					Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
@@ -298,6 +300,24 @@ func TestC10_T12_ProbeWithoutResultFreesItsSlot(t *testing.T) {
 			synctest.Wait()
 			if n, s := calls.Load(), opts.Breakers.State("s1"); n != 2 || s != resilience.HalfOpen {
 				t.Fatalf("%d calls, breaker %v; want the next request to probe", n, s)
+			}
+		})
+	})
+	t.Run("the deadline runs out waiting for the headers, before any failure", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			route := cbRoute("a", 2)
+			route.TimeoutMS = 60_000
+			opts := Options{
+				Upstream: bodyUpstream{read: true, answer: false}, RequestDeadline: time.Second, Metrics: obs.NewMetrics(nil),
+				Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+			}
+			h, _ := newHandlerOpts(t, opts, route)
+			open(t, opts.Breakers, true)
+			if w := do(h, "POST", "/a", withBody(strings.NewReader("0123456789"), 10)); w.Code != http.StatusGatewayTimeout {
+				t.Fatalf("probe: %d, want 504", w.Code)
+			}
+			if s := opts.Breakers.State("s1"); s != resilience.HalfOpen {
+				t.Fatalf("breaker %v: the deadline, not the upstream, ended the probe (C-12)", s)
 			}
 		})
 	})
@@ -372,7 +392,11 @@ func TestC10_T06_RealServerAnswersWithoutWaitingForTheBody(t *testing.T) {
 			e := breakerHandler(t, &fakeUpstream{answer: always(200)}, Options{}, cbRoute("a", 0))
 			_, done, _ := e.breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
 			done(resilience.Failure)
-			srv := httptest.NewServer(e.h)
+			returned := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				e.h.ServeHTTP(w, r)
+				close(returned)
+			}))
 			defer srv.Close()
 			c, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", srv.Listener.Addr().String())
 			if err != nil {
@@ -391,6 +415,152 @@ func TestC10_T06_RealServerAnswersWithoutWaitingForTheBody(t *testing.T) {
 			if resp.StatusCode != http.StatusServiceUnavailable || !resp.Close {
 				t.Fatalf("%d, close %v; want 503 closing the connection", resp.StatusCode, resp.Close)
 			}
+			if _, err := io.ReadAll(resp.Body); err != nil {
+				t.Fatalf("reading the 503: %v", err)
+			}
+			select { // B-39: the handler, its log line and its metrics do not wait for the body either
+			case <-returned:
+			case <-time.After(time.Second):
+				t.Fatal("the handler still reads the client's body after the 503")
+			}
 		})
+	}
+}
+
+func TestCA_13_6_NoAttemptWhenNothingIsLeft(t *testing.T) {
+	// B-38: a pipeline slower than the deadline leaves nothing for the upstream: 504 without an attempt,
+	// and no result for the breaker (C-12), so a closed circuit stays closed and a probe frees its slot.
+	for _, half := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			route := cbRoute("a", 0)
+			route.RateLimitRPM = 1000
+			opts := Options{RequestDeadline: time.Second, RateLimiter: slowLimiter{1100 * time.Millisecond}, Metrics: obs.NewMetrics(nil)}
+			e := breakerHandler(t, &fakeUpstream{answer: always(200)}, opts, route)
+			if half {
+				open(t, e.breakers, true)
+			}
+			for i := range 5 { // cbRoute opens after 5 failures
+				if w := do(e.h, "GET", "/a"); w.Code != http.StatusGatewayTimeout {
+					t.Fatalf("half-open %v, request %d: %d, want 504", half, i+1, w.Code)
+				}
+			}
+			if n := e.f.attempts(); n != 0 {
+				t.Fatalf("half-open %v: %d attempts with no time left, want 0", half, n)
+			}
+			want := resilience.Closed
+			if half {
+				want = resilience.HalfOpen
+			}
+			if s := e.breakers.State("s1"); s != want {
+				t.Fatalf("breaker %v, want %v: the deadline spent before the upstream has no result", s, want)
+			}
+		})
+	}
+}
+
+// calledUpstream notes each call before the fake reads the body.
+type calledUpstream struct {
+	calls atomic.Int32
+	*fakeUpstream
+}
+
+func (u *calledUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	u.calls.Add(1)
+	return u.fakeUpstream.RoundTrip(req)
+}
+
+func TestC10_T07_ProbeStreamsAKnownBodyEvenWithRetries(t *testing.T) {
+	// D-23: a probe never keeps its body, even one ≤ 1 MB on a route with retries; it calls the upstream
+	// before the body is whole.
+	synctest.Test(t, func(t *testing.T) {
+		up := &calledUpstream{fakeUpstream: &fakeUpstream{answer: always(200)}}
+		opts := Options{
+			Upstream: up, Metrics: obs.NewMetrics(nil), Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
+		}
+		h, _ := newHandlerOpts(t, opts, cbRoute("a", 2))
+		open(t, opts.Breakers, true)
+		body := &countingBody{release: make(chan struct{}), data: "0123456789"}
+		done := make(chan int)
+		go func() { done <- do(h, "POST", "/a", withBody(body, 10)).Code }()
+		synctest.Wait()
+		if up.calls.Load() != 1 {
+			t.Fatalf("%d calls with the body still missing; want the probe to stream it", up.calls.Load())
+		}
+		close(body.release)
+		if code := <-done; code != http.StatusOK {
+			t.Fatalf("probe: %d, want 200", code)
+		}
+	})
+}
+
+func TestC10_T06_NoBodyKeepsTheConnection(t *testing.T) {
+	// Only a request with a body unread closes the connection with its 503.
+	e := breakerHandler(t, &fakeUpstream{answer: always(200)}, Options{}, cbRoute("a", 0))
+	_, done, _ := e.breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: time.Hour})
+	done(resilience.Failure)
+	srv := httptest.NewServer(e.h)
+	defer srv.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/a", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Close {
+		t.Fatalf("%d, close %v; want 503 keeping the connection", resp.StatusCode, resp.Close)
+	}
+}
+
+func TestC10_T11_RefusedConnectionFailsTheProbeWithoutWaitingForTheBody(t *testing.T) {
+	// B-39: net/http's transport closes the body when the dial fails, and the server's Close read the
+	// client's body up to the ReadTimeout: the 502 came that late, and the probe ended without a result.
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := "http://" + ln.Addr().String()
+	_ = ln.Close()
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
+	opts := Options{
+		Metrics: obs.NewMetrics(nil), Ejector: resilience.NewEjector(time.Now),
+		Breakers: resilience.NewBreakers(func() time.Time { return time.Unix(0, now.Load()) }),
+	}
+	route := cbRoute("a", 0)
+	route.UpstreamURL = refused
+	h, _ := newHandlerOpts(t, opts, route)
+	open := func() {
+		_, done, err := opts.Breakers.Allow("s1", resilience.BreakerParams{MaxFailures: 1, Cooldown: 30 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done(resilience.Failure)
+		now.Add(int64(31 * time.Second))
+	}
+	open()
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	c, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.Write([]byte("POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatalf("no answer while the body is missing: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("probe: %d, want 502", resp.StatusCode)
+	}
+	if s := opts.Breakers.State("s1"); s != resilience.Open {
+		t.Fatalf("breaker %v after the probe failed to connect, want Open (T11)", s)
 	}
 }

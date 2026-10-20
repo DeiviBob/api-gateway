@@ -295,8 +295,10 @@ func (u bodyUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func TestCA_14_5_SlowClientBodyIsNotAFailure(t *testing.T) {
-	// B-27: the attempt's or the request's time running out while the upstream waits for the client's
-	// body says nothing about the upstream; a slow upstream with the whole body still fails (RN-11).
+	// B-27: the request's time running out while the upstream waits for the client's body says nothing
+	// about the upstream; since C-12 timeout_ms starts once the body is sent, so a body slower than it
+	// passes. A slow upstream with the whole body still fails (RN-11); one that never reads it has no
+	// headers timer, and the deadline that cuts it has no result (S-41).
 	ws := func(r *http.Request) { r.Header.Set("Upgrade", "websocket"); r.Header.Set("Connection", "Upgrade") }
 	trickle := func() io.Reader { return &trickleReader{n: 100} } // 2 s, past every timeout below
 	full := func() io.Reader { return strings.NewReader("whole body") }
@@ -310,12 +312,12 @@ func TestCA_14_5_SlowClientBodyIsNotAFailure(t *testing.T) {
 		code     int
 		state    resilience.State
 	}{
-		{"trickle past the attempt timeout", bodyUpstream{true, true}, trickle, 100, time.Minute, false, http.StatusRequestTimeout, resilience.Closed},
+		{"trickle past the attempt timeout", bodyUpstream{true, true}, trickle, 100, time.Minute, false, http.StatusOK, resilience.Closed},
 		{"trickle past the request deadline", bodyUpstream{true, true}, trickle, 10_000, 100 * time.Millisecond, false, http.StatusRequestTimeout, resilience.Closed},
-		{"websocket handshake with a trickling body", bodyUpstream{true, true}, trickle, 100, time.Minute, true, http.StatusRequestTimeout, resilience.Closed},
+		{"websocket handshake with a trickling body", bodyUpstream{true, true}, trickle, 100, time.Minute, true, http.StatusOK, resilience.Closed},
 		{"websocket handshake with a cut body", bodyUpstream{true, true}, func() io.Reader { return &cutReader{n: 3} }, 100, time.Minute, true, http.StatusBadRequest, resilience.Closed},
 		{"upstream that never answers", bodyUpstream{true, false}, full, 100, time.Minute, false, http.StatusBadGateway, resilience.Open},
-		{"upstream that never reads the body", bodyUpstream{false, false}, full, 100, time.Minute, false, http.StatusBadGateway, resilience.Open},
+		{"upstream that never reads the body", bodyUpstream{false, false}, full, 100, time.Second, false, http.StatusGatewayTimeout, resilience.Closed},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -342,7 +344,7 @@ func TestCA_14_5_SlowClientBodyIsNotAFailure(t *testing.T) {
 				if s := opts.Breakers.State("s1"); s != c.state {
 					t.Errorf("breaker %v, want %v", s, c.state)
 				}
-				if c.state == resilience.Closed {
+				if c.state == resilience.Closed && c.code < http.StatusInternalServerError { // the client's, or a success
 					if opts.Ejector.Ejected("http://up") {
 						t.Error("instance ejected")
 					}
@@ -575,9 +577,10 @@ func TestCA_14_5_TrickleWhileBufferingForARetryIs408(t *testing.T) {
 	})
 }
 
-func TestCA_14_5_UpstreamHungDuringATrickleIsBlamedOnTheClient(t *testing.T) {
-	// T-87 (H-66): control of the assumption of B-27. While the upstream still reads a trickling upload,
-	// time running out blames the client (408, Abandoned) even if the upstream would never have answered.
+func TestCA_14_5_UpstreamHungAfterATrickleFails(t *testing.T) {
+	// T-87 (H-66) fixed that a trickling upload blamed the client even if the upstream would never have
+	// answered. Since C-12 timeout_ms starts once the body is sent: an upstream that then sends no
+	// headers within it fails.
 	synctest.Test(t, func(t *testing.T) {
 		route := cbRoute("a", 0)
 		route.TimeoutMS = 100
@@ -586,9 +589,15 @@ func TestCA_14_5_UpstreamHungDuringATrickleIsBlamedOnTheClient(t *testing.T) {
 			Breakers: resilience.NewBreakers(time.Now), Ejector: resilience.NewEjector(time.Now),
 		}
 		h, _ := newHandlerOpts(t, opts, route)
-		w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(&trickleReader{n: 100}), -1 })
-		if w.Code != http.StatusRequestTimeout || opts.Breakers.State("s1") != resilience.Closed {
-			t.Errorf("status %d, breaker %v: the assumption changed, update B-27's note", w.Code, opts.Breakers.State("s1"))
+		for i := range route.CBMaxFailures {
+			start := time.Now()
+			w := do(h, "POST", "/a", func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(&trickleReader{n: 100}), -1 })
+			if w.Code != http.StatusBadGateway || time.Since(start) != 2100*time.Millisecond {
+				t.Fatalf("request %d: %d after %v, want 502 one timeout_ms after the 2 s body", i+1, w.Code, time.Since(start))
+			}
+		}
+		if s := opts.Breakers.State("s1"); s != resilience.Open {
+			t.Errorf("breaker %v, want Open", s)
 		}
 	})
 }
