@@ -12,18 +12,22 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/deivi/api-gateway/internal/auth"
 	"github.com/deivi/api-gateway/internal/config"
 	"github.com/deivi/api-gateway/internal/platform/httpx"
 )
 
-// newTransport is the upstream pool of RNF-10.
+// newTransport is the upstream pool of RNF-10. Connecting has no limit of its own: DefaultTransport's
+// 30 s dial and 10 s TLS handshake would cut a longer timeout_ms, which covers connecting (CA-13.7, B-47).
 func newTransport() *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.MaxIdleConns = config.UpstreamMaxIdleConns
 	tr.MaxIdleConnsPerHost = config.UpstreamMaxIdleConnsPerHost
 	tr.IdleConnTimeout = config.UpstreamIdleConnTimeout
+	tr.DialContext = (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext
+	tr.TLSHandshakeTimeout = 0
 	return tr
 }
 

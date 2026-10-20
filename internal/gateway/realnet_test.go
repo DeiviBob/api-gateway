@@ -591,3 +591,19 @@ func TestRN_11_LocalErrorWithRetriesIsNotRetried(t *testing.T) {
 		t.Fatalf("breaker %v, ejected %v; want closed, in rotation", breakers.State("s1"), ejector.Ejected(up.URL))
 	}
 }
+
+// B-47 (H-131): the pool inherited DefaultTransport's 10 s TLSHandshakeTimeout, so with a timeout_ms past
+// it a hanging handshake was cut at 10 s by net/http, as a timeout. timeout_ms is the one limit, and its
+// end before a connection is a connection error (CA-13.7, CA-29.4). Real time: it takes timeout_ms.
+func TestCA_29_4_HandshakePastTenSecondsIsAConnectionError(t *testing.T) {
+	t.Parallel()
+	inst, _ := hangingTLS(t)
+	e := newRealNet(t, 15*time.Second, realRoute(0, 10500, inst))
+	code, took := timed(func() int { return do(e.h, "GET", "/a").Code })
+	if code != http.StatusBadGateway || took < 10400*time.Millisecond || took > 12*time.Second {
+		t.Fatalf("%d after %v; want 502 at timeout_ms (10.5 s)", code, took)
+	}
+	if out := scrape(t, e.metrics); !strings.Contains(out, `gateway_upstream_errors_total{reason="connection",service="svc"} 1`) {
+		t.Fatalf("a hanging handshake is a connection error:\n%s", grep(out, "gateway_upstream_errors_total"))
+	}
+}

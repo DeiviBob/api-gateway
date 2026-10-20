@@ -355,6 +355,7 @@ func (l slowLimiter) Allow(context.Context, time.Time, string, ...ratelimit.Limi
 type slowUpstream struct{ d time.Duration }
 
 func (u slowUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	traceConn(req)
 	select {
 	case <-time.After(u.d):
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: req}, nil

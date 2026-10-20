@@ -320,6 +320,8 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 		case err == nil || errors.Is(err, context.Canceled):
 			err = fmt.Errorf("upstream %s: %w", inst, context.DeadlineExceeded)
 		}
+	} else if err != nil && asked.Load() && !connected.Load() && req.Context().Err() == nil {
+		err = fmt.Errorf("%w: %w", errConnect, err) // the transport's own dial or TLS error, timeouts included (B-47)
 	}
 	if err == nil {
 		span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))

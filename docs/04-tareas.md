@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 2.2 | Fecha: 2026-10-19
 > Basado en: 02-spec.md v2.2 · 03-arquitectura.md v2.2
 
-**Progreso:** 123 / 141 tareas (T y B)
+**Progreso:** 124 / 142 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -750,6 +750,8 @@ Bugs `B-xx` registrados por `/arreglar`.
 
 - [x] **B-46** — Un `target` con NUL o UTF-8 inválido hacía fallar el `INSERT` de auditoría: se podían probar tokens en el 9090 sin dejar filas (H-127 de la vigesimosegunda verificación, RN-14, CA-23.1, CA-23.2; con los tests de H-137 y H-138; en la v1.0, decidido por el usuario) · causa: B-44 acotaba el largo, pero Postgres no acepta `0x00` ni bytes UTF-8 inválidos en `text` (SQLSTATE 22021), y el `target` sale de `PathValue`, ya decodificado (`%00`, `%FF`), o del `name` del JSON. Con `ADMIN_TOKEN`, la consulta del catálogo fallaba igual: 500 en vez de 404 · reproducido: `TestCA_23_1_UnstorableTargetIsAudited` (0 filas para 401 con `%00` y `%FF`, 403 con `%C3%28` y 400 de `register` con `"a\u0000b"`; 500 para admin con `%00`; `\n` guardado crudo) · arreglo: `clipTarget` cambia cada control (C0, C1, NUL incluido) y cada byte inválido por U+FFFD (`strings.Map`, que ya convierte los bytes inválidos) antes de recortar; `serviceWrite` responde 404 sin consultar la base si el nombre no es UTF-8 válido o tiene NUL (los ids de rutas y API keys ya se validaban como UUID). README y D-15 corregidos como detalle · test: `internal/admin/audit_integration_test.go` (Postgres real: `TestCA_23_1_UnstorableTargetIsAudited`, siete casos con una fila cada uno y el `target` saneado, incluido un 404 de admin con 3000 `ñ` de H-140; `TestCA_18_9_RebuildFailureHasOneAuditRow` ahora mira `result = error`, H-137), `internal/admin/audit_test.go` (`TestCA_23_1_ServerErrorsAreAuditedAsError`, unitario con un `Auditor` falso: 500 de base en una ruta y en un servicio, 503 `routes not loaded` → una fila `error`; el 500 de S-04 y un 201 → ninguna; mata `>= 500` → `>= 502`, H-138) e `internal/audit/write_test.go` (NUL, inválido, controles y el recorte después de sanear)
 
+- [x] **B-47** — Con `timeout_ms` mayor a 10 s, un handshake TLS colgado se cortaba a los 10 s y contaba como `reason="timeout"` (H-131 de la vigesimosegunda verificación, CA-13.7, CA-29.4; con los fakes de H-139; en la v1.0, decidido por el usuario) · causa: `newTransport` heredaba de `DefaultTransport` el `TLSHandshakeTimeout` de 10 s y el dial de 30 s, que cortaban antes que `timeout_ms` (admite hasta 300 000), y B-43 solo marcaba `errConnect` cuando disparaba el timer propio: el timeout de net/http (un `net.Error` con `Timeout()`) salía como `timeout` · reproducido: `TestCA_29_4_HandshakePastTenSecondsIsAConnectionError` (502 a los 10,01 s en vez de 10,5) y el caso `tlsTimeout` de `TestCA_29_4_UpstreamErrorReasons` (`timeout` en vez de `connection`) · arreglo: el pool usa un `net.Dialer` sin timeout (con el keep-alive de 30 s de siempre) y `TLSHandshakeTimeout = 0`: manda `timeout_ms`, y el plazo de la request sigue acotando todo. En `attempt`, cualquier error del transport después de `GetConn` y sin `GotConn` (con la request todavía viva) se envuelve en `errConnect`. Los upstreams falsos llaman a `traceConn` (`GetConn` y `GotConn`) como net/http, o solo a `askConn` los que modelan un host que no acepta la conexión (`hungUpstream`, `bodyUpstream` sin leer, `fakeUpstream{noConn}`) (H-139). D-08 corregido como detalle · test: `internal/gateway/realnet_test.go` (`TestCA_29_4_HandshakePastTenSecondsIsAConnectionError`, pool real contra un listener que nunca contesta el handshake, `timeout_ms` 10500: 502 a los ~10,5 s con `reason="connection"`; tarda eso en tiempo real y corre con `t.Parallel`) y `internal/gateway/breaker_test.go` (`TestCA_29_4_UpstreamErrorReasons`: `timeout_ms` vencido sin conexión y el timeout propio del transport → `connection`; los de headers siguen como `timeout`). Mutaciones en rojo: sin la clasificación y con el `TLSHandshakeTimeout` de 10 s. Sin test: quitar el timeout de 30 s del dial (pediría un test de más de 30 s)
+
 ## Fase 8 · Refinamiento
 Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan en la matriz de `docs/05-verificacion.md`.
 
@@ -1015,7 +1017,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-12.4, 12.6, 12.7, 12.8 | T-35 |
 | CA-13.1 – CA-13.5, 13.9, 13.10 | T-39 (CA-13.1 también T-94 y B-40) |
 | CA-13.6 | T-39, T-91 (C-10), B-38, T-94 (C-12), B-42 |
-| CA-13.7 | T-38, T-94 (C-12), B-40, B-41, B-43 |
+| CA-13.7 | T-38, T-94 (C-12), B-40, B-41, B-43, B-47 |
 | CA-13.8 | T-37, T-39 |
 | CA-14.1 | T-36, T-40, T-91, B-39 |
 | CA-14.2, 14.3, 14.4 | T-36, T-91 (C-10) |
@@ -1061,7 +1063,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-28.4 | T-07 |
 | CA-28.5 | T-43, T-45 |
 | CA-29.1, 29.2, 29.3, 29.6 | T-33 |
-| CA-29.4 | T-40, B-43 |
+| CA-29.4 | T-40, B-43, B-47 |
 | CA-29.5 | T-40, T-42 |
 | CA-30.1 – CA-30.4 | T-48 |
 | CA-31.1 – CA-31.4 | T-46 |

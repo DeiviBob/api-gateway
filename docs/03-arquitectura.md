@@ -473,7 +473,7 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 - **D-08** — Proxy sobre `httputil.ReverseProxy` con un `Transport` propio que reintenta. Alternativa: cliente HTTP a mano. Motivo: WebSocket, trailers, hop-by-hop y flush ya resueltos. Consecuencias:
   - Si la ruta tiene reintentos, el body se guarda en memoria y se reenvía con `GetBody`, con el tope de D-23.
   - "Error antes de enviar" se detecta con `httptrace.WroteHeaders`.
-  - `timeout_ms` cubre la conexión al upstream y cuenta desde que se terminó de enviar el body (sin body, desde que empieza el intento) hasta los headers de respuesta, como `ResponseHeaderTimeout`, también en gRPC y WebSocket (C-12, D-27).
+  - `timeout_ms` cubre la conexión al upstream y cuenta desde que se terminó de enviar el body (sin body, desde que empieza el intento) hasta los headers de respuesta, como `ResponseHeaderTimeout`, también en gRPC y WebSocket (C-12, D-27). El pool no tiene timeout propio de dial ni de handshake TLS (los de `DefaultTransport`, 30 s y 10 s, cortaban un `timeout_ms` mayor), y cualquier error antes de tener la conexión es de conexión (B-47).
 - **D-09** — Tabla inmutable reemplazada con `atomic.Pointer`, búsqueda lineal sobre las rutas ordenadas por largo de prefijo. Alternativa: árbol radix. Motivo: 1 000 rutas en µs; menos código. Consecuencias: se optimiza solo si el benchmark falla.
 - **D-10** — Rate limit con ventana deslizante exacta: ZSET por clave + script Lua que cubre ambos límites en un solo viaje, usando la hora del gateway. Motivo: S-15 exige exactitud. Consecuencias: la memoria crece con el rpm (un elemento por request dentro de la ventana).
 - **D-11** — Salud por instancia en el hash de Redis `health:instances`. Cada gateway la copia a un snapshot local al recibir `gateway_health` y cada 30 s. Motivo: CA-03.6 sin tocar Redis en cada request. Consecuencias: si Redis cae, se usa el último snapshot (S-09).
@@ -601,3 +601,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 2.2 | 2026-10-20 | Detalle (H-38, decidido por el usuario): en D-15, el middleware audita toda escritura con status ≥ 400 (4xx `denied`, 5xx `error`, sin duplicar la fila de S-04) y `target` se recorta a 128 caracteres con `…` (B-44, B-45). |
 | 2.2 | 2026-10-20 | Detalle (B-43, H-118): en el paso 5 del pipeline, `Rewrite` quita `Expect`. |
 | 2.2 | 2026-10-20 | Detalle (B-46, H-127): en D-15, los controles y el UTF-8 inválido del `target` se guardan como U+FFFD. |
+| 2.2 | 2026-10-20 | Detalle (B-47, H-131): en D-08, el pool sin timeout propio de dial ni de handshake TLS; un error antes de la conexión es de conexión. |

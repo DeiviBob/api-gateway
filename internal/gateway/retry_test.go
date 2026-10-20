@@ -29,17 +29,38 @@ type fakeUpstream struct {
 	bodies [][]byte
 	sent   bool // whether the request was written before failing (WroteHeaders)
 	answer func(n int) int
-	block  bool // wait for the attempt's context to end
+	block  bool  // wait for the attempt's context to end
+	noConn bool  // never gets a connection: the trace sees GetConn but no GotConn
+	err    error // with noConn, what the transport fails with instead of a status
 }
 
 var errNetwork = &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 
-func (f *fakeUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+// askConn tells the attempt's trace, as net/http does before anything can fail on the network, that a
+// connection was asked for (B-42).
+func askConn(req *http.Request) {
 	if tr := httptrace.ContextClientTrace(req.Context()); tr != nil && tr.GetConn != nil {
-		tr.GetConn(req.URL.Host) // as net/http does before anything can fail on the network (B-42)
+		tr.GetConn(req.URL.Host)
 	}
+}
+
+// traceConn is askConn and the connection got: an in-memory upstream is connected at once, so what
+// fails from there is of the headers, not of connecting (B-43, B-47).
+func traceConn(req *http.Request) {
+	askConn(req)
 	if tr := httptrace.ContextClientTrace(req.Context()); tr != nil && tr.GotConn != nil {
-		tr.GotConn(httptrace.GotConnInfo{}) // in memory, the connection is always there: timeouts are of the headers (B-43)
+		tr.GotConn(httptrace.GotConnInfo{})
+	}
+}
+
+func (f *fakeUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	if f.noConn {
+		askConn(req)
+		if f.err != nil {
+			return nil, f.err
+		}
+	} else {
+		traceConn(req)
 	}
 	f.mu.Lock()
 	n := len(f.at)
