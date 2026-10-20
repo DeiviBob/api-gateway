@@ -298,7 +298,15 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 	(&httputil.ProxyRequest{Out: out}).SetURL(target)
 	obs.Propagator.Inject(ctx, propagation.HeaderCarrier(out.Header))
 	resp, err := t.inner.RoundTrip(out)
-	fired := timeout.stop()
+	if timeout.stop() { // our timer fired, even if the headers came as it did: the attempt is canceled (B-41)
+		if err == nil {
+			_ = resp.Body.Close()
+			resp = nil
+		}
+		if err == nil || errors.Is(err, context.Canceled) {
+			err = fmt.Errorf("upstream %s: %w", inst, context.DeadlineExceeded)
+		}
+	}
 	if err == nil {
 		span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
 	}
@@ -306,10 +314,7 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 	t.report(req, inst, resp, err)
 	if err != nil {
 		cancel()
-		if !fired || !errors.Is(err, context.Canceled) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("upstream %s: %w", inst, context.DeadlineExceeded) // our timer fired
+		return nil, err
 	}
 	if rwc, ok := resp.Body.(io.ReadWriteCloser); ok && resp.StatusCode == http.StatusSwitchingProtocols {
 		resp.Body = &cancelRWC{rwc, cancel}
@@ -334,13 +339,21 @@ func (h *headerTimeout) start() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.timer == nil && !h.done {
-		h.timer = time.AfterFunc(h.d, func() {
-			h.mu.Lock()
-			h.fired = true
-			h.mu.Unlock()
-			h.cancel()
-		})
+		h.timer = time.AfterFunc(h.d, h.fire)
 	}
+}
+
+// fire cancels the attempt unless stop came first; fired is set under the lock before canceling, so a
+// stop that comes after sees it (B-41).
+func (h *headerTimeout) fire() {
+	h.mu.Lock()
+	if h.done {
+		h.mu.Unlock()
+		return
+	}
+	h.fired = true
+	h.mu.Unlock()
+	h.cancel()
 }
 
 // pause stops the timer until the next start, unless it already fired.
