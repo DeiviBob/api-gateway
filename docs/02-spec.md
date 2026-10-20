@@ -456,7 +456,7 @@ Origen: Observabilidad (fuente §11.2) · Prioridad: Debe
 - **CA-29.1** — Dado `GET /metrics` con token, entonces expone las 9 métricas de fuente §11.2 con sus etiquetas, más las del runtime y del proceso; `GET /metrics` en el puerto público da 404.
 - **CA-29.2** — Dado una request sin ruta, entonces `gateway_requests_total` usa `service = unknown`.
 - **CA-29.3** — Dado el histograma, entonces sus buckets son 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000 ms.
-- **CA-29.4** — Dado fallos de upstream, entonces `reason` es `timeout`, `connection`, `5xx`, `circuit_open` o `deadline` según la causa (un test por cada valor).
+- **CA-29.4** — Dado fallos de upstream, entonces `reason` es `timeout`, `connection`, `5xx`, `circuit_open` o `deadline` según la causa (un test por cada valor). Un timeout de conexión (dial o handshake TLS) es `connection`; `timeout` son los headers que no llegan dentro de `timeout_ms` (B-43).
 - **CA-29.5** — Dado el breaker, entonces el gauge vale 0, 1 o 2 según su estado; `gateway_upstream_healthy` es 1/0 por instancia.
 - **CA-29.6** — Dado una escritura que llega a una sola instancia antes de su recarga, entonces su `gateway_config_version` difiere del de la otra; tras la recarga, coinciden.
 
@@ -783,3 +783,4 @@ No hay interfaz gráfica. Puntos de entrada:
 | 2.2 | 2026-10-19 | C-12 (H-100 y H-101 de la decimonovena verificación): solo es falla del breaker lo atribuible al upstream; `timeout_ms` cuenta desde el fin del body hasta los headers de respuesta; el plazo vencido mientras el cliente manda el body o antes de llamar al upstream queda sin resultado, y esperando los headers cuenta solo si un intento anterior ya falló por el upstream; con el tiempo agotado no empieza ni el primer intento. Cambian CA-13.6, CA-13.7, CA-14.5, RN-11 y la definición de resultado de HU-14; se agrega S-41. |
 | 2.2 | 2026-10-20 | Detalle (B-40, H-109 y H-113 de la vigésima verificación, decidido por el usuario): en CA-13.7, `timeout_ms` también cubre la conexión al upstream, con o sin body, y su timeout es un error de conexión (reintento, falla del breaker y de la instancia); en S-41 (2), el upstream que se cuelga después de empezar a leer el body. |
 | 2.2 | 2026-10-20 | Detalle (B-42, H-111): en CA-11.2, una identidad que no puede ir en un header da 401 `invalid token` sin llamar al upstream. |
+| 2.2 | 2026-10-20 | Detalle (B-43, H-126 de la vigesimoprimera verificación, decidido por el usuario): en CA-29.4, un timeout de conexión cuenta como `reason="connection"` y `timeout` queda para los headers que no llegan. |

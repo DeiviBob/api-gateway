@@ -68,6 +68,10 @@ func newProxy(rt http.RoundTripper, trusted []netip.Prefix, log *slog.Logger) ht
 			} else {
 				pr.Out.Trailer = nil
 			}
+			// The gateway's server already answers the client's 100-continue as the body is read; passed on,
+			// the transport would wait for the upstream's 100 inside timeout_ms, and a healthy upstream that
+			// never sends one (RFC 9110 §10.1.1) would fail every attempt (B-43).
+			pr.Out.Header.Del("Expect")
 			setForwarded(pr, trusted)
 			// ReverseProxy re-adds any Upgrade; h2c would tunnel past routing, so only websocket (HU-05) passes (B-17).
 			if !strings.EqualFold(pr.Out.Header.Get("Upgrade"), "websocket") {
