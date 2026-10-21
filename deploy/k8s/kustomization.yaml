@@ -1,0 +1,18 @@
+# Production base for Kubernetes (03-arquitectura §15, D-17). Nothing here is applied by CI:
+# see docs/06-entrega.md §3 for the checklist, the rollout and how to go back.
+# The Secret is not in this base: create it by hand (secret.example.yaml lists its keys).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: api-gateway
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - pdb.yaml
+  - networkpolicy.yaml
+  - ingress.yaml
+images:
+  - name: api-gateway
+    newName: ghcr.io/deivibob/api-gateway # your registry
+    newTag: 1.0.0 # immutable tag: rollback is `kubectl rollout undo` (§15)

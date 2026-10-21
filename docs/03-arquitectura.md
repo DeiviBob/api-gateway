@@ -453,7 +453,7 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
   - Después se detienen poller y listener, se hace `admin.Shutdown` y se cierran los pools (RN-19).
 - **Kubernetes (para la etapa de entrega):**
   - Deployment con ≥ 2 réplicas y `RollingUpdate`, probes en `/healthz` y `/readyz`, y `terminationGracePeriodSeconds: 25` con `preStop` de 5 s (el balanceador deja de mandar tráfico antes del cierre).
-  - Service público vía Ingress o LB con h2c hacia el pod; 9090 como `ClusterIP` + NetworkPolicy.
+  - Service público vía Ingress o LB; 9090 como `ClusterIP` + NetworkPolicy. h2c hacia el pod llega con gRPC (HU-41, T-57 y T-58): en la v1.0, HTTP/1.1. Manifiestos en `deploy/k8s/` (entrega 1.0.0).
   - En Kubernetes, `TRUSTED_PROXIES` lleva el CIDR del Ingress o del balanceador que está delante del gateway: si no, la IP de la conexión es la del Ingress para todos los clientes, y el rate limit por IP (CA-12.7) y los upstreams (`X-Forwarded-For`, `X-Real-IP`) ven a todos con la misma IP. (C-13).
   - Postgres y Redis administrados.
 - **Respaldos:** Postgres administrado con backup diario + PITR de 7 días; restauración probada antes de producción. Redis no se respalda: su contenido es efímero (RN-05).
@@ -609,3 +609,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 2.3 | 2026-10-21 | Detalle (B-50, H-152): `go 1.27.3` en `go.mod` y `golang:1.27.3` en el `Dockerfile`, por GO-2026-6809. |
 | 2.3 | 2026-10-21 | Detalle (B-51, H-153, H-154): en D-08, el dial y el handshake TLS terminan juntos en el límite del intento (`timeout_ms`; en HTTP, como mucho el plazo que queda). |
 | 2.3 | 2026-10-21 | Detalle (B-52, H-161): en D-08, un error del intento con el plazo vencido es del plazo, aunque sea de conexión. |
+| 2.3 | 2026-10-21 | Detalle (entrega 1.0.0): en §15, h2c hacia el pod queda para gRPC (T-57, T-58) y se nombran los manifiestos de `deploy/k8s/`. |

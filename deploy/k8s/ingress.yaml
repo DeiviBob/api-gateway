@@ -1,0 +1,26 @@
+# Example for ingress-nginx; the host and the TLS secret are yours. Its pods' CIDR goes in TRUSTED_PROXIES.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api-gateway
+  annotations:
+    # Above MAX_BODY_BYTES (10 MiB), so the gateway is the one that answers 413 (HU-07).
+    nginx.ingress.kubernetes.io/proxy-body-size: "11m"
+    # Past REQUEST_DEADLINE_MS, and long enough for WebSocket connections (RN-26).
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [api.example.com]
+      secretName: api-gateway-tls
+  rules:
+    - host: api.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway
+                port: { name: public }

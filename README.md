@@ -1,6 +1,14 @@
 # api-gateway
 
-API gateway en Go: enruta por prefijo hacia los servicios registrados, que publican su OpenAPI y se dan de alta solos. Diseño y alcance en `docs/` (`02-spec.md`, `03-arquitectura.md`).
+API gateway en Go: enruta por prefijo hacia los servicios registrados, que publican su OpenAPI y se dan de alta solos. En el camino aplica auth (JWT o API key), rate limit, reintentos, circuit breaker, CORS y métricas. Versión actual: 1.0.0 (`CHANGELOG.md`). Diseño y alcance en `docs/` (ver [Documentación](#documentación)).
+
+## Requisitos
+
+| Para | Necesitás |
+|---|---|
+| Levantarlo en local | Docker con Compose v2 |
+| Desarrollar y correr los tests | Go 1.27.3, Docker (los tests de integración usan contenedores), `golangci-lint` v2 y `make` |
+| Producción | Kubernetes ≥ 1.30, PostgreSQL 18 y Redis 8 administrados (ver [Desplegar en Kubernetes](#desplegar-en-kubernetes)) |
 
 ## Levantar en local
 
@@ -125,3 +133,49 @@ Filtros: `actor`, `action`, `target`, `from` y `to` (RFC 3339, inclusivos). `lim
 | Lint y formato | `golangci-lint run ./...` |
 | Imagen (< 20 MB) | `make build` |
 | Reglas de alerta (`promtool` en Docker) | `make rules` |
+
+## Desplegar en Kubernetes
+
+`deploy/k8s/` trae una base de Kustomize: Namespace, ConfigMap, Deployment (2 réplicas, `RollingUpdate`, probes en `/healthz` y `/readyz`, `preStop` de 5 s), Services (público y de administración, los dos `ClusterIP`), PodDisruptionBudget, NetworkPolicy e Ingress de ejemplo. El Secret se crea a mano: `deploy/k8s/secret.example.yaml` lista sus claves y el comando. Las migraciones corren solas al arrancar, una instancia a la vez.
+
+```sh
+docker build -t ghcr.io/<owner>/api-gateway:1.0.0 . && docker push ghcr.io/<owner>/api-gateway:1.0.0
+kubectl apply -k deploy/k8s            # después de crear el Secret y ajustar el ConfigMap
+kubectl -n api-gateway rollout status deploy/api-gateway
+kubectl -n api-gateway rollout undo deploy/api-gateway   # volver a la versión anterior
+```
+
+Antes de publicar, revisá la lista de `docs/06-entrega.md` (§3 y §4). En particular:
+- `TRUSTED_PROXIES` con el CIDR del Ingress;
+- sin `HTTP_PROXY`/`HTTPS_PROXY` en el pod, o con los upstreams en `NO_PROXY`;
+- el 9090 solo para administración y monitoreo;
+- las alertas de operación.
+
+## Estructura
+
+| Carpeta | Qué hay |
+|---|---|
+| `cmd/gateway` | `main`: arranca la app; con `-healthcheck`, el chequeo de salud del contenedor |
+| `internal/app` | Arranque y apagado: orden de dependencias, servidores, señales |
+| `internal/gateway` | Camino caliente: pipeline, proxy, reintentos, breaker, WebSocket (no importa la base ni `catalog`: depguard, arquitectura §3) |
+| `internal/routing` | Tabla de rutas inmutable y recarga entre instancias |
+| `internal/auth`, `internal/apikeys` | JWT, JWKS, API keys y el registro de proveedores |
+| `internal/ratelimit`, `internal/resilience`, `internal/health` | Rate limit en Redis, breaker, expulsión pasiva, presupuesto de reintentos, health poller |
+| `internal/admin`, `internal/catalog`, `internal/audit` | API de administración (9090), servicios y rutas en Postgres, auditoría |
+| `internal/config`, `internal/obs` | Variables de entorno y constantes; logs, métricas y trazas |
+| `internal/platform` | Postgres (pgx y goose), Redis y helpers HTTP |
+| `examples/echo` | Servicio de ejemplo que se registra solo |
+| `test/e2e` | Tests de punta a punta contra el compose |
+| `deploy/prometheus`, `deploy/k8s` | Prometheus con las 10 alertas; manifiestos de Kubernetes |
+
+## Documentación
+
+| Documento | Qué tiene |
+|---|---|
+| `docs/02-spec.md` | Historias, criterios de aceptación y reglas de negocio |
+| `docs/03-arquitectura.md` | Stack, componentes, datos, decisiones y despliegue |
+| `docs/04-tareas.md` | Plan de tareas y correcciones |
+| `docs/05-verificacion.md` | Última verificación (APTO para la 1.0.0) |
+| `docs/06-entrega.md` | Entrega 1.0.0: despliegue, operación, problemas conocidos y próximos pasos |
+| `docs/cambios.md` | Registro de cambios de requisitos |
+| `CHANGELOG.md` | Qué trae cada versión |
