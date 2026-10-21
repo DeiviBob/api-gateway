@@ -703,3 +703,58 @@ func TestCA_13_7_WebSocketConnectGetsTimeoutMSPastDeadline(t *testing.T) {
 		t.Fatalf("a hanging handshake is a connection error:\n%s", grep(out, "gateway_upstream_errors_total"))
 	}
 }
+
+// B-52 (H-161): with timeout_ms past what is left of the deadline, the connect limit is the deadline
+// itself, and its timer used to win part of the time: a 502 connection error, a failure for the breaker
+// and the instance, where CA-13.6 wants a 504 and no result (C-12). Once the deadline is due, the attempt's
+// error is the deadline's, whatever it is. Many requests at once, since the two timers race.
+func TestCA_13_6_DeadlineWinsOverConnectLimit(t *testing.T) {
+	const n = 200
+	inst, _, _ := muteTLS(t)
+	r := realRoute(0, 6000, inst)
+	r.CBMaxFailures = 1 // a single failure would open it
+	e := newRealNet(t, 300*time.Millisecond, r)
+	codes := concurrentCodes(e.h, n)
+	if codes[http.StatusGatewayTimeout] != n {
+		t.Fatalf("%v; want %d × 504", codes, n)
+	}
+	if s := e.breakers.State("s1"); s != resilience.Closed || e.ejector.Ejected(inst) {
+		t.Fatalf("breaker %v, ejected %v; a deadline with no failure before is no result", s, e.ejector.Ejected(inst))
+	}
+	out := grep(scrape(t, e.metrics), "gateway_upstream_errors_total")
+	if !strings.Contains(out, `reason="deadline",service="svc"} 200`) || strings.Contains(out, `reason="connection"`) {
+		t.Fatalf("want 200 deadlines and no connection error:\n%s", out)
+	}
+}
+
+// B-52: the last attempt after a failed one gets what is left of the deadline as its connect limit, the
+// same race: still a 504 (CA-13.6), a failure for the breaker since an attempt failed before (C-12). Rounds
+// of budgetMinRetries requests, each on a fresh gateway, so that the retry budget lets all of them retry.
+func TestCA_13_6_DeadlineWinsOverConnectLimitAfterARetry(t *testing.T) {
+	const rounds, n = 10, 10
+	inst, _, _ := muteTLS(t)
+	r := realRoute(1, 200, inst) // the first attempt ends at 200 ms, the second has the ~50 ms left
+	r.CBMaxFailures = 1 << 30
+	for range rounds {
+		e := newRealNet(t, 300*time.Millisecond, r)
+		if codes := concurrentCodes(e.h, n); codes[http.StatusGatewayTimeout] != n {
+			t.Fatalf("%v; want %d × 504", codes, n)
+		}
+	}
+}
+
+func concurrentCodes(h http.Handler, n int) map[int]int {
+	var mu sync.Mutex
+	codes := map[int]int{}
+	var wg sync.WaitGroup
+	for range n {
+		wg.Go(func() {
+			c := do(h, "GET", "/a").Code
+			mu.Lock()
+			codes[c]++
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	return codes
+}

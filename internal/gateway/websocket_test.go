@@ -231,3 +231,45 @@ func TestCA_05_3_CORSAuthAndRateLimitApplyToUpgrades(t *testing.T) {
 	default:
 	}
 }
+
+// B-52 (H-163): the pool's own TLS dial keeps h2 off only when the attempt asks for HTTP/1.1. End to end,
+// against an upstream that speaks h2: a WebSocket handshake gets its 101 over HTTP/1.1, and a plain request
+// to the same upstream still goes over h2 (CA-05.5).
+func TestCA_05_5_WebSocketToAnH2UpstreamStaysOnHTTP1(t *testing.T) {
+	protos := make(chan int, 1)
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "" {
+			protos <- r.ProtoMajor
+			return
+		}
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			http.Error(w, "no hijack on "+r.Proto, http.StatusInternalServerError)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+			"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+		_ = rw.Flush()
+	}))
+	up.EnableHTTP2 = true
+	up.StartTLS()
+	t.Cleanup(up.Close)
+	tr := newTransport(defaultRequestDeadline)
+	tr.TLSClientConfig = &tls.Config{RootCAs: up.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs, MinVersion: tls.VersionTLS12}
+	plain := wsRoute(up.URL)
+	plain.ID, plain.PathPattern = "plain", "/plain"
+	addr, _ := publicServer(t, Options{Upstream: tr}, wsRoute(up.URL), plain)
+	if _, _, code, body := handshake(t, addr, "/ws"); code != http.StatusSwitchingProtocols {
+		t.Fatalf("handshake to an h2 upstream: %d %q; want 101 over HTTP/1.1", code, body)
+	}
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/plain", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if p := <-protos; p != 2 {
+		t.Fatalf("a plain request went over HTTP/%d; want h2", p)
+	}
+}

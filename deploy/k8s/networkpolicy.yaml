@@ -1,0 +1,23 @@
+# 8080 from the Ingress controller; 9090 only from the administration and monitoring namespaces (H-135).
+# Adjust the namespace labels to your cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-gateway
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: api-gateway }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+      ports:
+        - { port: 8080, protocol: TCP }
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: gateway-admin }
+      ports:
+        - { port: 9090, protocol: TCP }

@@ -317,6 +317,11 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 	(&httputil.ProxyRequest{Out: out}).SetURL(target)
 	obs.Propagator.Inject(ctx, propagation.HeaderCarrier(out.Header))
 	resp, err := t.inner.RoundTrip(out)
+	if err != nil && !ws && t.remaining(req) <= 0 {
+		// The deadline is due, and the connect limit, set to the same instant, may have beaten its timer:
+		// the error is the deadline's all the same, so wait for it to cancel the request (CA-13.6, B-52).
+		<-req.Context().Done()
+	}
 	if timeout.stop() { // our timer fired, even if the headers came as it did: the attempt is canceled (B-41)
 		if err == nil {
 			_ = resp.Body.Close()

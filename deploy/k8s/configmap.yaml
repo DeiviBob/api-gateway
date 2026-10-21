@@ -1,0 +1,21 @@
+# Everything but the secrets (03-arquitectura §10). Meaning of each variable: .env.example.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-gateway
+data:
+  PORT: "8080"
+  MAX_BODY_BYTES: "10485760"
+  REQUEST_DEADLINE_MS: "15000"
+  # The CIDR of the Ingress controller or load balancer in front of the gateway (S-06, C-13).
+  # Left empty, every client has the Ingress's IP: one shared per-IP rate limit, one IP for the upstreams.
+  TRUSTED_PROXIES: "10.0.0.0/8" # replace with your Ingress / LB CIDR
+  CORS_ORIGINS: ""
+  CORS_ALLOW_HEADERS: ""
+  REDIS_ADDR: "redis.example.internal:6379" # managed Redis
+  # With JWT_JWKS_URL set, JWT_ISSUER and JWT_AUDIENCE are required (CA-27.9).
+  JWT_JWKS_URL: ""
+  JWT_ISSUER: ""
+  JWT_AUDIENCE: ""
+  OTEL_EXPORTER_OTLP_ENDPOINT: "" # e.g. http://otel-collector.observability:4318; empty = no traces
+  OTEL_TRACES_SAMPLER_ARG: "0.1"
