@@ -508,6 +508,48 @@ func TestRNF_10_ConnectLimitIsTheAttempts(t *testing.T) {
 	}
 }
 
+// B-52 (H-162): the limit attempt() leaves for the pool, seen from the pool's side, with no network: all
+// of timeout_ms for WebSocket past the deadline (RN-26), timeout_ms for HTTP, and what is left of the
+// deadline for HTTP when timeout_ms is longer. WebSocket asks for HTTP/1.1 and nothing else does.
+func TestRNF_10_AttemptLeavesItsConnectLimit(t *testing.T) {
+	ws := func(r *http.Request) {
+		r.Header.Set("Upgrade", "websocket")
+		r.Header.Set("Connection", "Upgrade")
+	}
+	for _, c := range []struct {
+		name      string
+		timeoutMS int
+		deadline  time.Duration
+		ws        bool
+		min, max  time.Duration
+	}{
+		{"websocket past the deadline", 2500, time.Second, true, 2500 * time.Millisecond, 2500 * time.Millisecond},
+		{"http under the deadline", 100, 5 * time.Second, false, 100 * time.Millisecond, 100 * time.Millisecond},
+		{"http past the deadline", 5000, time.Second, false, 500 * time.Millisecond, time.Second},
+	} {
+		var got connectLimit
+		up := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			got, _ = r.Context().Value(connectLimitKey{}).(connectLimit)
+			return nil, errors.New("captured")
+		})
+		r := wsRoute("http://up")
+		r.TimeoutMS = c.timeoutMS
+		h, _ := newHandlerOpts(t, Options{Upstream: up, RequestDeadline: c.deadline, Hijacked: NewHijacked()}, r)
+		mutate := []func(*http.Request){}
+		if c.ws {
+			mutate = append(mutate, ws)
+		}
+		do(h, "GET", "/ws", mutate...)
+		if got.d < c.min || got.d > c.max || got.onlyH1 != c.ws {
+			t.Errorf("%s: limit %v, HTTP/1.1 only %v; want %v to %v, %v", c.name, got.d, got.onlyH1, c.min, c.max, c.ws)
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // B-51: the pool's own TLS dial skips net/http's, which keeps a WebSocket handshake off HTTP/2: it does
 // the same, or an upstream that speaks h2 would get the upgrade over h2 and fail it (CA-05.5).
 func TestCA_05_5_WebSocketDialStaysOnHTTP1(t *testing.T) {
