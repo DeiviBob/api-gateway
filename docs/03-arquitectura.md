@@ -606,3 +606,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 2.2 | 2026-10-20 | Detalle (B-48, H-128): en Suplantación, se borran las grafías con `_` de los headers de reenvío del cliente. |
 | 2.3 | 2026-10-20 | C-13: referencia a la spec v2.3; en Suplantación, los headers de reenvío y de IP que fija o borra `setForwarded` (CA-04.5, CA-04.8); en Kubernetes, `TRUSTED_PROXIES` con el CIDR del Ingress o del balanceador. |
 | 2.3 | 2026-10-20 | Detalle (B-49, H-141): en D-08, el tope de dial y de handshake TLS del pool es `REQUEST_DEADLINE_MS`. |
+| 2.3 | 2026-10-21 | Detalle (B-50, H-152): `go 1.27.3` en `go.mod` y `golang:1.27.3` en el `Dockerfile`, por GO-2026-6809. |

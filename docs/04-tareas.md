@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 2.3 | Fecha: 2026-10-20
 > Basado en: 02-spec.md v2.3 · 03-arquitectura.md v2.3
 
-**Progreso:** 127 / 147 tareas (T y B)
+**Progreso:** 128 / 147 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -766,12 +766,13 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Archivos: `internal/gateway/proxy.go`, `internal/gateway/server.go`, tests en `internal/gateway/` y `internal/admin/audit_integration_test.go`; `docs/03-arquitectura.md`
   - Hecho cuando: los tests de arriba en verde y rojos sin el arreglo (el de fugas sin el tope; el de dial con P04; el unitario con P02, P03 y P04; el de H-149 con C01), y tests, lint y build en verde.
 
-- [ ] **B-50** — La stdlib go1.27.2 tiene GO-2026-6809 (`crypto/x509` no desconfía de intermedios comprometidos) y el código llega a `Certificate.Verify` en todo cliente TLS: upstreams `https`, JWKS, discovery y OTLP (H-152 de la vigesimocuarta verificación, Alto, decidido por el usuario; en la v1.0) · S
+- [x] **B-50** — La stdlib go1.27.2 tiene GO-2026-6809 (`crypto/x509` no desconfía de intermedios comprometidos) y el código llega a `Certificate.Verify` en todo cliente TLS: upstreams `https`, JWKS, discovery y OTLP (H-152 de la vigesimocuarta verificación, Alto, decidido por el usuario; en la v1.0) · S
   - Qué: go1.27.3 en `go.mod` (directiva `go`), en la imagen base del `Dockerfile` (`golang:1.27.3@sha256:…`, con el digest de la imagen oficial) y en `.claude/nube/setup.sh` (`GOTOOLCHAIN` y la imagen que se precarga). El CI toma la versión de `go.mod` (`go-version-file`).
   - Docs: historial de `03-arquitectura.md` (versión de Go), como detalle. `setup.sh` se pega a mano en la configuración del entorno de la nube: avisarle al usuario que lo actualice.
   - Cubre: RNF de seguridad de dependencias (CI con `govulncheck`) · `docs/05-verificacion.md` (H-152)
   - Archivos: `go.mod`, `Dockerfile`, `.claude/nube/setup.sh`, `docs/03-arquitectura.md`
   - Hecho cuando: `govulncheck ./...` sin vulnerabilidades, `make build` en verde (imagen < 20 MB) y tests, lint y build en verde.
+  - Nota: causa: la toolchain y la imagen base fijaban go1.27.2, publicada antes del aviso. Reproducido: `govulncheck ./...` con go1.27.2 da GO-2026-6809 (traza `internal/obs/otlp.go:51` → `x509.Certificate.Verify`); con go1.27.3, "No vulnerabilities found". Digest del índice multiarquitectura de `golang:1.27.3` tomado con `docker buildx imagetools inspect`. Sin test propio: lo cubre el `govulncheck` del CI. Hay que volver a pegar `.claude/nube/setup.sh` en la configuración del entorno de la nube.
 
 - [ ] **B-51** — Desde B-49, el pool corta el dial y el handshake TLS en `REQUEST_DEADLINE_MS`, y WebSocket está exento del plazo (RN-26): una ruta WebSocket con `timeout_ms` mayor que el plazo da 502 al vencer el plazo, no al vencer `timeout_ms` (H-153 de la vigesimocuarta verificación, Alto, ❌ CA-13.7; con H-154 y H-155; en la v1.0, decidido por el usuario, opción b) · M
   - Causa: B-49 eligió como tope el plazo suponiendo que siempre corta antes que `timeout_ms`, y eso solo vale en HTTP. Además, el dial y el TLS tienen topes separados en serie: una conexión abandonada vive hasta 2 × plazo (H-154).
@@ -1191,3 +1192,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 2.3 | 2026-10-20 | Detalle: vigesimotercera `/verificar` (NO APTO por H-141): se agrega B-49 (tope de dial y de handshake TLS del pool = `REQUEST_DEADLINE_MS`, con un test permanente de fugas y los tests de H-149 y H-150, v1.0, decidido por el usuario); nueva condición de entrega; los Medios y Bajos van a la v1.1 por el criterio del usuario; se corrige el progreso. |
 | 2.3 | 2026-10-20 | Detalle: B-49 hecha; se corrige la nota de B-47 (el plazo de la request no acotaba el dial) y la condición de entrega de H-141; se corrige el progreso. |
 | 2.3 | 2026-10-21 | Detalle: vigesimocuarta `/verificar` (NO APTO por H-152, H-153 y CA-13.7 en WebSocket): se agregan B-50 (go1.27.3, H-152) y B-51 (tope por intento = `timeout_ms` con un solo contexto para dial y handshake, H-153, H-154 y H-155, opción b), decididas por el usuario para la v1.0; nueva condición de entrega; H-156 a H-160 van a la v1.1; se corrige el progreso. |
+| 2.3 | 2026-10-21 | Detalle: B-50 hecha (go1.27.3); se corrige el progreso. |
