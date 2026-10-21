@@ -611,15 +611,15 @@ func TestCA_29_4_HandshakePastTenSecondsIsAConnectionError(t *testing.T) {
 }
 
 // muteTLS is hangingTLS that notices when the gateway closes its side: it counts the connections still
-// open on the upstream.
-func muteTLS(t *testing.T) (string, *atomic.Int32) {
+// open on the upstream, and all it accepted.
+func muteTLS(t *testing.T) (inst string, open, accepted *atomic.Int32) {
 	t.Helper()
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	var open atomic.Int32
+	open, accepted = new(atomic.Int32), new(atomic.Int32)
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -627,6 +627,7 @@ func muteTLS(t *testing.T) (string, *atomic.Int32) {
 				return
 			}
 			open.Add(1)
+			accepted.Add(1)
 			go func() {
 				_, _ = io.Copy(io.Discard, c) // the ClientHello, then EOF when the gateway lets go
 				_ = c.Close()
@@ -634,7 +635,7 @@ func muteTLS(t *testing.T) (string, *atomic.Int32) {
 			}()
 		}
 	}()
-	return "https://" + ln.Addr().String(), &open
+	return "https://" + ln.Addr().String(), open, accepted
 }
 
 func openFDs(t *testing.T) int {
@@ -648,10 +649,11 @@ func openFDs(t *testing.T) int {
 
 // B-49 (H-141): net/http dials with context.WithoutCancel, so an attempt cut by timeout_ms left its dial
 // and TLS handshake alive with no limit of their own: a socket and goroutines for each one, forever. The
-// pool caps both at the request deadline (RNF-10). Real time and process-wide counts: not parallel.
+// pool caps both at the request deadline (RNF-10), and since B-51 at the attempt's limit, so they end
+// with the attempt. Real time and process-wide counts: not parallel.
 func TestRNF_10_AbandonedHandshakesAreReleased(t *testing.T) {
 	const n = 30
-	inst, open := muteTLS(t)
+	inst, open, accepted := muteTLS(t)
 	r := realRoute(0, 100, inst)
 	r.CBMaxFailures = 1000
 	e := newRealNet(t, time.Second, r)
@@ -665,8 +667,8 @@ func TestRNF_10_AbandonedHandshakesAreReleased(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if open.Load() < n/2 || openFDs(t) < baseFD+n/2 {
-		t.Fatalf("%d upstream connections, %d → %d descriptors: the hanging handshakes never started", open.Load(), baseFD, openFDs(t))
+	if accepted.Load() < n/2 {
+		t.Fatalf("%d upstream connections: the hanging handshakes never started", accepted.Load())
 	}
 	var g, fd int
 	for start := time.Now(); time.Since(start) < 4*time.Second; time.Sleep(100 * time.Millisecond) {
@@ -676,4 +678,28 @@ func TestRNF_10_AbandonedHandshakesAreReleased(t *testing.T) {
 	}
 	t.Fatalf("past the deadline: %d upstream connections, goroutines %d → %d, descriptors %d → %d; want back to the base",
 		open.Load(), baseG, g, baseFD, fd)
+}
+
+// B-51 (H-153): WebSocket is exempt from REQUEST_DEADLINE_MS (RN-26), so connecting gets all of timeout_ms
+// (CA-13.7) even past the deadline: a hanging handshake is a 502 at timeout_ms, a connection error.
+func TestCA_13_7_WebSocketConnectGetsTimeoutMSPastDeadline(t *testing.T) {
+	t.Parallel()
+	inst, _ := hangingTLS(t)
+	r := wsRoute(inst)
+	r.TimeoutMS = 2500
+	e := newRealNet(t, time.Second, r)
+	code, took := timed(func() int {
+		return do(e.h, "GET", "/ws", func(r *http.Request) {
+			r.Header.Set("Upgrade", "websocket")
+			r.Header.Set("Connection", "Upgrade")
+			r.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+			r.Header.Set("Sec-WebSocket-Version", "13")
+		}).Code
+	})
+	if code != http.StatusBadGateway || took < 2400*time.Millisecond || took > 4*time.Second {
+		t.Fatalf("%d after %v; want 502 at timeout_ms (2.5 s), past the 1 s deadline", code, took)
+	}
+	if out := scrape(t, e.metrics); !strings.Contains(out, `gateway_upstream_errors_total{reason="connection",service="chat"} 1`) {
+		t.Fatalf("a hanging handshake is a connection error:\n%s", grep(out, "gateway_upstream_errors_total"))
+	}
 }

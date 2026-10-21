@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log/slog"
@@ -20,17 +22,69 @@ import (
 	"github.com/deivi/api-gateway/internal/platform/httpx"
 )
 
-// newTransport is the upstream pool of RNF-10. timeout_ms covers connecting (CA-13.7), so DefaultTransport's
-// 30 s dial and 10 s TLS handshake would cut a longer one (B-47). Both end at limit, the request deadline,
-// past any timeout_ms: net/http dials with context.WithoutCancel, so nothing else ends an abandoned one (B-49).
-func newTransport(limit time.Duration) *http.Transport {
+// newTransport is the upstream pool of RNF-10. timeout_ms covers connecting (CA-13.7): each attempt
+// leaves its limit in the context, which net/http keeps when it dials with context.WithoutCancel, and the
+// dial and the TLS handshake end together at it, also when the attempt is gone (B-47, B-49, B-51). A
+// caller that leaves none gets fallback, the request deadline. TLSHandshakeTimeout only applies through
+// an HTTP proxy, where net/http skips DialTLSContext.
+func newTransport(fallback time.Duration) *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.MaxIdleConns = config.UpstreamMaxIdleConns
 	tr.MaxIdleConnsPerHost = config.UpstreamMaxIdleConnsPerHost
 	tr.IdleConnTimeout = config.UpstreamIdleConnTimeout
-	tr.DialContext = (&net.Dialer{Timeout: limit, KeepAlive: 30 * time.Second}).DialContext
-	tr.TLSHandshakeTimeout = limit
+	dialer := &net.Dialer{KeepAlive: 30 * time.Second}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		ctx, cancel := connectContext(ctx, fallback)
+		defer cancel()
+		return dialer.DialContext(ctx, network, addr)
+	}
+	tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		ctx, cancel := connectContext(ctx, fallback)
+		defer cancel()
+		conn, err := dialer.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		cfg := tr.TLSClientConfig.Clone() // net/http has added h2 to NextProtos by now
+		if cfg == nil {
+			cfg = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		if cfg.ServerName == "" {
+			cfg.ServerName, _, _ = net.SplitHostPort(addr)
+		}
+		if l, _ := ctx.Value(connectLimitKey{}).(connectLimit); l.onlyH1 {
+			cfg.NextProtos = nil // what net/http does for a WebSocket handshake: an upgrade needs HTTP/1.1
+		}
+		tc := tls.Client(conn, cfg)
+		if err := tc.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return tc, nil
+	}
+	tr.TLSHandshakeTimeout = fallback
 	return tr
+}
+
+type connectLimitKey struct{}
+
+// connectLimit is how long an attempt gives connecting, and whether it needs HTTP/1.1.
+type connectLimit struct {
+	d      time.Duration
+	onlyH1 bool
+}
+
+func withConnectLimit(ctx context.Context, d time.Duration, onlyH1 bool) context.Context {
+	return context.WithValue(ctx, connectLimitKey{}, connectLimit{d, onlyH1})
+}
+
+// connectContext is the one limit of a dial and its TLS handshake: the attempt's, or fallback.
+func connectContext(ctx context.Context, fallback time.Duration) (context.Context, context.CancelFunc) {
+	d := fallback
+	if l, ok := ctx.Value(connectLimitKey{}).(connectLimit); ok {
+		d = l.d
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 // newProxy forwards through rt, which picks the instance of each attempt. ReverseProxy drops hop-by-hop
