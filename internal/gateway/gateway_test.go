@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -467,6 +469,65 @@ func TestLoggingLineHasNoQuery(t *testing.T) {
 	}
 	if line["msg"] != "request" || line["path"] != "/x" || line["status"] != float64(418) || line["request_id"] == "" {
 		t.Errorf("log line = %v", line)
+	}
+}
+
+// B-51 (H-155): the dial and the TLS handshake end together at the attempt's limit, which can be past the
+// pool's fallback (WebSocket, RN-26); without one, at the fallback. No real time: the deadline is read,
+// and a limit already spent fails both dials before they start.
+func TestRNF_10_ConnectLimitIsTheAttempts(t *testing.T) {
+	const fallback = 45 * time.Second
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		want time.Duration
+	}{
+		{"fallback", t.Context(), fallback},
+		{"attempt's, past the fallback", withConnectLimit(t.Context(), 2*time.Minute, false), 2 * time.Minute},
+		{"attempt's, under the fallback", withConnectLimit(t.Context(), 15*time.Second, false), 15 * time.Second},
+	} {
+		ctx, cancel := connectContext(c.ctx, fallback)
+		dl, ok := ctx.Deadline()
+		cancel()
+		if left := time.Until(dl); !ok || left > c.want || left < c.want-time.Second {
+			t.Errorf("%s: %v left; want %v", c.name, left, c.want)
+		}
+	}
+	up := httptest.NewTLSServer(http.NotFoundHandler())
+	defer up.Close()
+	addr := strings.TrimPrefix(up.URL, "https://")
+	tr := newTransport(fallback)
+	spent := withConnectLimit(t.Context(), -time.Second, false)
+	for name, dial := range map[string]func(context.Context, string, string) (net.Conn, error){"dial": tr.DialContext, "TLS dial": tr.DialTLSContext} {
+		if conn, err := dial(spent, "tcp", addr); !errors.Is(err, context.DeadlineExceeded) {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			t.Errorf("%s with a spent limit: %v; want context.DeadlineExceeded", name, err)
+		}
+	}
+}
+
+// B-51: the pool's own TLS dial skips net/http's, which keeps a WebSocket handshake off HTTP/2: it does
+// the same, or an upstream that speaks h2 would get the upgrade over h2 and fail it (CA-05.5).
+func TestCA_05_5_WebSocketDialStaysOnHTTP1(t *testing.T) {
+	up := httptest.NewUnstartedServer(http.NotFoundHandler())
+	up.EnableHTTP2 = true
+	up.StartTLS()
+	defer up.Close()
+	tr := newTransport(time.Minute)
+	tr.TLSClientConfig = up.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	tr.TLSClientConfig.NextProtos = []string{"h2", "http/1.1"}
+	for _, ws := range []bool{false, true} {
+		conn, err := tr.DialTLSContext(withConnectLimit(t.Context(), time.Minute, ws), "tcp", strings.TrimPrefix(up.URL, "https://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		proto := conn.(*tls.Conn).ConnectionState().NegotiatedProtocol
+		_ = conn.Close()
+		if (proto == "h2") == ws {
+			t.Errorf("websocket %v: negotiated %q", ws, proto)
+		}
 	}
 }
 

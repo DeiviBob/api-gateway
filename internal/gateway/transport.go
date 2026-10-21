@@ -293,6 +293,14 @@ func (t *transport) attempt(req *http.Request, r *routing.Route, inst string) (*
 		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
 	})
 	timeout := headerTimeout{d: attemptTimeout(r), cancel: cancel}
+	// The pool's dial can outlive the attempt, so it gets the attempt's limit too: timeout_ms, which
+	// WebSocket has past the request deadline (RN-26); anything else ends at the deadline anyway (B-51).
+	ws := isWebSocket(req)
+	limit := timeout.d
+	if !ws {
+		limit = min(limit, t.remaining(req))
+	}
+	ctx = withConnectLimit(ctx, limit, ws)
 	timeout.start() // connecting is the upstream's part too (B-40)
 	out := req.Clone(ctx)
 	if out.Body != nil && out.Body != http.NoBody {
