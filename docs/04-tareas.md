@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 2.3 | Fecha: 2026-10-20
 > Basado en: 02-spec.md v2.3 · 03-arquitectura.md v2.3
 
-**Progreso:** 127 / 145 tareas (T y B)
+**Progreso:** 127 / 147 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -766,6 +766,33 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Archivos: `internal/gateway/proxy.go`, `internal/gateway/server.go`, tests en `internal/gateway/` y `internal/admin/audit_integration_test.go`; `docs/03-arquitectura.md`
   - Hecho cuando: los tests de arriba en verde y rojos sin el arreglo (el de fugas sin el tope; el de dial con P04; el unitario con P02, P03 y P04; el de H-149 con C01), y tests, lint y build en verde.
 
+- [ ] **B-50** — La stdlib go1.27.2 tiene GO-2026-6809 (`crypto/x509` no desconfía de intermedios comprometidos) y el código llega a `Certificate.Verify` en todo cliente TLS: upstreams `https`, JWKS, discovery y OTLP (H-152 de la vigesimocuarta verificación, Alto, decidido por el usuario; en la v1.0) · S
+  - Qué: go1.27.3 en `go.mod` (directiva `go`), en la imagen base del `Dockerfile` (`golang:1.27.3@sha256:…`, con el digest de la imagen oficial) y en `.claude/nube/setup.sh` (`GOTOOLCHAIN` y la imagen que se precarga). El CI toma la versión de `go.mod` (`go-version-file`).
+  - Docs: historial de `03-arquitectura.md` (versión de Go), como detalle. `setup.sh` se pega a mano en la configuración del entorno de la nube: avisarle al usuario que lo actualice.
+  - Cubre: RNF de seguridad de dependencias (CI con `govulncheck`) · `docs/05-verificacion.md` (H-152)
+  - Archivos: `go.mod`, `Dockerfile`, `.claude/nube/setup.sh`, `docs/03-arquitectura.md`
+  - Hecho cuando: `govulncheck ./...` sin vulnerabilidades, `make build` en verde (imagen < 20 MB) y tests, lint y build en verde.
+
+- [ ] **B-51** — Desde B-49, el pool corta el dial y el handshake TLS en `REQUEST_DEADLINE_MS`, y WebSocket está exento del plazo (RN-26): una ruta WebSocket con `timeout_ms` mayor que el plazo da 502 al vencer el plazo, no al vencer `timeout_ms` (H-153 de la vigesimocuarta verificación, Alto, ❌ CA-13.7; con H-154 y H-155; en la v1.0, decidido por el usuario, opción b) · M
+  - Causa: B-49 eligió como tope el plazo suponiendo que siempre corta antes que `timeout_ms`, y eso solo vale en HTTP. Además, el dial y el TLS tienen topes separados en serie: una conexión abandonada vive hasta 2 × plazo (H-154).
+  - Reproducido: compose con `REQUEST_DEADLINE_MS` 3000 y una ruta WebSocket con `timeout_ms` 6000 contra un upstream que acepta TCP y no contesta → 502 a los 3,00 s. `TestReviewerWSHandshakeCappedAtDeadline` (`scratchpad/v24/revisor/`), `scratchpad/v24/tests/probe/` y `TestPoC_DialPlusTLSIsTwiceTheLimit` (`scratchpad/v24/seguridad/`: 6,03 s con un límite de 4 s).
+  - Qué (decidido por el usuario):
+    - Tope por intento igual a su `timeout_ms` (el de la ruta, 5 s si es ≤ 0), en HTTP y en WebSocket. El intento guarda ese límite en el contexto de la request: los valores sobreviven al `context.WithoutCancel` de net/http.
+    - Un solo contexto para el dial y el handshake: un `DialTLSContext` (y el `DialContext` para `http://`) propio lee el límite y hace el dial y `HandshakeContext` bajo un único `context.WithTimeout(context.WithoutCancel(ctx), límite)`. Devuelve un `*tls.Conn` para que net/http siga negociando h2 por ALPN, con el `ServerName` y la configuración de `TLSClientConfig`. Así cierra H-154.
+    - Sin límite en el contexto (por ejemplo, otro llamador del pool), un tope por defecto: el plazo de la request, como hoy.
+    - `TLSHandshakeTimeout` y `Dialer.Timeout` del pool quedan como respaldo o se quitan, según lo que haga falta con el dial propio.
+    - Las conexiones idle del pool no cambian: el límite solo afecta a las conexiones nuevas.
+  - Docs: corregir el comentario de `newTransport`, D-08 en `03-arquitectura.md` (tope por intento = `timeout_ms`, un solo contexto) y la nota de B-49 ("ningún `timeout_ms` válido queda cortado", "el unitario mata P02 a P04"), como corrección de detalle con su historial.
+  - Tests (con el pool real contra sockets reales):
+    - H-153: `TestCA_13_7_WebSocketConnectGetsTimeoutMSPastDeadline`: ruta WebSocket con `timeout_ms` 2500 y `RequestDeadline` 1 s contra `hangingTLS` → 502 a los ~2,5 s, no a 1 s (base: `scratchpad/v24/tests/probe/zz_probe_test.go`).
+    - H-154: un connect tardío seguido de un TLS colgado termina dentro del límite (no 2 ×). Base: `TestPoC_DialPlusTLSIsTwiceTheLimit`.
+    - H-155: un unitario que no dependa de Linux ni de tiempo real: el dialer (o la función que arma el contexto del dial) usa el límite del intento, y el valor por defecto, con un límite > 30 s y otro > 10 s para matar M05 y M08 (`scratchpad/v24/tests/mut/`).
+    - Siguen como guarda: `TestRNF_10_AbandonedHandshakesAreReleased` (el de fugas de B-49), `TestCA_13_7_DialGetsAllOfTimeoutMS`, `TestRNF_10_PoolDialIsCappedAtTheDeadline` (ajustado al tope nuevo) y `TestCA_29_4_HandshakePastTenSecondsIsAConnectionError`.
+  - Cubre: CA-13.7, CA-29.4, CA-05.4, RN-26, RNF-10 · `docs/05-verificacion.md` (H-153, H-154, H-155)
+  - Archivos: `internal/gateway/proxy.go`, `internal/gateway/transport.go`, `internal/gateway/websocket.go`, `internal/gateway/server.go`, tests en `internal/gateway/`; `docs/03-arquitectura.md`
+  - Hecho cuando: los tests nuevos en verde y en rojo con el código de B-49 (el de WebSocket y el de 2 ×) y con M05 y M08 (el unitario); el de fugas sigue en verde; tests, lint y build en verde.
+  - Depende de: B-49
+
 ## Fase 8 · Refinamiento
 Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan en la matriz de `docs/05-verificacion.md`.
 
@@ -784,6 +811,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 - Vigesimoprimera verificación: B-40, B-41 y B-42 confirmadas (B-40 y B-42 contra el compose); se levanta la condición de la vigésima (`health_fail_threshold` bajo). Se suma, hasta B-43 (H-118): no exponer a internet rutas con body y `timeout_ms` < 1000 delante de upstreams que no mandan `100 Continue`, salvo que un proxy delante del gateway quite `Expect`. Siguen las de H-94 a, S-39 (H-89) y H-97. B-43 (H-118, H-125 y el `reason` de H-126) va a la v1.0; H-119 a H-124 y el resto de H-126 van a la v1.1. H-38 (decidido por el usuario): B-44 (recorte de `target`) y B-45 (auditar toda escritura con status ≥ 400) van a la v1.0; T-95 (retención de `audit_log`, 90 días por defecto) va a la v1.1, bloqueada hasta un `/cambio` de RN-14.
 - Vigesimosegunda verificación: B-43, B-44 y B-45 confirmadas contra el compose; se levanta la condición de la vigesimoprimera (`Expect` con `timeout_ms` < 1000). B-46 (H-127, con H-137 y H-138), B-47 (H-131, con los fakes de H-139) y B-48 (H-128, con el test de `X-Forwarded-Host` de H-139) van a la v1.0, decidido por el usuario, y quedaron hechas el 2026-10-20; falta que la próxima `/verificar` lo confirme. Hasta H-129 y H-130 (`/cambio` de CA-04.5): un proxy delante del gateway que descarte los `X-Forwarded-*` no estándar y `X-Real-IP` del cliente, o upstreams que no los lean. El 9090 solo desde la red de administración (H-135). H-132 a H-136 y H-140 van a la v1.1. C-13 (H-129, H-130) va a la v1.0 como T-96, hecha el 2026-10-20: se levanta la condición del proxy que descarte los `X-Forwarded-*` no estándar y `X-Real-IP`; falta que la próxima `/verificar` lo confirme contra el compose. En cualquier entrega a Kubernetes, `TRUSTED_PROXIES` lleva el CIDR del Ingress o del balanceador: si no, el rate limit por IP y los upstreams ven a todos los clientes con la misma IP (S-06).
 - Vigesimotercera verificación: B-46, B-47, B-48 y T-96 confirmadas contra el compose; se levanta la condición del proxy que descarte los `X-Forwarded-*` no estándar y `X-Real-IP` de la lista de CA-04.8. B-49 (H-141, Alto, con los tests de H-149 y H-150) va a la v1.0, decidido por el usuario. B-49 quedó hecha el 2026-10-20 (se levanta el monitoreo de `process_open_fds` y `go_goroutines` como condición); falta que la próxima `/verificar` lo confirme. Hasta el `/cambio` de H-142: upstreams que no lean los headers de reenvío fuera de la lista de CA-04.8, o un proxy que los descarte. Por el criterio del usuario, H-142 a H-148, H-151 y todos los Medios y Bajos anteriores (H-46 y H-75 a incluidos) van a la v1.1.
+- Vigesimocuarta verificación: B-49 confirmada contra el compose (los descriptores vuelven a la base al vencer el plazo); se levanta la condición de monitorear `process_open_fds` y `go_goroutines` por H-141 (se sigue recomendando por H-156 y H-157). B-50 (H-152, go1.27.3) y B-51 (H-153, con H-154 y H-155; tope por intento = `timeout_ms`) van a la v1.0, decididas por el usuario. Se suma, hasta B-51: ninguna ruta WebSocket con `timeout_ms` mayor que `REQUEST_DEADLINE_MS`. H-156 a H-160 van a la v1.1.
 
 - [x] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
@@ -1034,7 +1062,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-03.6, 03.7 | T-42 |
 | CA-04.1 – CA-04.7 | T-12 (CA-04.5 y CA-04.6 también B-48; CA-04.5 también T-96) |
 | CA-04.8 | T-96 |
-| CA-05.1 – CA-05.6 | T-43 |
+| CA-05.1 – CA-05.6 | T-43 (CA-05.4 también B-51) |
 | CA-06.1 – CA-06.6 | T-24 |
 | CA-07.1 – CA-07.3 | T-24 |
 | CA-07.4, CA-07.5 | T-89 |
@@ -1050,7 +1078,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-12.4, 12.6, 12.7, 12.8 | T-35 |
 | CA-13.1 – CA-13.5, 13.9, 13.10 | T-39 (CA-13.1 también T-94 y B-40) |
 | CA-13.6 | T-39, T-91 (C-10), B-38, T-94 (C-12), B-42 |
-| CA-13.7 | T-38, T-94 (C-12), B-40, B-41, B-43, B-47, B-49 |
+| CA-13.7 | T-38, T-94 (C-12), B-40, B-41, B-43, B-47, B-49, B-51 |
 | CA-13.8 | T-37, T-39 |
 | CA-14.1 | T-36, T-40, T-91, B-39 |
 | CA-14.2, 14.3, 14.4 | T-36, T-91 (C-10) |
@@ -1096,7 +1124,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-28.4 | T-07 |
 | CA-28.5 | T-43, T-45 |
 | CA-29.1, 29.2, 29.3, 29.6 | T-33 |
-| CA-29.4 | T-40, B-43, B-47, B-49 |
+| CA-29.4 | T-40, B-43, B-47, B-49, B-51 |
 | CA-29.5 | T-40, T-42 |
 | CA-30.1 – CA-30.4 | T-48 |
 | CA-31.1 – CA-31.4 | T-46 |
@@ -1162,3 +1190,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 2.3 | 2026-10-20 | C-13: referencias a spec y arquitectura v2.3; se agrega T-96 (headers de reenvío y de IP según CA-04.5 v2.3 y CA-04.8, v1.0); cobertura de CA-04.5 y CA-04.8; condición de entrega de Kubernetes (`TRUSTED_PROXIES` con el CIDR del Ingress); se corrige el progreso. |
 | 2.3 | 2026-10-20 | Detalle: vigesimotercera `/verificar` (NO APTO por H-141): se agrega B-49 (tope de dial y de handshake TLS del pool = `REQUEST_DEADLINE_MS`, con un test permanente de fugas y los tests de H-149 y H-150, v1.0, decidido por el usuario); nueva condición de entrega; los Medios y Bajos van a la v1.1 por el criterio del usuario; se corrige el progreso. |
 | 2.3 | 2026-10-20 | Detalle: B-49 hecha; se corrige la nota de B-47 (el plazo de la request no acotaba el dial) y la condición de entrega de H-141; se corrige el progreso. |
+| 2.3 | 2026-10-21 | Detalle: vigesimocuarta `/verificar` (NO APTO por H-152, H-153 y CA-13.7 en WebSocket): se agregan B-50 (go1.27.3, H-152) y B-51 (tope por intento = `timeout_ms` con un solo contexto para dial y handshake, H-153, H-154 y H-155, opción b), decididas por el usuario para la v1.0; nueva condición de entrega; H-156 a H-160 van a la v1.1; se corrige el progreso. |

@@ -171,12 +171,12 @@ Ningún revisor modificó el repo. Confirmé yo cada hallazgo marcado como confi
   - H-153: regresión de B-49 en WebSocket que rompe CA-13.7, porque el tope elegido supone que el plazo de la request siempre corta antes, y RN-26 exime a WebSocket del plazo.
 - **Medios y Bajos, nuevos:** H-154 a H-160. Por el criterio del usuario van a la v1.1, salvo H-154 y H-155, que conviene resolver junto con H-153 porque tocan el mismo código.
 
-**Propuesta para volver a APTO** (pendiente de decisión del usuario):
+**Plan decidido por el usuario:**
 
-| Hallazgo | Severidad | Propuesta |
+| Hallazgo | Severidad | Decisión |
 |---|---|---|
-| H-152 | Alto | B-50 (v1.0): go1.27.3 en `go.mod` y en el `Dockerfile`, con el digest nuevo; `govulncheck` limpio |
-| H-153, con H-154 y H-155 | Alto | B-51 (v1.0), según la opción que elija el usuario: (a) tope = máx(plazo, 300 s); (b) tope por intento con un solo contexto para el dial y el TLS, que también cierra H-154; o (c) `/cambio` que acote `timeout_ms` de WebSocket al plazo. Las tres incluyen el test de WebSocket, el unitario del dialer y la corrección del comentario, D-08 y la nota de B-49 |
+| H-152 | Alto | B-50 (v1.0): go1.27.3 en `go.mod`, en el `Dockerfile` (con digest) y en `.claude/nube/setup.sh`; `govulncheck` limpio |
+| H-153, con H-154 y H-155 | Alto | B-51 (v1.0), opción (b): tope por intento igual a su `timeout_ms`, con un solo contexto para el dial y el handshake (cierra H-154), y el unitario de H-155 sin depender de Linux. El test de fugas de B-49 sigue como guarda |
 | H-156 a H-160 | Medio / Bajo | v1.1 |
 
 Después, una nueva `/verificar`.
