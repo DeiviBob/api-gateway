@@ -3,7 +3,7 @@
 > Estado: APROBADO | Versión: 2.3 | Fecha: 2026-10-20
 > Basado en: 02-spec.md v2.3 · 03-arquitectura.md v2.3
 
-**Progreso:** 129 / 147 tareas (T y B)
+**Progreso:** 129 / 148 tareas (T y B)
 
 Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecha · `[!]` bloqueada · `[P]` se puede hacer en paralelo con las otras `[P]` de su fase, una vez cumplidas sus dependencias · Tamaño S / M / L
 
@@ -795,6 +795,24 @@ Bugs `B-xx` registrados por `/arreglar`.
   - Depende de: B-49
   - Nota: arreglo en `proxy.go`: `withConnectLimit` (`attempt` deja `timeout_ms` y si es WebSocket; en HTTP, `min(timeout_ms, plazo que queda)`) y `connectContext` (un solo `context.WithTimeout` para el dial y el TLS, o el plazo como respaldo). `DialContext` y un `DialTLSContext` propio lo usan; el TLS clona `TLSClientConfig` (net/http ya sumó `h2`), pone el `ServerName` y, para WebSocket, quita `NextProtos` como hace net/http con `onlyH1`, que no aplica a un dial propio. `TLSHandshakeTimeout` = plazo queda solo para el camino por proxy HTTP (H-159, v1.1). Supuesto: en HTTP el límite es `min(timeout_ms, plazo que queda)`, porque el intento no vive más que el plazo y así un dial abandonado no dura hasta 300 s. Reproducido: `TestCA_13_7_WebSocketConnectGetsTimeoutMSPastDeadline` (502 a 1,00 s con B-49) y `TestRNF_10_LateConnectAndHangingHandshakeShareTheLimit` (3,0 s = dial de ~1 s + 2 s de TLS). `TestRNF_10_AbandonedHandshakesAreReleased` sigue como guarda; su precondición pasa a contar las conexiones aceptadas por el upstream, porque los handshakes ahora terminan con el intento. Tests: `internal/gateway/gateway_test.go` (`TestRNF_10_ConnectLimitIsTheAttempts`, unitario sin tiempo real ni Linux: el deadline del contexto, también por encima del respaldo, y un límite vencido que corta los dos dials; `TestCA_05_5_WebSocketDialStaysOnHTTP1`: contra un upstream h2, el dial de WebSocket negocia HTTP/1.1), `realnet_test.go` y `realnet_linux_test.go` (`droppingListener` devuelve además `release`). Mutaciones en rojo: sin tope (unitario, fugas y dial), tope del intento ignorado (unitario y WebSocket), `min(límite, 30 s)` (unitario), sin quitar `NextProtos` (h2) y `attempt` sin límite. Sin atajos `ponytail:`. Compose (`REQUEST_DEADLINE_MS` 3000, upstream que acepta y no contesta): WebSocket con `timeout_ms` 6000 → 502 a los 6,00 s (antes 3,00); 100 requests con `timeout_ms` 200 → los descriptores quedan en la base (16 → 16).
 
+- [ ] **B-52** — Con `timeout_ms` mayor que lo que queda de `REQUEST_DEADLINE_MS`, el tope de conexión de B-51 (`min(timeout_ms, restante)`) vence en el mismo instante que el plazo y a veces le gana: 502 `upstream unavailable`, `reason="connection"`, falla del breaker y error de la instancia, en vez de 504 `gateway timeout` sin resultado (H-161 de la vigesimoquinta verificación, Alto, ❌ CA-13.6; con los tests de H-162 y H-163; en la v1.0, decidido por el usuario, opción a) · M
+  - Causa: dos timers con el mismo vencimiento (el plazo de la request y el `context.WithTimeout` del dial) y la clasificación del resultado depende de cuál dispara primero. Ya pasaba antes de B-51, pero rara vez; el `min` de B-51 hizo que coincidan siempre.
+  - Reproducido: compose con `REQUEST_DEADLINE_MS` 3000, ruta con `timeout_ms` 6000 y `retry_count` 0 contra un upstream que acepta TCP y no contesta: de 100 requests concurrentes, 31 dan 502 (`connect timeout: context deadline exceeded`), dos veces. `TestV25_DeadlineVsConnectLimitRace` (`scratchpad/v25/race/`, 200 concurrentes con plazo 300 ms): 13 a 51 × 502 en `84f9cf4`; 0 a 13 en `93d8de4`.
+  - Qué (decidido por el usuario, opción a):
+    - Si el plazo de la request ya venció cuando falla el intento, el resultado se clasifica como plazo, cualquiera sea el error: 504 `gateway timeout` (o 408 si todavía esperaba el body, CA-13.6), `reason="deadline"`, y para el breaker sigue HU-14 (sin resultado, salvo que un intento anterior de la misma request ya haya fallado por el upstream, C-12). No cuenta como error de la instancia (CA-03.2).
+    - "Vencido" se decide por el plazo de la request (su cancelación con causa `DeadlineExceeded`, o `now()` contra el vencimiento), no por el tipo de error, así no depende de qué timer dispara primero.
+    - No cambia el tope de conexión de B-51 ni WebSocket (exento del plazo, RN-26). Fuera de ese caso, un timeout de conexión sigue siendo error de conexión (CA-13.7, CA-29.4).
+  - Tests (con el pool real contra sockets reales, donde haga falta):
+    - H-161: `TestCA_13_6_DeadlineWinsOverConnectLimit`: 200 requests concurrentes con `timeout_ms` 6000 y plazo 300 ms contra `muteTLS` → todas 504, 0 fallas del breaker, `gateway_upstream_errors_total{reason="deadline"}` = 200 y sin `reason="connection"`; y un caso con `retry_count` donde el último intento vence con el plazo (504, falla por el intento anterior). Base: `scratchpad/v25/race/zz_race_test.go`.
+    - H-162: unitario sin red ni tiempo real que capture el contexto que `attempt()` le pasa al pool (un RoundTripper de borde que guarde `out.Context()`) y compruebe el deadline de `connectContext`: WebSocket con `timeout_ms` > plazo (tope = `timeout_ms`), HTTP con `timeout_ms` < restante (tope = `timeout_ms`) y HTTP con `timeout_ms` > restante (tope = restante). Tiene que matar M1 (`limit := time.Hour`) y M5 (sin el `min`) de `scratchpad/v25/mut/`, y M6 (`min` también en WebSocket) sigue en rojo.
+    - H-163: WebSocket de punta a punta contra un upstream TLS con h2 (`EnableHTTP2`, `NextProtos` `h2, http/1.1`) → 101 y eco, más un request HTTP al mismo upstream con `ProtoMajor == 2`. Tiene que matar M3 (`withConnectLimit(ctx, limit, false)`) y M4 (`ws := true`). Base: `TestReviewerWSOverH2CapableUpstream` (`scratchpad/v25/revisor/`).
+    - Siguen como guarda: `TestCA_13_7_*`, `TestRNF_10_*`, `TestCA_29_4_*` y `TestCA_05_5_*`.
+  - Docs: si cambia cómo se clasifica el resultado, D-08 o la sección de resiliencia de `03-arquitectura.md` como corrección de detalle con su historial; la nota de B-51 ("tope del intento ignorado" solo moría en `proxy.go`).
+  - Cubre: CA-13.6, CA-13.7, CA-14.5, RN-11, CA-29.4, CA-05.5, RNF-10 · `docs/05-verificacion.md` (H-161, H-162, H-163)
+  - Archivos: `internal/gateway/transport.go`, tests en `internal/gateway/`; `docs/03-arquitectura.md`
+  - Hecho cuando: `TestCA_13_6_DeadlineWinsOverConnectLimit` en verde y en rojo con el código de `84f9cf4`; M1, M3, M4, M5 y M6 en rojo con `go test -overlay`; tests, lint y build en verde.
+  - Depende de: B-51
+
 ## Fase 8 · Refinamiento
 Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan en la matriz de `docs/05-verificacion.md`.
 
@@ -814,6 +832,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 - Vigesimosegunda verificación: B-43, B-44 y B-45 confirmadas contra el compose; se levanta la condición de la vigesimoprimera (`Expect` con `timeout_ms` < 1000). B-46 (H-127, con H-137 y H-138), B-47 (H-131, con los fakes de H-139) y B-48 (H-128, con el test de `X-Forwarded-Host` de H-139) van a la v1.0, decidido por el usuario, y quedaron hechas el 2026-10-20; falta que la próxima `/verificar` lo confirme. Hasta H-129 y H-130 (`/cambio` de CA-04.5): un proxy delante del gateway que descarte los `X-Forwarded-*` no estándar y `X-Real-IP` del cliente, o upstreams que no los lean. El 9090 solo desde la red de administración (H-135). H-132 a H-136 y H-140 van a la v1.1. C-13 (H-129, H-130) va a la v1.0 como T-96, hecha el 2026-10-20: se levanta la condición del proxy que descarte los `X-Forwarded-*` no estándar y `X-Real-IP`; falta que la próxima `/verificar` lo confirme contra el compose. En cualquier entrega a Kubernetes, `TRUSTED_PROXIES` lleva el CIDR del Ingress o del balanceador: si no, el rate limit por IP y los upstreams ven a todos los clientes con la misma IP (S-06).
 - Vigesimotercera verificación: B-46, B-47, B-48 y T-96 confirmadas contra el compose; se levanta la condición del proxy que descarte los `X-Forwarded-*` no estándar y `X-Real-IP` de la lista de CA-04.8. B-49 (H-141, Alto, con los tests de H-149 y H-150) va a la v1.0, decidido por el usuario. B-49 quedó hecha el 2026-10-20 (se levanta el monitoreo de `process_open_fds` y `go_goroutines` como condición); falta que la próxima `/verificar` lo confirme. Hasta el `/cambio` de H-142: upstreams que no lean los headers de reenvío fuera de la lista de CA-04.8, o un proxy que los descarte. Por el criterio del usuario, H-142 a H-148, H-151 y todos los Medios y Bajos anteriores (H-46 y H-75 a incluidos) van a la v1.1.
 - Vigesimocuarta verificación: B-49 confirmada contra el compose (los descriptores vuelven a la base al vencer el plazo); se levanta la condición de monitorear `process_open_fds` y `go_goroutines` por H-141 (se sigue recomendando por H-156 y H-157). B-50 (H-152, go1.27.3) y B-51 (H-153, con H-154 y H-155; tope por intento = `timeout_ms`) van a la v1.0, decididas por el usuario. Se suma, hasta B-51: ninguna ruta WebSocket con `timeout_ms` mayor que `REQUEST_DEADLINE_MS`. B-50 y B-51 quedaron hechas el 2026-10-21; falta que la próxima `/verificar` lo confirme. H-156 a H-160 van a la v1.1.
+- Vigesimoquinta verificación: B-50 y B-51 confirmadas (B-51 contra el compose: WebSocket con `timeout_ms` 6000 y plazo 3000 da 502 a los 6,00 s); se levanta la condición de la vigesimocuarta (WebSocket con `timeout_ms` mayor que el plazo). B-52 (H-161, Alto, ❌ CA-13.6, opción a; con los tests de H-162 y H-163) va a la v1.0, decidido por el usuario. Se suman, para cualquier entrega: en Kubernetes, sin `HTTP_PROXY`/`HTTPS_PROXY` en el pod del gateway, o con los upstreams en `NO_PROXY` (H-159); monitorear `process_open_fds` y `go_goroutines` con alerta (H-156, H-157, H-164), y rutas WebSocket con `timeout_ms` corto (H-164). H-164 a H-167 y los demás Medios y Bajos van a la v1.1.
 
 - [x] **T-75** — Tests que dejan pasar mutaciones de B-19 y B-20 · M · [P]
   - Qué (H-04):
@@ -1064,7 +1083,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-03.6, 03.7 | T-42 |
 | CA-04.1 – CA-04.7 | T-12 (CA-04.5 y CA-04.6 también B-48; CA-04.5 también T-96) |
 | CA-04.8 | T-96 |
-| CA-05.1 – CA-05.6 | T-43 (CA-05.4 también B-51) |
+| CA-05.1 – CA-05.6 | T-43 (CA-05.4 también B-51; CA-05.5 también B-52) |
 | CA-06.1 – CA-06.6 | T-24 |
 | CA-07.1 – CA-07.3 | T-24 |
 | CA-07.4, CA-07.5 | T-89 |
@@ -1079,13 +1098,13 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-12.5 | T-34, T-35 |
 | CA-12.4, 12.6, 12.7, 12.8 | T-35 |
 | CA-13.1 – CA-13.5, 13.9, 13.10 | T-39 (CA-13.1 también T-94 y B-40) |
-| CA-13.6 | T-39, T-91 (C-10), B-38, T-94 (C-12), B-42 |
+| CA-13.6 | T-39, T-91 (C-10), B-38, T-94 (C-12), B-42, B-52 |
 | CA-13.7 | T-38, T-94 (C-12), B-40, B-41, B-43, B-47, B-49, B-51 |
 | CA-13.8 | T-37, T-39 |
 | CA-14.1 | T-36, T-40, T-91, B-39 |
 | CA-14.2, 14.3, 14.4 | T-36, T-91 (C-10) |
 | CA-14.6 | T-36 |
-| CA-14.5 | T-40, T-91, T-94 (C-12), B-40, B-41, B-42, B-43 |
+| CA-14.5 | T-40, T-91, T-94 (C-12), B-40, B-41, B-42, B-43, B-52 |
 | CA-14.7 | T-40 |
 | CA-15.1, 15.2, 15.5, 15.7, 15.8 | T-41 |
 | CA-15.3, 15.4, 15.6 | T-42 |
@@ -1126,7 +1145,7 @@ Hallazgos de la undécima verificación que no bloquean y los ⚠️ que quedan 
 | CA-28.4 | T-07 |
 | CA-28.5 | T-43, T-45 |
 | CA-29.1, 29.2, 29.3, 29.6 | T-33 |
-| CA-29.4 | T-40, B-43, B-47, B-49, B-51 |
+| CA-29.4 | T-40, B-43, B-47, B-49, B-51, B-52 |
 | CA-29.5 | T-40, T-42 |
 | CA-30.1 – CA-30.4 | T-48 |
 | CA-31.1 – CA-31.4 | T-46 |
@@ -1195,3 +1214,4 @@ RNF: 01 → T-08, T-22, T-60 · 02/03 → T-22 · 04 → T-29, T-31, T-35 · 05 
 | 2.3 | 2026-10-21 | Detalle: vigesimocuarta `/verificar` (NO APTO por H-152, H-153 y CA-13.7 en WebSocket): se agregan B-50 (go1.27.3, H-152) y B-51 (tope por intento = `timeout_ms` con un solo contexto para dial y handshake, H-153, H-154 y H-155, opción b), decididas por el usuario para la v1.0; nueva condición de entrega; H-156 a H-160 van a la v1.1; se corrige el progreso. |
 | 2.3 | 2026-10-21 | Detalle: B-50 hecha (go1.27.3); se corrige el progreso. |
 | 2.3 | 2026-10-21 | Detalle: B-51 hecha (tope por intento = `timeout_ms`, un solo contexto para dial y TLS); se corrige la nota de B-49 y la condición de entrega de H-153; se corrige el progreso. |
+| 2.3 | 2026-10-21 | Detalle: vigesimoquinta `/verificar` (NO APTO por H-161 y CA-13.6): se agrega B-52 (el plazo vencido gana sobre el error del intento, opción a, con los tests de H-162 y H-163), decidida por el usuario para la v1.0; condiciones de entrega nuevas; H-164 a H-167 van a la v1.1; se corrige el progreso. |

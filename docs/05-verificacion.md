@@ -159,7 +159,15 @@ Ningún revisor modificó el repo. Los que no podían ejecutar razonaron las mut
 - **Alto, nuevo:** H-161. Con `timeout_ms` mayor que lo que queda del plazo, el tope de conexión y el plazo vencen juntos, y en casi un tercio de las requests bajo carga gana el tope: 502 y una falla del breaker donde CA-13.6 pide 504 sin resultado. Lo trae el `min` que B-51 tomó como supuesto. En la práctica pega en los reintentos contra un upstream que no completa la conexión, y puede abrir el breaker con plazos vencidos, que C-12 excluyó a propósito.
 - **Medios y Bajos, nuevos:** H-162 a H-167. Por el criterio del usuario van a la v1.1, salvo H-162, que conviene cerrar junto con H-161 porque los tests tocan el mismo código.
 
-**Propuesta:** B-52 (v1.0) para H-161, con la opción a elegir (a, b o c de §5.1) y el test `TestCA_13_6_DeadlineWinsOverConnectLimit`, más el unitario de H-162. Después, una nueva `/verificar`.
+**Plan decidido por el usuario:**
+
+| Hallazgo | Severidad | Decisión |
+|---|---|---|
+| H-161 | Alto | B-52 (v1.0), opción (a): si el plazo de la request ya venció cuando falla el intento, se clasifica como plazo (504, sin resultado para el breaker), cualquiera sea el error. Con `TestCA_13_6_DeadlineWinsOverConnectLimit` |
+| H-162, H-163 | Medio | En B-52: tests que maten M1, M3, M4 y M5 (tope de `attempt()` y `onlyH1`) |
+| H-164 a H-167 | Medio / Bajo | v1.1 |
+
+Después, una nueva `/verificar`.
 
 **Condiciones de entrega** (si se entregara así):
 - Siguen:
