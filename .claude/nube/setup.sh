@@ -4,7 +4,7 @@
 # Corre como root antes de cada sesión nueva; el resultado queda en caché
 # unos 7 días si termina en menos de ~5 minutos. Nada acá puede cortar la sesión.
 
-export GOTOOLCHAIN=go1.27.4   # la versión de go.mod; la imagen trae otra
+export GOTOOLCHAIN=go1.27.5   # la versión de go.mod; la imagen trae otra
 export GOBIN=/usr/local/bin
 
 go version || true
@@ -17,7 +17,7 @@ go install golang.org/x/vuln/cmd/govulncheck@v1.9.0 || true &
 (
   docker info >/dev/null 2>&1 || (dockerd >/var/log/dockerd.log 2>&1 &)
   for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
-  for img in postgres:18-alpine redis:8-alpine postgres:18 golang:1.27.4; do
+  for img in postgres:18-alpine redis:8-alpine postgres:18 golang:1.27.5; do
     docker pull -q "$img" || true
   done
 ) &
