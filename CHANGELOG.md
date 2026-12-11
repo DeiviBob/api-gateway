@@ -2,6 +2,11 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Versiones: [SemVer](https://semver.org/lang/es/).
 
+## [Sin publicar]
+
+### Seguridad
+- go1.27.5 por GO-2026-6859 (`net/http`: un servidor HTTP/1 puede caerse por una carrera de `MaxBytesReader` con los headers, corregido en go1.27.4) y GO-2026-7052 (`net/http/internal/http2`, corregido en go1.27.5) (B-53).
+
 ## [1.0.0] — 2026-10-21
 
 Primera versión. Cubre HU-01 a HU-33 de `docs/02-spec.md` (v2.3). Verificación: `docs/05-verificacion.md` (APTO).

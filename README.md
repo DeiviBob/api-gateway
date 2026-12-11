@@ -7,7 +7,7 @@ API gateway en Go: enruta por prefijo hacia los servicios registrados, que publi
 | Para | Necesitás |
 |---|---|
 | Levantarlo en local | Docker con Compose v2 |
-| Desarrollar y correr los tests | Go 1.27.3, Docker (los tests de integración usan contenedores), `golangci-lint` v2 y `make` |
+| Desarrollar y correr los tests | Go 1.27.5, Docker (los tests de integración usan contenedores), `golangci-lint` v2 y `make` |
 | Producción | Kubernetes ≥ 1.30, PostgreSQL 18 y Redis 8 administrados (ver [Desplegar en Kubernetes](#desplegar-en-kubernetes)) |
 
 ## Levantar en local

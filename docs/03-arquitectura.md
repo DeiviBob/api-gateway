@@ -610,3 +610,4 @@ Todas las variables se validan al arrancar. Si una falta o tiene mal formato, el
 | 2.3 | 2026-10-21 | Detalle (B-51, H-153, H-154): en D-08, el dial y el handshake TLS terminan juntos en el límite del intento (`timeout_ms`; en HTTP, como mucho el plazo que queda). |
 | 2.3 | 2026-10-21 | Detalle (B-52, H-161): en D-08, un error del intento con el plazo vencido es del plazo, aunque sea de conexión. |
 | 2.3 | 2026-10-21 | Detalle (entrega 1.0.0): en §15, h2c hacia el pod queda para gRPC (T-57, T-58) y se nombran los manifiestos de `deploy/k8s/`. |
+| 2.3 | 2026-12-10 | Detalle (B-53): `go 1.27.5` en `go.mod` y `golang:1.27.5` en el `Dockerfile`, por GO-2026-6859 y GO-2026-7052. |
